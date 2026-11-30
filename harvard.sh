@@ -46,12 +46,13 @@ hex() { # hex <text>: accepts 0x1234, 1234, 1:8000 (page:address); returns the i
     esac 2>/dev/null
 }
 est_hex_mots() { # true if every argument is a hex word of 1 to 4 digits
+    [ $# -gt 0 ] || return 1
     for m in "$@"; do case $m in ''|*[!0-9a-fA-F]*|?????*) return 1;; esac; done; return 0
 }
 verifier_outils() {
     [ -x "$ISA_TEST" ] || rouge "isa_test missing ($ISA_TEST): make isa_test"
-    [ -x "$OBJDUMP" ]  || rouge "objdump tic54x missing ($OBJDUMP): no disassembly"
-    [ -x "$GAS" ]      || rouge "gas tic54x missing ($GAS): only hex words are accepted"
+    [ -x "$OBJDUMP" ]  || rouge "objdump tic54x missing ($OBJDUMP): make tic54x-tools"
+    [ -x "$GAS" ]      || rouge "gas tic54x missing ($GAS): make tic54x-tools"
 }
 
 # ---------------------------------------------------------------- state (D side)
@@ -99,13 +100,16 @@ cmd_reg() {
 
 # ---------------------------------------------------------------- assembly / disassembly (P side)
 asm() { # asm <instruction> -> hex words on stdout, 1 on failure
-    if est_hex_mots $1; then printf '%s\n' "$*" | tr A-F a-f; return 0; fi
-    [ -x "$GAS" ] || { rouge "no assembler: give the hex words"; return 1; }
+    if (set -f; est_hex_mots $*); then printf '%s\n' "$*" | tr A-F a-f; return 0; fi
+    [ -x "$GAS" ] && [ -x "$OBJDUMP" ] || { rouge "assembly needs GAS and objdump: make tic54x-tools" >&2; return 1; }
     printf '\t.text\n\t%s\n' "$*" > "$DIR/a.s"
     if ! "$GAS" -o "$DIR/a.o" "$DIR/a.s" 2> "$DIR/a.err"; then
-        rouge "assembly rejected:"; sed 's/^/    /' "$DIR/a.err"; return 1
+        rouge "assembly rejected:" >&2; sed 's/^/    /' "$DIR/a.err" >&2; return 1
     fi
-    "$OBJDUMP" -d "$DIR/a.o" | sed -n 's/^ *[0-9a-f]*:[[:space:]]*\([0-9a-f]\{4\}\).*/\1/p' | tr '\n' ' ' | sed 's/ $/\n/'
+    dump=$("$OBJDUMP" -dz "$DIR/a.o") || return 1
+    words=$(printf '%s\n' "$dump" | sed -n 's/^ *[0-9a-f]*:[[:space:]]*\([0-9a-f]\{4\}\).*/\1/p' | paste -sd ' ' -)
+    [ -n "$words" ] || { rouge "assembly emitted no instruction words" >&2; return 1; }
+    printf '%s\n' "$words"
 }
 dis_mots() { # dis_mots <address> <hex words...>: disassembles words
     a=$1; shift; : > "$DIR/d.bin"
@@ -479,25 +483,105 @@ demo_si3() { # cell_id -> CELL_ID (default 777) in SI3: live loop, rewritten on 
     vert "       $n SI3 blocks relabelled to $cible during ${DEMO_HOLD_MS:-1500} ms (the FIRE flag stays valid, no L3 CRC)"
     echo "       -> every SI3 the firmware reads now carries cell_id $cible"
 }
-LAC_W=09d9      # a_cd[7]: the 2 LAC bytes of the SI3 (byte-swapped: a_cd[7] = LAC_LSB<<8 | LAC_MSB)
-demo_lac() { # lac [value]: force the SI3 LAC to value (default 777) LIVE through the shm, without restart or rebuild
-    cible=${1:-777}
-    [ -r "$API_SHM" ] || { rouge "    LAC: no API RAM segment; ./run.sh"; return 1; }
-    [ -w "$API_SHM" ] || { rouge "    LAC: segment is read-only; chmod 0666 $API_SHM (or sudo)"; return 1; }
-    sw=$(printf '%04x' $(( ((cible & 0xff) << 8) | ((cible >> 8) & 0xff) )))   # byte-swapped for a_cd[7]
-    gras "    LAC: forced to $cible (0x$(printf %04x $cible)) in a_cd[7]=0x$sw, LIVE, on every SI3 block (no restart)"
-    fin=$(( $(date +%s%3N) + ${DEMO_HOLD_MS:-3000} )); n=0; av=""
-    while [ $(date +%s%3N) -lt $fin ]; do
-        w4=$(shm_lire 09d6); case $w4 in ''|*[!0-9a-fA-F]*) continue ;; esac
-        [ $(( 0x$w4 & 0xff )) = $(( 0x1b )) ] || continue              # SI3 only
-        w7=$(shm_lire $LAC_W); case $w7 in ''|*[!0-9a-fA-F]*) continue ;; esac
-        [ -z "$av" ] && { av=$(( ((0x$w7 & 0xff) << 8) | ((0x$w7 >> 8) & 0xff) )); echo "       1st SI3 seen: LAC = $av (0x$(printf %04x $av))"; }
-        shm_ecrire $LAC_W $sw; n=$(( n + 1 ))
-    done
-    [ "$n" = 0 ] && { echo "       (no SI3 seen in ${DEMO_HOLD_MS:-3000} ms; the mobile must read the BCCH)"; return 1; }
-    vert "       $n writes LAC=$cible during ${DEMO_HOLD_MS:-3000} ms, live (race with the DSP: the mobile sees it if we win)"
-    echo "       -> check: grep -ao 'CGI=[0-9-]*' /tmp/c54x-pont/mobile.log | tail  (LAC field = 3rd group)"
+lac_processus() { # Match the DSP and mobile logs from the same run, including PID reuse.
+    local p exe debut
+    [ -r "$RUNDIR_OMBRE/dsp.pid" ] && IFS= read -r p < "$RUNDIR_OMBRE/dsp.pid" || return 1
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    exe=$(readlink "/proc/$p/exe") || return 1
+    [ "${exe% (deleted)}" = "$HERE/c54x_exe" ] || return 1
+    [ "$(stat -c %u "/proc/$p" 2>/dev/null)" = "$(id -u)" ] || return 1
+    grep -Fzxq -- --arm "/proc/$p/cmdline" 2>/dev/null || return 1
+    debut=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
+    [ -n "$debut" ] || return 1
+    printf '%s %s\n' "$p" "$debut"
 }
+lac_parametre() { # Read, or compare and set, the host emulator's existing setting.
+    local identite=$1 p=${1%% *} sortie resultat
+    shift
+    [ "$(lac_processus)" = "$identite" ] || { rouge "    The DSP run has changed." >&2; return 1; }
+    # Use the running image even if the executable on disk has been replaced.
+    sortie=$(gdb -nx -q -batch -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
+        -iex 'set confirm off' --se="/proc/$p/exe" -p "$p" -x "$HERE/tools/harvard_lac.gdb" \
+        -ex "harvard_lac $*" -ex detach 2>&1) || {
+        printf '    Could not access the emulator LAC setting:\n%s\n' "$sortie" >&2; return 1;
+    }
+    resultat=$(printf '%s\n' "$sortie" | awk '$1 == "HARVARD_LAC" && $2 ~ /^-?[0-9]+$/ {print $2}')
+    [ -n "$resultat" ] || { printf '    DSP LAC setting is unavailable:\n%s\n' "$sortie" >&2; return 1; }
+    printf '%s\n' "$resultat"
+}
+lac_marque() { stat -Lc '%d:%i %s' -- "$1" 2>/dev/null; }  # run.sh may symlink mobile.log
+lac_observe() { # A matching fresh SI3, or the last different one. Ignore cached CGI.
+    local log=$1 avant=$2 cible=$3 maintenant octets=0
+    maintenant=$(lac_marque "$log") || return 1
+    if [ -n "$avant" ] && [ "${avant% *}" = "${maintenant% *}" ] && [ "${avant##* }" -le "${maintenant##* }" ]; then
+        octets=${avant##* }
+    fi
+    tail -c "+$(( octets + 1 ))" -- "$log" 2>/dev/null | awk -v attendu="$cible" '
+        match($0, /New SYSTEM INFORMATION 3 \(lai=[0-9]+-[0-9]+-[0-9]+\)/) {
+            lai=substr($0, RSTART, RLENGTH); sub(/.*lai=/, "", lai); sub(/\)$/, "", lai)
+            n=split(lai, champs, "-"); if (champs[n] == attendu) exit
+        }
+        END { if (lai != "") print lai }
+    '
+}
+demo_lac() ( # lac [value]: old live demo, using the DSP setting before the next SI3 handoff.
+    cible=${1:-777}; log="$RUNDIR_OMBRE/mobile.log"; attente=${DEMO_LAC_TIMEOUT:-20}
+    case "$cible" in
+        0x*|0X*)
+            vu=${cible#??}
+            if ! est_hex_mots "$vu"; then rouge "    LAC: expected a 16-bit value"; exit 2; fi
+            cible=$(( cible )) ;;
+        *[!0-9]*) rouge "    LAC: expected a 16-bit value"; exit 2 ;;
+        *) cible=$(printf '%s\n' "$cible" | sed 's/^0*//'); cible=${cible:-0} ;;
+    esac
+    if [ "${#cible}" -gt 5 ] || [ "$cible" -gt 65535 ]; then rouge "    LAC: expected a 16-bit value"; exit 2; fi
+    case "$attente" in ''|*[!0-9]*|????*) rouge "    DEMO_LAC_TIMEOUT must be 1 to 300 seconds"; exit 2 ;; esac
+    if [ "$attente" -lt 1 ] || [ "$attente" -gt 300 ]; then rouge "    DEMO_LAC_TIMEOUT must be 1 to 300 seconds"; exit 2; fi
+    [ -r "$log" ] || { rouge "    Cannot read $log"; exit 1; }
+    command -v gdb >/dev/null || { rouge "    gdb is needed to access the emulator setting."; exit 1; }
+    identite=$(lac_processus) || { rouge "    No matching c54x_exe --arm for this account in $RUNDIR_OMBRE/dsp.pid."; exit 1; }
+    precedent=$(lac_parametre "$identite") || exit 1
+    avant=$(lac_marque "$log") || exit 1
+    if [ "$precedent" != "$cible" ]; then
+        lac_fin() {
+            rc=$1
+            trap - 0
+            if restored=$(lac_parametre "$identite" "$cible" "$precedent") && [ "$restored" = "$precedent" ]; then
+                echo "       Previous DSP LAC setting restored ($precedent)."
+            else
+                rouge "       Could not restore the previous DSP LAC setting ($precedent)."
+                rc=1
+            fi
+            exit "$rc"
+        }
+        trap 'lac_fin $?' 0
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 129' HUP
+        nouveau=$(lac_parametre "$identite" "$precedent" "$cible") || exit 1
+        [ "$nouveau" = "$cible" ] || { rouge "    DSP setting did not change."; exit 1; }
+    fi
+    gras "    DSP LAC set to $cible; waiting up to ${attente}s for a new SI3 in $log."
+    i=0; dernier=""
+    while :; do
+        vu=$(lac_observe "$log" "$avant" "$cible") || vu=""
+        if [ -n "$vu" ]; then
+            dernier=$vu
+            if [ "${vu##*-}" = "$cible" ]; then
+                vert "       Mobile decoded a new SI3: lai=$vu (LAC $cible confirmed)."
+                exit 0
+            fi
+        fi
+        [ "$i" -lt "$attente" ] || break
+        sleep 1; i=$(( i + 1 ))
+    done
+    if [ -n "$dernier" ]; then
+        rouge "       LAC $cible not confirmed: latest new SI3 carries lai=$dernier."
+    else
+        rouge "       LAC $cible not confirmed: no new SI3 decoded during ${attente}s."
+    fi
+    exit 1
+)
 demo_sb() { # DEAD BEEF into a_sch (the decoded SB the ARM reads), live: rewritten in a short loop, read back
     [ -r "$API_SHM" ] || { rouge "    SB: no API RAM segment ($API_SHM); ./run.sh"; return 1; }
     [ -w "$API_SHM" ] || { rouge "    SB: segment is read-only for this account; chmod 0666 $API_SHM (or sudo)"; return 1; }
@@ -525,37 +609,24 @@ demo_si3_preuve() { # waits for camping and shows the CGI seen by the mobile (mu
         *) echo "       mobile.log: $cgi (not $cible yet; injections=$(grep -ac 'ombre-dl.*SI3 cell_id' "$dlog" 2>/dev/null), let it camp then grep CGI $log)" ;;
     esac
 }
-demo_dsp() { # live DSP, WITHOUT restart: forces the SI3 LAC live (shm), CGI proof, stop/go
-    pid=$(vivant_pid) || { rouge "demo dsp: no c54x_exe --arm running (./run.sh)"; return 1; }
+demo_dsp() { # Keep the original sequence: live LAC, mobile proof, then stop/go.
+    local identite pid cible lac_rc=0
+    identite=$(lac_processus) || { rouge "demo dsp: no matching DSP for this account in $RUNDIR_OMBRE/dsp.pid"; return 1; }
+    pid=${identite%% *}
     gras "===== DSP DEMO (c54x_exe --arm pid $pid, the real C54x core serving the ARM) ====="
-    log=${RUNDIR_OMBRE:-/tmp/c54x-pont}/mobile.log
     cible=${DEMO_CELL_ID:-777}
-    gras "--- 1. SI3 LAC forced to $cible LIVE (shm, NO restart; the bench stays camped)"
-    av=$(grep -ao 'CGI=[0-9-]*' "$log" 2>/dev/null | tail -1); echo "       CGI before: ${av:-<not camped yet>}"
-    DEMO_HOLD_MS=${DEMO_LAC_MS:-5000} demo_lac "$cible"
+    gras "--- 1. Request SI3 LAC $cible on the running DSP and verify it on the mobile"
+    demo_lac "$cible" || lac_rc=$?
     demo_pause
-    gras "--- 2. proof on the mobile side: the LAC (3rd group of the CGI) must become $cible"
-    i=0; cgi=""
-    while [ $i -lt ${DEMO_CGI_ESSAIS:-20} ]; do
-        cgi=$(grep -ao 'CGI=[0-9-]*' "$log" 2>/dev/null | tail -1)
-        case $cgi in CGI=*-*-$cible-*) break ;; esac
-        DEMO_HOLD_MS=1500 demo_lac "$cible" >/dev/null 2>&1   # hammer again while the mobile re-reads the BCCH
-        sleep 1; i=$(( i + 1 ))
-    done
-    case $cgi in
-        CGI=*-*-$cible-*) vert "       mobile.log: $cgi   <- LAC = $cible, the phone decoded it (live, no restart)" ;;
-        '') echo "       (no CGI: the mobile is not camped; it must read the BCCH)" ;;
-        *) echo "       mobile.log: $cgi (not $cible in the 3rd group yet; race with the DSP, run 'lac $cible' again or let it camp)" ;;
-    esac
-    demo_pause
-    if vivant_accessible "$pid"; then
-        gras "--- 3. stop: DSP paused, registers and THE ADDRESSES"; cmd_stop || return 1; demo_pause
-        gras "--- 4. go: resume (fn, instructions)"; cmd_go
-        gras "===== END OF DSP DEMO: SI3 LAC forced to $cible live, DSP resumed, nothing broken, no bench restart ====="
+    if [ "$(lac_processus)" = "$identite" ] && [ "$(vivant_pid)" = "$pid" ] && vivant_accessible "$pid"; then
+        gras "--- 2. stop: DSP paused, registers and THE ADDRESSES"; cmd_stop || return 1; demo_pause
+        gras "--- 3. go: resume (fn, instructions)"; cmd_go || return 1
     else
-        echo; vivant_diag "$pid"
-        gras "===== END OF DSP DEMO: LAC forced live. stop/go: run harvard under the bench account ====="
+        rouge "    stop/go skipped: the selected DSP is not the accessible live instance."
+        return 1
     fi
+    gras "===== END OF DSP DEMO: DSP resumed; LAC result reported above ====="
+    return "$lac_rc"
 }
 arm_tourne() { # after the gdb session: does the ARM write its pages for the DSP again? (measured, not assumed)
     # gdb only lets the ARM go once the command returns: measured here, outside gdb, in the shared API RAM.
@@ -574,14 +645,15 @@ arm_tourne() { # after the gdb session: does the ARM write its pages for the DSP
     else rouge "  measured after gdb released: no word of the ARM->DSP pages changed in 6 windows of 0.5 s: the ARM no longer writes"; fi
 }
 cmd_demo() { # demo [tout|arm [etat|trame|hello|go]|dsp]: first the ARM under gdb (hello world from ram), then the live DSP
+    local rc=0
     quoi=${1:-tout}; [ $# -gt 0 ] && shift
     case $quoi in
         dsp) demo_dsp ;;
         arm) gras "===== ARM DEMO (layer1 firmware in QEMU, gdb through telnet $GDB_TELNET) ====="; cmd_gdb demo "$@"; arm_tourne ;;
         tout) gras "===== ARM DEMO FIRST (layer1 firmware in QEMU, gdb through telnet $GDB_TELNET: hello world from ram) ====="
               cmd_gdb demo "$@"; arm_tourne; demo_pause; echo
-              demo_dsp
-              echo; gras "===== END OF DEMO: ARM running, DSP resumed, nothing broken ====="; demo_pause ;;
+              demo_dsp || rc=$?
+              echo; gras "===== END OF DEMO (status $rc) ====="; demo_pause; return "$rc" ;;
         *) echo "usage: demo [tout | dsp | arm [etat|trame|hello|go|dit <text>]]"; return 1 ;;
     esac
 }
@@ -739,7 +811,7 @@ aide() {
     dsp               snapshot without stopping                    (demo arm etat|trame|hello|go: step by step)
                                                    dit <text>  the firmware prints it (puts -> osmocon.log)
     sb                DEAD BEEF into a_sch (SB)        si3 [id]    relabel the SI3 cell_id (default 777)
-    lac [id]          force the SI3 LAC LIVE (shm, no restart; race with the DSP)
+    lac [id]          set SI3 LAC temporarily in the running DSP; confirm it in mobile.log
     ombre [id|off]    restart the bench, SI3 LAC forced at the SOURCE (deterministic; mobile.log CGI 3rd group)
     d@ <addr|name|W0..R1> [n]  decoded API RAM   d@! <addr|name> <words>  write it   d@ noms [pattern]
   run                                            misc

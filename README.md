@@ -71,6 +71,24 @@ make                      # QOSMO=/path/to/qosmo make
 ./c54x_exe --help
 ```
 
+`make` also builds the Harvard shell’s GNU binutils for `tic54x-coff`:
+`build-tic54x/gas/as-new` and `build-tic54x/binutils/objdump`. The first build
+uses `curl`, `xz` and the host C toolchain to fetch, verify and build the
+pinned binutils release. Run `make tic54x-tools` to build just those tools.
+
+```bash
+./harvard.sh asm 'LD #0x1234, A'
+./harvard.sh dis f020 1234
+```
+
+On an existing DSP run, `./harvard.sh lac 777` temporarily sets the emulator's
+SI3 LAC through its existing host debugger setting. It waits up to
+`DEMO_LAC_TIMEOUT` seconds (20 by default) for a new SI3 decode in `mobile.log`
+and restores the previous setting. `./harvard.sh demo` keeps the ARM, LAC and
+DSP stop/go stages. Use Harvard under the bench account, with `gdb` installed
+and `RUNDIR_OMBRE` pointing at the run directory (default `/tmp/c54x-pont`).
+This uses the running `c54x_exe` with debug symbols and the original Layer1.
+
 The ROM images (`rom/calypso_dsp.*.bin`) are dumps of the TI mask ROM at their
 silicon addresses (`src/main.c`, `ROMS[]`).
 

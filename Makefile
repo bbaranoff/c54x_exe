@@ -38,7 +38,41 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(CAL)/calypso_debug.c \
        $(CAL)/calypso_invariants.c
 
-all: c54x_exe
+all: c54x_exe tic54x-tools
+
+# GNU binutils for the Harvard shell. Keep the source, archive and build local
+# to this checkout; only the first build needs an upstream download.
+BINUTILS_VERSION := 2.42
+TIC54X_BUILD := build-tic54x
+TIC54X_ARCHIVE := $(TIC54X_BUILD)/binutils-$(BINUTILS_VERSION).tar.xz
+TIC54X_URL := https://ftp.gnu.org/gnu/binutils/$(notdir $(TIC54X_ARCHIVE))
+# From https://gcc.gnu.org/pub/binutils/releases/sha512.sum
+TIC54X_SHA512 := 155f3ba14cd220102f4f29a4f1e5cfee3c48aa03b74603460d05afb73c70d6657a9d87eee6eb88bf13203fe6f31177a5c9addc04384e956e7da8069c8ecd20a6
+TIC54X_SOURCE := $(TIC54X_BUILD)/.binutils-$(BINUTILS_VERSION)-extracted
+TIC54X_TOOLS := $(TIC54X_BUILD)/binutils/objdump $(TIC54X_BUILD)/gas/as-new
+
+.PHONY: tic54x-tools
+tic54x-tools: $(TIC54X_TOOLS)
+
+$(TIC54X_ARCHIVE):
+	mkdir -p "$(TIC54X_BUILD)"
+	curl --fail --location --retry 3 --output "$@.part" "$(TIC54X_URL)"
+	mv "$@.part" "$@"
+
+$(TIC54X_SOURCE): $(TIC54X_ARCHIVE)
+	printf '%s  %s\n' "$(TIC54X_SHA512)" "$<" | sha512sum --check -
+	tar -xJf "$<" -C "$(TIC54X_BUILD)"
+	touch "$@"
+
+$(TIC54X_BUILD)/Makefile: $(TIC54X_SOURCE)
+	cd "$(TIC54X_BUILD)" && ./binutils-$(BINUTILS_VERSION)/configure \
+	    --target=tic54x-coff --disable-nls --disable-werror --disable-ld --disable-gold \
+	    --disable-gprof --disable-gprofng --disable-gdb --disable-sim MAKEINFO=true
+
+# Both files come from one recursive, jobserver-aware build (also with make -j).
+$(TIC54X_TOOLS) &: $(TIC54X_BUILD)/Makefile
+	$(MAKE) -C "$(TIC54X_BUILD)" all-binutils all-gas MAKEINFO=true
+	test -x "$(TIC54X_BUILD)/binutils/objdump" && test -x "$(TIC54X_BUILD)/gas/as-new"
 
 # Headers are dependencies too, so that a change to a .h alone
 # (calypso_c54x.h, calypso_bsp.h...) rebuilds the binary.
