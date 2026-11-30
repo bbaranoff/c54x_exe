@@ -44,6 +44,7 @@ all: c54x_exe tic54x-tools
 # to this checkout; only the first build needs an upstream download.
 BINUTILS_VERSION := 2.42
 TIC54X_BUILD := build-tic54x
+TIC54X_CFLAGS ?= -O2 -g
 TIC54X_ARCHIVE := $(TIC54X_BUILD)/binutils-$(BINUTILS_VERSION).tar.xz
 TIC54X_URL := https://ftp.gnu.org/gnu/binutils/$(notdir $(TIC54X_ARCHIVE))
 # From https://gcc.gnu.org/pub/binutils/releases/sha512.sum
@@ -65,13 +66,15 @@ $(TIC54X_SOURCE): $(TIC54X_ARCHIVE)
 	touch "$@"
 
 $(TIC54X_BUILD)/Makefile: $(TIC54X_SOURCE)
-	cd "$(TIC54X_BUILD)" && ./binutils-$(BINUTILS_VERSION)/configure \
+	cd "$(TIC54X_BUILD)" && CFLAGS="$(TIC54X_CFLAGS)" ./binutils-$(BINUTILS_VERSION)/configure \
 	    --target=tic54x-coff --disable-nls --disable-werror --disable-ld --disable-gold \
 	    --disable-gprof --disable-gprofng --disable-gdb --disable-sim MAKEINFO=true
 
 # Both files come from one recursive, jobserver-aware build (also with make -j).
+# Override CFLAGS explicitly: GNU make forwards the emulator's command-line
+# flags via MAKEFLAGS, including -Werror=format even with --disable-werror.
 $(TIC54X_TOOLS) &: $(TIC54X_BUILD)/Makefile
-	$(MAKE) -C "$(TIC54X_BUILD)" all-binutils all-gas MAKEINFO=true
+	$(MAKE) -C "$(TIC54X_BUILD)" all-binutils all-gas MAKEINFO=true CFLAGS="$(TIC54X_CFLAGS)"
 	test -x "$(TIC54X_BUILD)/binutils/objdump" && test -x "$(TIC54X_BUILD)/gas/as-new"
 
 # Headers are dependencies too, so that a change to a .h alone
