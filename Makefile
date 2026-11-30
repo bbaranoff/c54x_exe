@@ -9,6 +9,9 @@ HORS    := $(QOSMO)/contrib/hors-qemu
 CC      ?= gcc
 CFLAGS  ?= -O3 -march=native -g -Wall -Werror=format -Werror=format-extra-args -Wno-unused-function -Wno-unused-variable \
            -Wno-unused-but-set-variable -Wno-sign-compare
+# The interpreter calls across several translation units on every instruction.
+# Leave empty if the selected compiler/linker does not support LTO.
+C54X_LTO ?= -flto
 CPPFLAGS := -D_GNU_SOURCE -I$(HORS)/doublures -I$(L1DSP) -I$(CAL) -I$(QOSMO)/include -I$(QOSMO)
 # calypso_bsp.c encodes the RACH/NB bursts: gsm0503_rach_ext_encode
 OSMO    := $(shell pkg-config --cflags --libs libosmocoding libosmocore 2>/dev/null)
@@ -87,7 +90,7 @@ HDR := $(wildcard src/*.h $(L1DSP)/*.h $(CAL)/*.h $(QOSMO)/include/hw/arm/calyps
 # A single cc command, no .o: nothing else to clean.
 .PHONY: c54x_exe
 c54x_exe: $(SRC) $(HDR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $(SRC) $(LDLIBS)
+	$(CC) $(CFLAGS) $(C54X_LTO) $(CPPFLAGS) -o $@ $(SRC) $(LDLIBS)
 
 # ISA conformance: the SPRU172C worked examples replayed on the core.
 #   make isa_test && ./isa_test tools/isa_tests.txt 2>/dev/null
@@ -98,7 +101,7 @@ tools/isa_tests.txt: tools/isa_examples.py
 # Off-bench replay of a recorded TCH (tools/rejeu_banc.c): /dev/shm/calypso_rejeu_tch.bin
 #   make tools/rejeu_banc && ./tools/rejeu_banc [file] [max ticks]
 tools/rejeu_banc: tools/rejeu_banc.c src/tsp_tx.c src/pcb-minimal.c src/verbosite.c $(COEUR) $(HDR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc -o $@ tools/rejeu_banc.c src/tsp_tx.c src/pcb-minimal.c src/verbosite.c $(COEUR) $(LDLIBS)
+	$(CC) $(CFLAGS) $(C54X_LTO) $(CPPFLAGS) -Isrc -o $@ tools/rejeu_banc.c src/tsp_tx.c src/pcb-minimal.c src/verbosite.c $(COEUR) $(LDLIBS)
 
 isa_test: tools/isa_test.c src/pcb-minimal.c $(COEUR) tools/isa_tests.txt
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tools/isa_test.c src/pcb-minimal.c $(COEUR) $(LDLIBS)

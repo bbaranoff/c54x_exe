@@ -828,7 +828,13 @@ arreter() {
     # TCH announcement by the DSP bridge (pont/dsp/tch.py -> montant.c
     # scruter_tch). dsp setup only: in grgsm this file belongs to QEMU's
     # gr-gsm L1, it is left alone.
-    [ "$MODE" = dsp ] && rm -f /dev/shm/calypso_tch_cfg
+    if [ "$MODE" = dsp ]; then
+        # A new DSP starts its ROM TX sequence at zero. A bridge that opens
+        # the previous ring before the first RACH otherwise consumes stale
+        # bursts and can miss the new session's first access requests.
+        rm -f /dev/shm/calypso_tch_cfg /dev/shm/calypso_tx_rom \
+              /dev/shm/calypso_xcch_ul_rom /dev/shm/calypso_pcm_ul /dev/shm/calypso_pcm_dl
+    fi
 }
 
 statut() {

@@ -1298,9 +1298,18 @@ static void tx_rom_publier(const C54xState *dsp, uint32_t fn)
 static int c54x_run_profile(C54xState *dsp, int budget)
 {
     int fait = 0;
+    static int libre = -1;
+    if (libre < 0) {
+        const char *e = calypso_getenv("PONT_DSP_SLICE");
+        libre = e && !strcmp(e, "0");
+    }
     pcc_armer();
     while (fait < budget && !dsp->idle && dsp->running) {
-        int n = budget - fait < PROFIL_SEAU ? budget - fait : PROFIL_SEAU;
+        int n = budget - fait;
+        /* In the real-time path c54x_run already yields at safe boundaries.
+         * Keep the short slices when a PC-triggered trace is armed. */
+        if ((!libre || (g_trace_reste > 0 && g_trace_f)) && n > PROFIL_SEAU)
+            n = PROFIL_SEAU;
         static long minfn = -1;
         if (minfn < 0) { const char *e = calypso_getenv("PONT_TRACE_MINFN"); minfn = (e && *e) ? atol(e) : 0; }
         if (g_trace_reste > 0 && !g_trace_ouverte && g_trace_pc_hi && (long)g_c54x_exe_fn >= minfn &&
@@ -1387,6 +1396,12 @@ static uint16_t g_enreg_api[CALYPSO_API_WORDS];
 static bool g_enreg_api_ok;
 static void enreg_api_prendre(const uint16_t *api_ram)
 {
+    static int actif = -1;
+    if (actif < 0) {
+        const char *e = calypso_getenv("CALYPSO_REJEU_ENREG");
+        actif = !(e && *e == '0');
+    }
+    if (!actif) return;
     memcpy(g_enreg_api, api_ram, sizeof g_enreg_api);
     g_enreg_api_ok = true;
 }

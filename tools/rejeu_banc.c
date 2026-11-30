@@ -27,6 +27,8 @@
  *   REJEU_BLUD=1      who sets / clears B_BLUD of a_cu, a_fu, a_du (ARM at T, ROM at T+1)
  *   REJEU_DL=1        each downlink burst delivered (window 0): fn of the bridge, fn of the W page
  *                     (a_a5fn, both must be equal), demodulated bits (roughly: TSC at 14/26)
+ *   REJEU_CHRONO=1    time the replay loop (without ROM loading or the local boot)
+ *   CALYPSO_C54X_RAPIDE=1  use the live bench's fast core path
  *
  *   ./rejeu_banc [fichier] [ticks max]
  */
@@ -35,6 +37,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <time.h>
 #include "qemu/thread.h"
 #include "calypso_c54x.h"
 #include "calypso_dma.h"
@@ -48,6 +51,7 @@
 #include <osmocom/gsm/a5.h>
 
 uint32_t g_c54x_exe_fn;
+extern int c54x_rapide;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 void calypso_inth_arm_ack(void) { }
 QemuMutex calypso_pcb_daram_lock;
@@ -366,6 +370,8 @@ int main(int argc, char **argv)
     setenv("CALYPSO_BSP_STREAM", "1", 0);
     setenv("CALYPSO_RHEA_DMA_XFER", "1", 0);
     setenv("CALYPSO_REJEU_ENREG", "0", 1);
+    const char *rapide = getenv("CALYPSO_C54X_RAPIDE");
+    if (rapide && *rapide) c54x_rapide = *rapide != '0';
     qemu_mutex_init(&calypso_pcb_daram_lock);
     dsp = c54x_init();
     api = &dsp->data[0x800];
@@ -444,7 +450,10 @@ fini:
     unsigned long tx_hist26[26] = {0};
     static char tx_dernier[16] = "-";
     uint16_t prec_dd = 0; unsigned long parole_n = 0, parole_bfi = 0, parole_err = 0;
-    for (int it = 0; it < nt && it < max_ticks; it++) {
+    struct timespec debut, fin;
+    bool chrono = getenv("REJEU_CHRONO") && clock_gettime(CLOCK_MONOTONIC, &debut) == 0;
+    int it;
+    for (it = 0; it < nt && it < max_ticks; it++) {
         Tick *t = &ticks[it];
         g_c54x_exe_fn = t->tick;
         long budget = t->budget;
@@ -726,6 +735,10 @@ fini:
                 printf("tick=%u PAROLE a_dd0=%04x BFI=%d err=%u\n", t->tick, dd[0], (dd[0] & 0x4) ? 1 : 0, dd[2]);
         }
         prec_cd = cd[0]; prec_fd = fd[0]; prec_dd = dd[0];
+    }
+    if (chrono && it && clock_gettime(CLOCK_MONOTONIC, &fin) == 0) {
+        double ms = 1000. * (fin.tv_sec - debut.tv_sec) + 1e-6 * (fin.tv_nsec - debut.tv_nsec);
+        printf("REJEU CHRONO : %d ticks, %.3f ms/trame (%.3f s)\n", it, ms / it, ms / 1000.);
     }
     printf("SACCH : %d bonnes, %d Fire KO\n", sacch_ok, sacch_ko);
     printf("TX (script TSP) : %lu bursts, RACH %lu, NB %lu, inconnus %lu\n", tx_n, tx_rach, tx_nb, tx_inc);
