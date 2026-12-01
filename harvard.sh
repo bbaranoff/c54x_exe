@@ -510,6 +510,29 @@ lac_parametre() { # Read, or compare and set, the host emulator's existing setti
     printf '%s\n' "$resultat"
 }
 lac_marque() { stat -Lc '%d:%i %s' -- "$1" 2>/dev/null; }  # run.sh may symlink mobile.log
+lac_dernier() { # The LAST SI3 of the log, if it carries <cible> and was decoded at/after <debut>.
+    # The mobile can log the SI3 of the new LAC and lose coverage in the same second
+    # ("Cell changes location area. This is not good!"), before the marker: no new SI3
+    # follows. This late check accepts that SI3, but not an old one from a previous run.
+    local log=$1 cible=$2 depuis=$3 ligne lai horodate
+    ligne=$(grep -a 'New SYSTEM INFORMATION 3' -- "$log" 2>/dev/null | tail -1)
+    [ -n "$ligne" ] || return 1
+    lai=$(printf '%s\n' "$ligne" | awk -v attendu="$cible" '
+        { gsub(/\033\[[0-9;]*[mK]/, "") }
+        match($0, /New SYSTEM INFORMATION 3 \(lai=[0-9]+-[0-9]+-[0-9]+\)/) {
+            v=substr($0, RSTART, RLENGTH); sub(/.*lai=/, "", v); sub(/\)$/, "", v)
+            if (v ~ ("-" attendu "$")) print v
+        }')
+    [ -n "$lai" ] || return 1
+    horodate=$(printf '%s\n' "$ligne" | awk '
+        { gsub(/\033\[[0-9;]*[mK]/, "") }
+        match($0, /^[A-Z][a-z][a-z] [A-Z][a-z][a-z]  *[0-9][0-9]* [0-9][0-9]:[0-9][0-9]:[0-9][0-9] [0-9][0-9][0-9][0-9]/) {
+            print substr($0, RSTART, RLENGTH); exit }')
+    [ -n "$horodate" ] || return 1
+    horodate=$(LC_ALL=C date -d "$horodate" +%s 2>/dev/null) || return 1
+    [ "$horodate" -ge "$depuis" ] || return 1
+    printf '%s\n' "$lai"
+}
 lac_observe() { # A matching fresh SI3, or the last different one. Ignore cached CGI.
     local log=$1 avant=$2 cible=$3 maintenant octets=0
     maintenant=$(lac_marque "$log") || return 1
@@ -540,6 +563,7 @@ demo_lac() ( # lac [value]: old live demo, using the DSP setting before the next
     [ -r "$log" ] || { rouge "    Cannot read $log"; exit 1; }
     command -v gdb >/dev/null || { rouge "    gdb is needed to access the emulator setting."; exit 1; }
     identite=$(lac_processus) || { rouge "    No matching c54x_exe --arm for this account in $RUNDIR_OMBRE/dsp.pid."; exit 1; }
+    debut=$(date +%s)
     precedent=$(lac_parametre "$identite") || exit 1
     avant=$(lac_marque "$log") || exit 1
     if [ "$precedent" != "$cible" ]; then
@@ -575,6 +599,13 @@ demo_lac() ( # lac [value]: old live demo, using the DSP setting before the next
         [ "$i" -lt "$attente" ] || break
         sleep 1; i=$(( i + 1 ))
     done
+    # The mobile may have decoded the new LAC and lost coverage in the same second
+    # (SI3 "lai=...-$cible" followed by "Cell changes location area"), with no SI3
+    # after the marker. Accept that last SI3 if it is recent, not one from an old run.
+    if vu=$(lac_dernier "$log" "$cible" "$((debut - 5))"); then
+        vert "       Mobile decoded SI3 lai=$vu (LAC $cible confirmed; last SI3 before the marker)."
+        exit 0
+    fi
     if [ -n "$dernier" ]; then
         rouge "       LAC $cible not confirmed: latest new SI3 carries lai=$dernier."
     else
