@@ -367,6 +367,12 @@ PANNEAU_LOGS="${PANNEAU_LOGS:-/run/user/0/osmo-nitb/logs}"
 # The panel's FFT reads /tmp/iq_fft_ms.fifo, which pont.py only fills when
 # recording is active: --no-record would silence it. PONT_AIRREC=0 turns it off.
 PONT_AIRREC="${PONT_AIRREC:-1}"
+# [2026-12-03] THE MARGIN AHEAD OF A NORMAL BURST. With 3 silent samples the ROM measures an NB
+# TOA of 5; the osmocom-bb layer1 wants 4 (16 qbits, layer1/toa.c) and printed "TOA AVG is not
+# 16 qbits, correcting (got 20)" every 250 bursts, for ever (moving tpu_offset moves nothing
+# here). 2 gives TOA 4: tried on the bench, no message left, the mobile camps, CRC 0.
+# Magnetite set its own value (1) above.
+export CALYPSO_BSP_NB_MARGE="${CALYPSO_BSP_NB_MARGE:-2}"
 vitrine() {   # vitrine <name>: to be called BEFORE the launch that writes $RUNDIR/<name>.log
     rm -f "$RUNDIR/$1.log"
     [ "$PANNEAU_LOGS" = none ] && return 0
