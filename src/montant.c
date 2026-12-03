@@ -1544,6 +1544,25 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
         uint16_t md1 = api_ram[(API_W_PAGE(1) + WP_D_TASK_MD) / 2] & 0xff;
         bool cherche_synchro = (md0 == FB_DSP_TASK || md0 == SB_DSP_TASK ||
                                 md1 == FB_DSP_TASK || md1 == SB_DSP_TASK);
+        /* [2026-12-03] NOT THE TI FIRMWARE WHILE IT TRANSMITS. Its L1 monitors the neighbours from
+         * the dedicated channel itself (FB51/SB51: an FB task posted between two SDCCH blocks, a
+         * second or two after the channel is established); it is not searching for sync. Taking
+         * that for a release returned TS0 to the mobile in the middle of the LOCATION UPDATING:
+         * the downlink stopped (no acknowledgement, no CHANNEL RELEASE ever received), the
+         * firmware repeated its last I frame until the radio link timeout, and the MSC rejected
+         * the update whenever the search fell before the end of the authentication or of the
+         * ciphering ("LOCATION UPDATING REJECT" in MSC_A_ST_AUTH_CIPH, 2 attempts out of 3). While
+         * uplink tasks are seen (g_ti_dedie, 102 frames) the channel is kept.
+         * MONTANT_TI_FB_LIBERE=1: the old behaviour. */
+        static int ti_fb = -1;
+        if (ti_fb < 0) { const char *e = calypso_getenv("MONTANT_TI_FB_LIBERE");
+                         ti_fb = calypso_getenv("MS_MAGNETITE") != NULL && !(e && *e == '1'); }
+        if (g.dedie_arme && cherche_synchro && ti_fb && g_ti_dedie) {
+            static unsigned n_v;
+            if (n_v++ < 5 || n_v % 200 == 0)
+                printf("  [montant] %s task posted in dedicated mode (TI neighbour monitoring): channel kept [%u]\n",
+                       (md0 == FB_DSP_TASK || md1 == FB_DSP_TASK) ? "FB" : "SB", n_v);
+        } else
         if (g.dedie_arme && cherche_synchro) {
             printf("  [montant] %s task posted: the mobile is searching for sync, "
                    "dedicated channel released (TS0 returned to FCCH/SCH)\n",
@@ -1551,6 +1570,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
             g.dedie_arme = false;
             g.sur_tch = false;
             g.sd_valide = false;
+            if (calypso_getenv("MS_MAGNETITE")) g.tch_tn = 0;   /* announcement read in a_cd: one channel only */
             calypso_bsp_set_dedie(0, 0xFF, 0);
             montant_canal_libere();
         }
@@ -1577,6 +1597,29 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
             if ((etat & B_BLUD) && nouveau) {
                 memcpy(d_prec, d, 4);
                 bool fire = (etat & 0x0040) != 0;
+                /* [2026-12-03] TI FIRMWARE: THE ASSIGNMENT COMMAND READ WHERE THE DSP DELIVERS IT.
+                 * Nobody can announce the TCH of a ciphered mobile from outside (the bridge only
+                 * holds the Kc of the bench mobile, and a lone instance has no bridge of its own),
+                 * and the TPU window does not give the timeslot with the TI L1: TS6 read for a TCH
+                 * on TS3 (it carries the transmit position), so the BSP served the wrong timeslot,
+                 * waited for bursts that never came (2 frames out of 4 at 40 ms: the instance fell
+                 * 550 frames behind in 4 s) and the BSC gave up ("Assignment Failure"). The block is
+                 * here in clear, deciphered by the ROM: I frame, RR (06) ASSIGNMENT COMMAND (2e),
+                 * channel description 44.018 10.5.2.5 = type+TN, TSC+H+ARFCN. MONTANT_TI_ASS=0
+                 * disables it. */
+                {
+                    static int ti_ass = -1;
+                    if (ti_ass < 0) { const char *e = calypso_getenv("MONTANT_TI_ASS");
+                                      ti_ass = calypso_getenv("MS_MAGNETITE") != NULL && !(e && *e == '0'); }
+                    if (ti_ass && !fire && d[0] == 0x03 && (d[1] & 1) == 0 && (d[2] >> 2) >= 5 && d[3] == 0x06 && d[4] == 0x2e) {
+                        int tn = d[5] & 7, tsc = d[6] >> 5, saut = (d[6] >> 4) & 1;
+                        bool tch = (d[5] >> 3) == 1 || (d[5] >> 4) == 1;      /* TCH/F, TCH/H */
+                        printf("  [montant] ASSIGNMENT COMMAND read in a_cd (tick %u): %s TS%d TSC=%d%s%s\n", fn,
+                               (d[5] >> 3) == 1 ? "TCH/F" : (d[5] >> 4) == 1 ? "TCH/H" : "not a TCH", tn, tsc,
+                               saut ? " with hopping" : "", (tch && tn) ? " -> TCH announced" : "");
+                        if (tch && tn) { g.tch_tn = tn; g.tch_tsc = tsc; }
+                    }
+                }
                 if (fire) ko++; else ok++;
                 if ((ok + ko) <= 60 || ((ok + ko) % 50) == 0) {
                     printf("  [a_cd] fn=%u p51=%u p102=%u state=%04x %s "
