@@ -629,6 +629,7 @@ etape4_trx() {   # OSMO_TRX=1: the host app transceiver, instead of the mobile
         local l2_3="/tmp/osmocom_l2_$OSMO_TRX_TS1_INSTANCE"
         if [ ! -S "$l2_3" ]; then
             dire "4a. phone 2 (TS1): instance $OSMO_TRX_TS1_INSTANCE (c54x_exe + QEMU trx + osmocon)"
+            rm -f "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE/firmware-seul"    # the bench's phone now, no longer a lone firmware
             INSTANCE="$OSMO_TRX_TS1_INSTANCE" OSMO_TRX=1 OSMO_TRX_PHONE=2 AIR=0 PONT=0 bash "$0" || rater "instance $OSMO_TRX_TS1_INSTANCE (phone 2) did not start"
         fi
         attendre 10 test -S "$l2_3" || rater "no L1CTL socket $l2_3 for phone 2"
@@ -897,6 +898,16 @@ statut() {
 # $RUNDIR/archives/<date of dsp.log>/ and JOURNAUX_GARDES (10) of them are
 # kept. JOURNAUX_GARDES=0 keeps nothing.
 JOURNAUX_GARDES="${JOURNAUX_GARDES:-10}"
+# firmware_seul_sans_air N: instance N holds a lone firmware (mark left by osmo-firmware-seul.sh)
+# that does not run on air.py (classic BTS: it listens through the bridge's copy)
+firmware_seul_sans_air() {
+    local d="/tmp/c54x-pont$1" p
+    [ -e "$d/firmware-seul" ] || return 1
+    p="$(cat "$d/air.pid" 2>/dev/null)"
+    case "$p" in ''|*[!0-9]*) return 0 ;; esac
+    [ ! -d "/proc/$p" ]
+}
+
 garder_journaux() {
     [ "$JOURNAUX_GARDES" -gt 0 ] 2>/dev/null || return 0
     [ -s "$RUNDIR/dsp.log" ] || [ -s /dev/shm/pont.log ] || return 0
@@ -1035,13 +1046,19 @@ mkdir -p "$RUNDIR"
 case "${1:-}" in
     --stop)   arreter; garder_journaux
               # phone 2 of the TRX (instance 3) goes down with instance 1
-              if [ "$INSTANCE" = 1 ] && [ -d "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE" ] && [ -f "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE/dsp.pid" ]; then
+              # [2026-12-03] NOT A LONE FIRMWARE: the Firmware tab may put one in instance 2 or 3
+              # (tools/osmo-firmware-seul.sh leaves the mark "firmware-seul" in its RUNDIR). It is
+              # not the bench's: a bench relaunch spares it, as it spares instance 4 - unless it
+              # runs on air.py, which would keep the old TX ring of instance 1 open (see below).
+              if [ "$INSTANCE" = 1 ] && [ -d "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE" ] && [ -f "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE/dsp.pid" ] \
+                 && ! firmware_seul_sans_air "$OSMO_TRX_TS1_INSTANCE"; then
                   INSTANCE="$OSMO_TRX_TS1_INSTANCE" OSMO_TRX=1 OSMO_TRX_PHONE=2 AIR=0 bash "$0" --stop
               fi
               # the mobile over the air (instance 2) too: left alive across start-native.sh --bts --ms
               # relaunches, the air would keep the OLD TX ring of instance 1 open (file deleted): A->B
               # frozen, no more downlink for the mobile, hence no more LU.
-              if [ "$INSTANCE" = 1 ] && [ -d /tmp/c54x-pont2 ] && ls /tmp/c54x-pont2/*.pid >/dev/null 2>&1; then
+              if [ "$INSTANCE" = 1 ] && [ -d /tmp/c54x-pont2 ] && ls /tmp/c54x-pont2/*.pid >/dev/null 2>&1 \
+                 && ! firmware_seul_sans_air 2; then
                   INSTANCE=2 AIR=1 OSMO_TRX=0 bash "$0" --stop
               fi
               # emptied once stored: the next launch does not store them twice
