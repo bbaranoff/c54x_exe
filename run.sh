@@ -696,6 +696,9 @@ etape4_l2_client() {
     arfcn="$( . /etc/osmocom/radio-plan.env 2>/dev/null; echo "${PLAN_ARFCN:-}")"
     args=(-s "$L2_SOCK" -i 127.0.0.1)
     case "$c" in
+        # ccch_scan too: without -a it asks FBSB on its built-in ARFCN 871, not the cell's (result=255).
+        # Only a build that knows the option (osmocom-bb-burst_ind-ccch-scan-arfcn.patch) gets it.
+        ccch_scan) [ -n "$arfcn" ] && "$bin" -h 2>&1 | grep -q -- '--arfcn' && args+=(-a "$arfcn") ;;
         bcch_scan) [ -n "$arfcn" ] && args+=(-a "$arfcn"); args+=(-v $((4247 + 100 * (INSTANCE - 1)))) ;;
         cell_log)  args+=(-l "$RUNDIR/cell_log.txt"); read -r -a _cl <<<"${CELL_LOG_ARGS:--n}"; args+=("${_cl[@]}") ;;
     esac
