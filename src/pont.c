@@ -1558,6 +1558,43 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
         static int irq_chaque = -1;
         if (irq_chaque < 0) { const char *e = calypso_getenv("PONT_IRQ_TRAME"); irq_chaque = (e && *e == '1') ? 1 : 0; }
         if ((dsp->imr & (1u << C54X_IT_TPU_FRAME_BIT)) && (irq_chaque || g_tick_irq_trame)) {
+            /* [2026-12-03] ON THE TCH, NO FRAME INTERRUPT OVER A WINDOW THAT NEVER GOT ITS SAMPLES.
+             * The ROM's frame ISR queues the TCH task 0xbc27 (0xb91d, queue 0xaa9f) and lays the
+             * bases of its dispatcher (0xb928-0xb935: 0x4366, 0x4367). The task arms the one-shot
+             * RX window and idles in 0x7a19 until the DMA completes, then walks its lists FROM
+             * those bases (0xbc2c) -- and leaves them at the end of the lists. On silicon the ABB
+             * always outputs the samples, so there is one dispatch per base. Here a frame whose
+             * window got nothing (no burst deposited, not even an erasure) left the task asleep;
+             * the next frame interrupt queued a SECOND 0xbc27 and laid the bases once for both.
+             * The first dispatch ran, the second started from what the first had left:
+             * 0xdf04 + 12*2 + 7 = 0xdf23 -> DROM 0xf140 -> PDROM[0xf140] = 0x4183, CALA into
+             * empty RAM (Magnetite, incoming call of 19:32: [trou-prog] pc=0x4183, then wild
+             * writes, IMR -> 0, RAM filled with 0x0013, budget eaten on every frame).
+             * So the pending window is closed FIRST, with the samples a silent air would have
+             * given (zeros: an erasure, as bsp_ts0_service does), and the DSP finishes that frame
+             * before it hears about the next one. OFF BY DEFAULT (PONT_TCH_FENETRE_PENDANTE=1): tried the
+             * same evening, it fired on consecutive frames of a healthy TCH start (window still armed
+             * after the erasure), i.e. on a normal pattern, and that call lost its DSP. */
+            if (dsp->idle && montant_sur_tch() && calypso_rhea_dma_rx_armed() && calypso_rhea_dma_one_shot() &&
+                calypso_reglage("PONT_TCH_FENETRE_PENDANTE", 0)) {
+                static int16_t vide[2 * 256];
+                static unsigned long n_pend;
+                int nwin = calypso_rhea_dma_get_len_words() / 2;
+                if (nwin >= 150 && nwin < 190) {              /* a normal-burst window, not SB (191) nor PM (64) */
+                    uint32_t av = dsp->insn_count;
+                    calypso_rif_flush();
+                    calypso_bsp_rx_burst(0, g_c54x_exe_fn - 1, vide, 2 * nwin);
+                    if (calypso_rhea_dma_irq_level() && (dsp->imr & (1u << 14)) && !(dsp->ifr & (1u << 14)))
+                        c54x_interrupt_ex(dsp, 30, 14);
+                    if ((dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800)) dsp->idle = false;
+                    if (!dsp->idle) c54x_run_profile(dsp, (int)budget / 2);
+                    n_pend++;
+                    if (n_pend <= 20 || n_pend % 500 == 0)
+                        printf("  [fenetre-pendante] %lu: fn=%u, the NB window (%d samples) of the previous frame was still armed "
+                               "at the frame interrupt: erasure deposited, %u insn, idle=%d, still armed=%d\n",
+                               n_pend, g_c54x_exe_fn, nwin, dsp->insn_count - av, dsp->idle, calypso_rhea_dma_rx_armed());
+                }
+            }
             tx_tsp_dater(dsp, g_c54x_exe_fn);     /* the GSM fn of the page the ROM is about to read */
             c54x_interrupt_ex(dsp, C54X_IT_TPU_FRAME_VEC, C54X_IT_TPU_FRAME_BIT);
         }
