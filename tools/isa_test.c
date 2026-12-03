@@ -140,7 +140,7 @@ int main(int argc, char **argv)
 
     char ligne[1024], titre[1024] = "";
     uint16_t mots[8]; int nmots = 0, npas = 1;
-    Item avant[64], apres[64]; int na = 0, np = 0;
+    Item avant[256], apres[64]; int na = 0, np = 0;
     int total = 0, ok = 0, ko = 0, ignores = 0;
     char bilan_ko[65536] = "";
 
@@ -158,7 +158,7 @@ int main(int argc, char **argv)
         } else if (ligne[0] == 'B' || ligne[0] == 'A') {
             Item *it = ligne[0] == 'B' ? &avant[na] : &apres[np];
             int *n = ligne[0] == 'B' ? &na : &np;
-            if (*n >= 64) continue;
+            if (*n >= (ligne[0] == 'B' ? 256 : 64)) continue;
             char k[8], r[8]; unsigned long long a, v;
             if (sscanf(ligne + 2, "%7s %llx %llx", k, &a, &v) == 3 && (k[0] == 'M' || k[0] == 'P') && !k[1]) {
                 it->mem = k[0] == 'M' ? 1 : 2; it->addr = (uint16_t)a; it->val = v; it->reg[0] = 0; (*n)++;

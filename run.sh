@@ -373,6 +373,29 @@ PONT_AIRREC="${PONT_AIRREC:-1}"
 # here). 2 gives TOA 4: tried on the bench, no message left, the mobile camps, CRC 0.
 # Magnetite set its own value (1) above.
 export CALYPSO_BSP_NB_MARGE="${CALYPSO_BSP_NB_MARGE:-2}"
+# [2026-12-03] FIDELITY OF THE C54x CORE, BY DEFAULT FOR EVERY START. These switches make the emulated DSP
+# execute the ROM as the silicon does: BCD on TC and on the carry evaluated for real WITH their two delay
+# slots, BC TC after a normalisation, logical OVM, MAC. Until now only start-native.sh exported them
+# (14-demarrage.sh, profile --vocodeur-rom): a chain started any other way (lone firmware, run.sh by hand)
+# ran a core where `bcd X, tc` always jumped and skipped its delay slots. Seen with compal_dsp_dump, whose
+# read loop then dumped the wrong memory. A value already in the environment wins (X=0 turns one off).
+export CALYPSO_NORM_TC="${CALYPSO_NORM_TC:-0}"
+export CALYPSO_C54X_BCTC_NORM="${CALYPSO_C54X_BCTC_NORM:-1}"
+export CALYPSO_C54X_BCD_CARRY="${CALYPSO_C54X_BCD_CARRY:-1}"
+export CALYPSO_C54X_OVM_LOGIQUE="${CALYPSO_C54X_OVM_LOGIQUE:-1}"
+export CALYPSO_MAC="${CALYPSO_MAC:-1}"
+export CALYPSO_C54X_BCD_TC="${CALYPSO_C54X_BCD_TC:-1}"
+export CALYPSO_C54X_BC_TC="${CALYPSO_C54X_BC_TC:-1}"       # real TC on every BC TC/NTC (2026-12-03, checked: SMS, USSD, call, voice)
+export CALYPSO_C54X_BCTC_COMBO="${CALYPSO_C54X_BCTC_COMBO:-1}"
+# THE DEFAULT PROFILE IS "FAITHFUL DSP + ROM VOCODER" (as start-native.sh --vocodeur-rom): the ROM vocodes
+# through the modelled voice port, and its uplink TCH bursts go on the air. Not for a lone application
+# firmware (FIRMWARE_APP: no call, and its voice port would open a second audio bridge next to the bench's).
+# BANC_VOCODEUR=hote, CALYPSO_VSP=0 or PONT_UL_RAW_TCH=0 in the environment still choose otherwise.
+if [ -z "$FIRMWARE_APP" ]; then
+    export BANC_VOCODEUR="${BANC_VOCODEUR:-rom}"
+    export CALYPSO_VSP="${CALYPSO_VSP:-1}"
+    [ "$BANC_VOCODEUR" = rom ] && export PONT_UL_RAW_TCH="${PONT_UL_RAW_TCH:-1}"
+fi
 vitrine() {   # vitrine <name>: to be called BEFORE the launch that writes $RUNDIR/<name>.log
     rm -f "$RUNDIR/$1.log"
     [ "$PANNEAU_LOGS" = none ] && return 0
