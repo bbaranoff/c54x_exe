@@ -530,6 +530,7 @@ etape2() {   # the ARM
         dire "   mailbox ARM<->DSP: ${_mb} (DSP side, c54x_exe) and ${_mb%.log}-arm.log (ARM side, QEMU); CALYPSO_MAILBOX=$CALYPSO_MAILBOX"
     fi
     [ "${ASSEMBLY_LOGS:-0}" = 1 ] && dire "   ARM asm trace: $(readlink -f "$RUNDIR/qemu-asm.log") (-d ${ASSEMBLY_LOGS_FLAGS:-in_asm}${ASSEMBLY_LOGS_FILTRE:+, -dfilter $ASSEMBLY_LOGS_FILTRE}${ASSEMBLY_LOGS_FIFO:+, via FIFO}, QEMU_LOG_BUFFERED=$QEMU_LOG_BUFFERED)$([ "${ASSEMBLY_LOGS_RING:-1}" = 1 ] && echo " ; ring of executed blocks: $(readlink -f "$RUNDIR/qemu-tbring" 2>/dev/null) (tbring-dump)")"
+    return 0   # the test above is false without ASSEMBLY_LOGS: "--step 2" must not exit 1 for that
 }
 
 etape3_rvinterf() {   # FIRMWARE_FLASH: rvinterf (FreeCalypso) instead of osmocon
