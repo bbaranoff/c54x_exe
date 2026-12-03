@@ -511,6 +511,20 @@ etape2() {   # the ARM
             fi
         fi
     fi
+    # RING OF THE BUS ACCESSES (qosmo/tools/qosmo-tbring/busring.c), on by default (BUS_RING=0
+    # turns it off): every load/store of the ARM into the peripheral space (>= 0xFFD00000) is a
+    # 32-byte record (time, PC, address, value) in /dev/shm/calypso_bus (the instance's own
+    # /dev/shm), the disassembly of its instruction in calypso_bus.asm. Read by the chip viewer
+    # (osmo-operator/tools/IC-gtk.py): each access drawn on its wire, its instruction on a click.
+    if [ "${BUS_RING:-1}" = 1 ]; then
+        local busring="${BUSRING_SO:-$QOSMO/tools/qosmo-tbring/libbusring.so}"
+        [ -f "$busring" ] || busring=/usr/local/lib/qosmo/libbusring.so
+        if [ -f "$busring" ]; then
+            gdb_opt+=(-plugin "$busring,anneau=/dev/shm/calypso_bus,entries=${BUS_RING_ENTRIES:-65536}")
+        else
+            dire "   bus ring skipped: libbusring.so not found (make -C $QOSMO/tools/qosmo-tbring)"
+        fi
+    fi
     # QEMU_DEBUG_FLAGS=int,guest_errors: log of the ARM's exceptions (PC of the Data
     # Abort, access to an unmapped address) in $RUNDIR/qemu-debug.log. Without
     # ASSEMBLY_LOGS only (a single -d/-D per QEMU command line).
