@@ -948,8 +948,9 @@ garder_journaux() {
 # the line numbers cited by the wiki (Lancer-a-la-main.md...) stay right; the steps
 # above only call bruit_env_dsp, bruit_dire_dsp, bruit_env_pont, bruit_arreter and
 # bruit_statut, without effect by default.
-# Single source: $QOSMO/tools/injecteur_bruit.py, fallback on tools/injecteur_bruit.py here
-# (a link to it).
+# Single source: osmo-operator/operateur/tools/injecteur_bruit.py ($OPERATEUR_TREE, else
+# /opt/GSM/osmo-operator, else the osmo-operator clone next to this one). No link in this
+# repository: an absolute link breaks for whoever clones elsewhere than /opt/GSM.
 #   BRUIT_MODE     ber | souple | iq (EXPERIMENTAL) | relais: step b (--step b), between the
 #                  DSP and QEMU in the sequence, between the bridge and the L1 in the flow.
 #     dsp   : c54x_exe listens on BRUIT_PORT_DSP (16702, CALYPSO_BSP_PORT), the injector takes
@@ -973,7 +974,7 @@ BRUIT_PORT_DSP="${BRUIT_PORT_DSP:-16702}"
 BRUIT_PORT_GRGSM="${BRUIT_PORT_GRGSM:-14730}"
 if [ -z "${BRUIT_PY:-}" ]; then
     BRUIT_PY="${OPERATEUR_TREE:-/opt/GSM/osmo-operator/operateur}/tools/injecteur_bruit.py"
-    [ -r "$BRUIT_PY" ] || BRUIT_PY="$HERE/tools/injecteur_bruit.py"
+    [ -r "$BRUIT_PY" ] || BRUIT_PY="$(cd "$HERE/.." && pwd)/osmo-operator/operateur/tools/injecteur_bruit.py"
 fi
 BRUIT_ACTIF=0      # 1: the injector is inserted for this launch (bruit_preparer)
 BRUIT_ARGS=()

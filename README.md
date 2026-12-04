@@ -181,7 +181,7 @@ environment of `run.sh` (and therefore of `osmo-operator/start-native.sh --dsp`)
   (`c54x_bsp_load()` in qosmo `calypso_c54x.c`); `run.sh` passes it to `c54x_exe` as
   `CALYPSO_BSP_SNR_DB` (and `BRUIT_GRAINE` as `CALYPSO_BSP_BRUIT_GRAINE`).
 - `BRUIT_MODE=ber|souple|iq|relais`: `run.sh` inserts the UDP proxy
-  `/opt/GSM/osmo-operator/operateur/tools/injecteur_bruit.py` (fallback: `tools/injecteur_bruit.py`, a link to it)
+  `/opt/GSM/osmo-operator/operateur/tools/injecteur_bruit.py` (`OPERATEUR_TREE` to point elsewhere; fallback: the `osmo-operator` clone next to this one)
   as step **b**: `c54x_exe` listens on `BRUIT_PORT_DSP` (16702, via `CALYPSO_BSP_PORT`), the proxy
   takes `127.0.0.1:6702`, degrades the bridge's 8-byte-header + 148 hard-bit bursts and forwards
   them; anything the BSP sends back is relayed unchanged to the bridge.
