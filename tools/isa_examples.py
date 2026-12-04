@@ -25,8 +25,29 @@ so the count of what is NOT covered stays visible.
 """
 import io, os, re, sys
 
-DOC   = "/opt/GSM/qosmo-dsp/hw/arm/calypso/doc/spru172c.md"
-TABLE = "/opt/GSM/qosmo-dsp/hw/arm/calypso/doc/opcodes/tic54x-opc.c"
+# [2026-12-04] SPRU172C is TI's (copyright): not in the repositories. Fetched from ti.com and turned to
+# text (pdftotext -layout) next to qosmo's other notes, the first time it is missing. ISA_DOC / ISA_TABLE
+# point elsewhere. The opcode table is the one of the binutils built for the tic54x assembler.
+ICI   = os.path.dirname(os.path.abspath(__file__))
+DOC   = os.environ.get("ISA_DOC", "/opt/GSM/qosmo/hw/arm/calypso/doc/spru172c.md")
+TABLE = os.environ.get("ISA_TABLE", os.path.join(ICI, "..", "build-tic54x", "binutils-2.42", "opcodes", "tic54x-opc.c"))
+URL_DOC = "https://www.ti.com/lit/ug/spru172c/spru172c.pdf"
+
+
+def doc_presente(chemin):
+    """The manual as text: downloaded from ti.com (URL_DOC) and converted when it is not there yet."""
+    if os.path.exists(chemin):
+        return chemin
+    import subprocess, urllib.request
+    pdf = os.path.splitext(chemin)[0] + ".pdf"
+    os.makedirs(os.path.dirname(chemin), exist_ok=True)
+    if not os.path.exists(pdf):
+        sys.stderr.write("SPRU172C absent : telechargement de %s\n" % URL_DOC)
+        req = urllib.request.Request(URL_DOC, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(pdf, "wb") as f:
+            f.write(r.read())
+    subprocess.run(["pdftotext", "-layout", pdf, chemin], check=True)
+    return chemin
 
 # ---------------------------------------------------------------- the table --
 ENTREE = re.compile(
@@ -393,7 +414,7 @@ def parser(doc):
 
 def main():
     tab = charger_table(TABLE)
-    tests = parser(DOC)
+    tests = parser(doc_presente(DOC))
     n_ok = n_skip = 0
     for k, t in enumerate(tests):
         instr = t["instr"]

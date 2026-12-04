@@ -435,7 +435,8 @@ phase_norf()  { phase "NORF" "norf : $([ "$AIR" = 1 ] && echo "l air entre les C
                 etape5; }
 rater() { printf '\033[1;31m[run] FAILED:\033[0m %s\n' "$*" >&2; exit 1; }
 pid_de() { [ -f "$RUNDIR/$1.pid" ] && cat "$RUNDIR/$1.pid"; }
-vivant() { local p; p="$(pid_de "$1")"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+# a real pid only: 0 (or garbage) would make « kill -0 » and the kill of arreter() hit the whole process group
+vivant() { local p; p="$(pid_de "$1")"; case "$p" in ''|0|*[!0-9]*) return 1 ;; esac; kill -0 "$p" 2>/dev/null; }
 attendre() { local n=$(( $1 * 10 )); shift; while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.1; n=$((n - 1)); done; return 1; }
 [ "$MODE" = dsp ] || [ "$MODE" = grgsm ] || rater "MODE=$MODE unknown (dsp|grgsm)"
 

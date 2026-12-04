@@ -199,7 +199,8 @@ T 27 BC[D] pmad, cond [, cond [, condĂ ]ā] | BCD 1000h, BOV
 W fa78 1000
 B OVB 1
 B PC 3000
-A OVB 1
+# errata SPRU172C: l'exemple BCD 1000h,BOV laisse OVB a 1, mais la page dit « Affects OVA or OVB if OV or NOV is chosen » et l'exemple CCD 1000h,BOV (meme famille) le remet a 0 : le test d'un OV l'efface
+A OVB 0
 A PC 1000
 E
 T 28 BC[D] pmad, cond [, cond [, condĂ ]ā] | BC 1000h, TC, NC, BIO
@@ -491,7 +492,8 @@ B M 0100 1534
 B M 0101 3456
 A A fff1ef579b
 A AR3 fe
-A C 1
+# errata SPRU172C: C16=1 : 1534h-2345h emprunte (C=0), 3456h+2345h ne retient pas (C=0) ; aucune regle de retenue du manuel ne donne le C=1 de l'exemple 2 (l'exemple 1, C16=0, donne bien C=0)
+A C 0
 A C16 1
 A T 2345
 A M 0100 1534
@@ -1811,7 +1813,8 @@ B C 0
 B OVM 0
 B SXM 0
 A B 1540024680
-A C 1
+# errata SPRU172C: la formule src(39-SHIFT) donne le bit 34 = 0, le dernier bit sorti (bit 35) = 0 ; seul l'exemple dit 1. La ROM tranche (c54x_sfta_exec : syndrome Fire de PROM0 0xa168, C = bit 40-SHIFT)
+A C 0
 A OVM 0
 A SXM 0
 E

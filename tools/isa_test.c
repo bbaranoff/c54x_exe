@@ -134,6 +134,21 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "-v")) verbeux = true;
         else if (!strcmp(argv[i], "-k") && i + 1 < argc) filtre = argv[++i];
     }
+    /* [2026-12-04] THE BENCH'S CORE: the same semantics switches as run.sh (the block « execute the
+     * ROM as the silicon does »), so the scorecard is the one of the core that runs the ROM. Without
+     * them 6 examples failed that the bench passes (MACR/MASR rounding, BC with combined
+     * conditions). A value already in the environment wins (CALYPSO_MAC=0 ...); ISA_TEST_DEFAUTS=1
+     * keeps the bare core defaults. Keep in step with run.sh. */
+    if (!getenv("ISA_TEST_DEFAUTS") || strcmp(getenv("ISA_TEST_DEFAUTS"), "1")) {
+        static const char *const banc[][2] = {
+            {"CALYPSO_NORM_TC", "0"}, {"CALYPSO_C54X_BCTC_NORM", "1"}, {"CALYPSO_C54X_BCD_CARRY", "1"},
+            {"CALYPSO_C54X_OVM_LOGIQUE", "1"}, {"CALYPSO_MAC", "1"}, {"CALYPSO_C54X_BCD_TC", "1"},
+            {"CALYPSO_C54X_BC_TC", "1"}, {"CALYPSO_C54X_BCTC_COMBO", "1"},
+        };
+        for (size_t i = 0; i < sizeof banc / sizeof banc[0]; i++)
+            setenv(banc[i][0], banc[i][1], 0);
+        fprintf(stderr, "isa_test : profil du banc (run.sh) ; ISA_TEST_DEFAUTS=1 pour le coeur nu\n");
+    }
     FILE *f = fopen(argv[1], "r");
     if (!f) { perror(argv[1]); return 2; }
     qemu_mutex_init(&calypso_pcb_daram_lock);

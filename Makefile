@@ -99,8 +99,12 @@ dspcon: src/dspcon.c
 # ISA conformance: the SPRU172C worked examples replayed on the core.
 #   make isa_test && ./isa_test tools/isa_tests.txt 2>/dev/null
 COEUR := $(filter-out src/%,$(SRC))
-tools/isa_tests.txt: tools/isa_examples.py
-	python3 tools/isa_examples.py > $@
+# tools/isa_tests.txt carries hand-made errata (# errata SPRU172C): it is NOT rebuilt behind your back
+# when isa_examples.py changes. `make isa_regen` writes tools/isa_tests.txt.new, to compare by hand.
+isa_regen:
+	python3 tools/isa_examples.py > tools/isa_tests.txt.new
+	@echo "tools/isa_tests.txt.new : a comparer avec tools/isa_tests.txt (les errata sont dans ce dernier)"
+.PHONY: isa_regen
 
 # Off-bench replay of a recorded TCH (tools/rejeu_banc.c): /dev/shm/calypso_rejeu_tch.bin
 #   make tools/rejeu_banc && ./tools/rejeu_banc [file] [max ticks]
