@@ -1,5 +1,6 @@
 # build products (make) — never commit binaries
 /c54x_exe
+/dspcon
 /isa_test
 /dsp_tester
 /tch_now

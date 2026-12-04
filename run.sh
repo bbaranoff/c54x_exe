@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # run.sh - the MOBILE side of the Calypso bench, process by process, without the network.
 #
+# [2026-12-04] THREE PHASES, as osmo-operator/start.sh runs them (after the operator):
+#   ./run.sh --dsp      PHASE DSP    dspcon: c54x_exe on the TI mask-ROM, served on DSP_SOCK  (step 1, b)
+#   ./run.sh --qosmo    PHASE QOSMO  qosmocon: QEMU -M calypso joined to the DSP + romload,
+#                                    then the mobile (or the transceiver)                     (steps 2, 3, 4)
+#   ./run.sh --norf     PHASE NORF   norf: the bridge to the BTS, or the air; the voice port  (step 5)
+#   ./run.sh            the three in a row
+#
 # Two setups (MODE):
 #   dsp    (default) 1. c54x_exe --arm   the TMS320C54x DSP, TI mask-ROM, outside QEMU
 #                    2. qosmo            the ARM + osmocom-bb layer1 (CALYPSO_DSP_EXTERN=1)
@@ -42,7 +49,7 @@
 #   ./run.sh --step N        a single step (the previous ones must be running)
 # Variables: MODE, PONT, LOCKSTEP (1: QEMU waits for the DSP on every frame), INSNS (auto: freq/nproc),
 #   VERB (-v), IQ (none|fcch|cell|...), AMP (30000),
-#   QOSMO, FIRMWARE_ELF, FIRMWARE_BIN, OSMOCON, MOBILE, MOBILE_CFG, PONT_PY, RUNDIR, L2_SOCK.
+#   QOSMO, FIRMWARE_ELF, FIRMWARE_BIN, DSPCON, QOSMOCON, MOBILE, MOBILE_CFG, PONT_PY, RUNDIR, L2_SOCK.
 #   UL_RAW (1: the bridge sends the ROM's final bursts as they are; 0: host coding), MONTANT_EFFACE_TASK_RA.
 #   Real time: RT_NICE (-10 by default, empty = none), RT_FIFO (SCHED_FIFO, e.g. 20, root), RT_CPUS (taskset,
 #   e.g. 1-3), RT_RENICE_AUTRES (e.g. 15: renice of the panel tools); ./run.sh --charge  who consumes what.
@@ -55,7 +62,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the helpers (BTS, panel...) on the ordinary cpus, and hands the reserved ones to the chain through
 # RT_CPUS / RT_FIFO (the environment keeps priority). ISOL_FAIT=1 ./run.sh: ignore the isolation.
 if [ -r /run/c54x-isol.env ] && [ -z "${ISOL_FAIT:-}" ] && [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null; then
-    case "${1:-}" in ""|--step)
+    case "${1:-}" in ""|--step|--dsp|--qosmo|--norf)
         . /run/c54x-isol.env
         # Instance 1, RT_CPUS not forced: the DSP alone on one thread of the first reserved core, QEMU on
         # the second core, the rest of the chain on what is left. Measured 2026-11-20 (camped, idle): on
@@ -84,6 +91,11 @@ INSTANCE="${INSTANCE:-1}"
 # template instances/instance.env.example). `: "${VAR:=value}"` lines: the environment (start-native.sh, command
 # line) keeps priority, then the file, then the defaults below. Exported (set -a) for c54x_exe/QEMU/bridge.
 INSTANCE_ENV="${INSTANCE_ENV:-/opt/GSM/osmo-operator/instances/instance-$INSTANCE.env}"
+# The plan and the parameters of the mobiles (ARFCN of each BTS, stick, VTY, sockets): ONE source,
+# osmo-operator/lib/ms-cfg.sh. The BTS a mobile camps on is MS_BTS (0 main cell, 1 side-car).
+MS_CFG_LIB="${MS_CFG_LIB:-/opt/GSM/osmo-operator/lib/ms-cfg.sh}"
+# shellcheck source=/opt/GSM/osmo-operator/lib/ms-cfg.sh
+. "$MS_CFG_LIB" || { printf '\033[1;31m[run] FAILED:\033[0m %s missing (osmo-operator)\n' "$MS_CFG_LIB" >&2; exit 1; }
 if [ -r "$INSTANCE_ENV" ]; then
     set -a; . "$INSTANCE_ENV"; set +a
     printf '\033[1m[run dsp]\033[0m instance %s: settings from %s\n' "$INSTANCE" "$INSTANCE_ENV"
@@ -113,8 +125,16 @@ if [ "$INSTANCE" != 1 ]; then
 fi
 AIR="${AIR:-0}"
 AIR_PY="${AIR_PY:-/opt/GSM/osmo-operator/pont/air.py}"
+# [2026-12-04] norf (osmo-operator/pont/norf.py, /usr/local/bin/norf): the air, the bridge and the
+# voice port of the bench without RF - the arguments of each instance are computed there, once.
+NORF="${NORF:-$(command -v norf || echo /opt/GSM/osmo-operator/pont/norf.py)}"
 QOSMO="${QOSMO:-/opt/GSM/qosmo}"
 QEMU="${QEMU:-$QOSMO/build/qemu-system-arm}"
+# [2026-12-04] THE TWO LAUNCHERS. dspcon (this repository, src/dspcon.c): c54x_exe on the mask-ROM,
+# served on DSP_SOCK. qosmocon (qosmo, tools/qosmocon): qemu-system-arm -M calypso joined to that
+# socket (CALYPSO_DSP_EXTERN) AND the romload of the firmware - osmocon's options and sockets.
+DSPCON="${DSPCON:-$HERE/dspcon}"
+QOSMOCON="${QOSMOCON:-$QOSMO/build/tools/qosmocon/qosmocon}"
 # Firmware: the original layer1.highram, unmodified. FIRMWARE_ELF=... for another binary.
 _FW=/opt/GSM/firmware/board/compal_e88
 # OSMO_TRX=1: trx.highram firmware (the Calypso transmits the BTS), host app transceiver.
@@ -131,7 +151,7 @@ fi
 # launcher gets the same behaviour.
 if [ "$FIRMWARE_APP" = rssi ]; then
     export CALYPSO_AIR_NIVEAUX="${CALYPSO_AIR_NIVEAUX:-1}"
-    export CALYPSO_FAUX_AIR="${CALYPSO_FAUX_AIR:-$( . /etc/osmocom/radio-plan.env 2>/dev/null; echo "${PLAN_ARFCN:-}")}"
+    export CALYPSO_FAUX_AIR="${CALYPSO_FAUX_AIR:-$(ms_bts_arfcn 0 2>/dev/null)}"
     [ -z "$AIR_DEMANDE" ] && pgrep -f 'pont/pont_dsp\.py' >/dev/null && AIR=0
 fi
 # OSMO_TRX_TS1=1 (instance 1, with OSMO_TRX=1): a SECOND Calypso TRX for TS1 (TCH/F, the calls): the
@@ -251,13 +271,12 @@ if [ -n "$FIRMWARE_FLASH" ]; then
     # same ra at the RA_C fn: fn and RA are right without correction.
     export AIR_B_FN_DELTA="${AIR_B_FN_DELTA:-0}"
     export MONTANT_RACH_DIFFERE="${MONTANT_RACH_DIFFERE:-0}"
-    export CALYPSO_FAUX_AIR="${CALYPSO_FAUX_AIR:-$( . /etc/osmocom/radio-plan.env 2>/dev/null; echo "${PLAN_ARFCN:-}")}"
+    export CALYPSO_FAUX_AIR="${CALYPSO_FAUX_AIR:-$(ms_bts_arfcn 0 2>/dev/null)}"
     [ -r "$FIRMWARE_FLASH" ] || { printf '\033[1;31m[run] FAILED:\033[0m flash image missing: %s\n' "$FIRMWARE_FLASH" >&2; exit 1; }
     QEMU_CPU="${QEMU_CPU:-ti925t}"
     export CALYPSO_LCD="${CALYPSO_LCD:-c139}"
     RVINTERF_BIN="${RVINTERF_BIN:-/opt/GSM/fc-host-tools/rvinterf/lowlevel/rvinterf}"
 fi
-OSMOCON="${OSMOCON:-/opt/GSM/osmocom-bb/src/host/osmocon/osmocon}"
 MOBILE="${MOBILE:-$(command -v mobile || echo /usr/local/bin/mobile)}"
 MOBILE_CFG="${MOBILE_CFG:-$HERE/mobile_pont.cfg}"
 # Two entry points for the same pont/ package: pont_dsp.py for the dsp setup
@@ -407,6 +426,13 @@ vitrine() {   # vitrine <name>: to be called BEFORE the launch that writes $RUND
 }
 
 dire()  { printf '\033[1m[run %s]\033[0m %s\n' "$MODE" "$*"; }
+phase() { printf '\n\033[1;32m── %s ──\033[0m %s\n' "$1" "$2"; }   # phase TITLE "what it brings up"
+phase_dsp()   { phase "DSP" "dspcon : c54x_exe sur la ROM du DSP (instance $INSTANCE)"
+                bruit_preparer; etape1; etapeb; }
+phase_qosmo() { phase "QOSMO" "qosmocon : QEMU -M calypso rejoint le DSP, romload du firmware, puis le mobile"
+                etape2; etape3; etape4; }
+phase_norf()  { phase "NORF" "norf : $([ "$AIR" = 1 ] && echo "l air entre les Calypso" || echo "le pont vers la BTS"), le port voix"
+                etape5; }
 rater() { printf '\033[1;31m[run] FAILED:\033[0m %s\n' "$*" >&2; exit 1; }
 pid_de() { [ -f "$RUNDIR/$1.pid" ] && cat "$RUNDIR/$1.pid"; }
 vivant() { local p; p="$(pid_de "$1")"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
@@ -416,26 +442,27 @@ attendre() { local n=$(( $1 * 10 )); shift; while [ "$n" -gt 0 ]; do "$@" && ret
 etape1() {   # the DSP (dsp setup only)
     renice_autres
     [ "$MODE" = dsp ] || { dire "1. (grgsm setup: no c54x_exe, layer 1 is inside QEMU)"; return; }
-    vivant dsp && { dire "1. c54x_exe already running (pid $(pid_de dsp))"; return; }
-    [ -x "$HERE/c54x_exe" ] || make -C "$HERE" >/dev/null || rater "make c54x_exe"
+    vivant dsp && { dire "1. dspcon already running (pid $(pid_de dsp))"; return; }
+    { [ -x "$HERE/c54x_exe" ] && [ -x "$DSPCON" ]; } || make -C "$HERE" c54x_exe dspcon >/dev/null || rater "make c54x_exe dspcon"
     rm -f "$DSP_SHM" "$DSP_SOCK"
     # The TCH announcement of a dead session (pont/dsp/tch.py) must not be
     # read again by montant.c at startup.
     rm -f /dev/shm/calypso_tch_cfg
     # Wait (at most 40 ms) for a frame the BTS delivers late rather than
     # playing it as an erasure (calypso_bsp.c, bsp_attendre_trame).
-    ( cd "$HERE" && bruit_env_dsp && CALYPSO_IQDUMP_FCCH=1 CALYPSO_BSP_ATTENTE_MS="${CALYPSO_BSP_ATTENTE_MS:-40}" exec ${PRIO_DSP[@]+"${PRIO_DSP[@]}"} "${C54X_BIN:-./c54x_exe}" --arm "$DSP_SOCK" --insns "$INSNS" --iq "$IQ" --amp "$AMP" $VERB ) > "$RUNDIR/dsp.log" 2>&1 &
+    ( cd "$HERE" && bruit_env_dsp && CALYPSO_IQDUMP_FCCH=1 CALYPSO_BSP_ATTENTE_MS="${CALYPSO_BSP_ATTENTE_MS:-40}" exec ${PRIO_DSP[@]+"${PRIO_DSP[@]}"} "$DSPCON" -b "${C54X_BIN:-./c54x_exe}" -s "$DSP_SOCK" -- --insns "$INSNS" --iq "$IQ" --amp "$AMP" $VERB ) > "$RUNDIR/dsp.log" 2>&1 &
     echo $! > "$RUNDIR/dsp.pid"
     attendre 5 test -S "$DSP_SOCK" || rater "c54x_exe did not open $DSP_SOCK (see $RUNDIR/dsp.log)"
     # shm at 0666: the umask lowers c54x_exe's 0666 request to 0644, which prevents a harvard.sh
     # run under the user account from writing the API RAM (d@!, sb/si3 demos). Forced here.
     attendre 3 test -e "$DSP_SHM" && chmod 0666 "$DSP_SHM" 2>/dev/null || true
-    dire "1. c54x_exe --arm  pid $(pid_de dsp)  ($INSNS insn/frame$INSNS_SOURCE, iq=$IQ, $DSP_SHM, $DSP_SOCK)"; bruit_dire_dsp
+    dire "1. dspcon (c54x_exe --arm)  pid $(pid_de dsp)  ($INSNS insn/frame$INSNS_SOURCE, iq=$IQ, $DSP_SHM, $DSP_SOCK)"; bruit_dire_dsp
 }
 
 etape2() {   # the ARM
     vivant qemu && { dire "2. QEMU already running (pid $(pid_de qemu))"; return; }
     [ -x "$QEMU" ] || rater "QEMU missing: $QEMU (ninja -C $QOSMO/build)"
+    [ -x "$QOSMOCON" ] || rater "qosmocon missing: $QOSMOCON (ninja -C $QOSMO/build qosmocon)"
     [ -r "$FIRMWARE_ELF" ] || rater "firmware missing: $FIRMWARE_ELF"
     local extern=""
     if [ "$MODE" = dsp ]; then [ -S "$DSP_SOCK" ] || rater "the DSP is not running (step 1 first)"; extern="$DSP_SOCK"; fi
@@ -538,19 +565,29 @@ etape2() {   # the ARM
     # latency twice -- [chrono] measurement on TCH.
     CALYPSO_PONT_RETRY_DIV="${CALYPSO_PONT_RETRY_DIV:-64}" \
     # FIRMWARE_FLASH: the flash (working copy in $RUNDIR, kept between two launches for the
-    # FFS; FLASH_RESET=1 or a newer image replace it) replaces -kernel
-    local fw_opt=(-kernel "$FIRMWARE_ELF")
+    # FFS; FLASH_RESET=1 or a newer image replace it) replaces -kernel, and qosmocon loads
+    # nothing (-n: QEMU only, rvinterf takes the modem pty at step 3)
+    local fw_opt=() qc_opt=(-m romload -i 100 -s "$L2_SOCK" -l "$RUNDIR/osmocom_loader" -k "$FIRMWARE_ELF")
+    local qc_fw=("$FIRMWARE_BIN")
     if [ -n "$FIRMWARE_FLASH" ]; then
         if [ "${FLASH_RESET:-0}" != 0 ] || [ ! -f "$RUNDIR/flash.img" ] || [ "$FIRMWARE_FLASH" -nt "$RUNDIR/flash.img" ]; then
             cp "$FIRMWARE_FLASH" "$RUNDIR/flash.img" || rater "cannot copy $FIRMWARE_FLASH"
             dire "   working flash $RUNDIR/flash.img (re)created from $FIRMWARE_FLASH"
         fi
         fw_opt=(-drive "if=pflash,file=$RUNDIR/flash.img,format=raw")
+        qc_opt=(-n); qc_fw=()
+    else
+        [ -r "$FIRMWARE_BIN" ] || rater ".bin image missing: $FIRMWARE_BIN"
     fi
-    CALYPSO_DSP_EXTERN="$extern" ${PRIO_QEMU[@]+"${PRIO_QEMU[@]}"} "$QEMU" -M calypso -cpu "${QEMU_CPU:-arm946}" -display none -parallel none \
-        -serial pty -serial pty -monitor "unix:$MONITOR,server,nowait" "${gdb_opt[@]}" \
-        "${fw_opt[@]}" > "$RUNDIR/qemu.log" 2>&1 &
-    echo $! > "$RUNDIR/qemu.pid"
+    rm -f "$L2_SOCK" "$RUNDIR/qemu.pid"
+    vitrine osmocon
+    # qosmocon: QEMU (its log qemu.log, its pid qemu.pid, the modem pty modem.pty) and the romload
+    # (osmocon.log, osmocon.pid: stopping qosmocon stops QEMU, and the reverse)
+    CALYPSO_DSP_EXTERN="$extern" QEMU_CPU="${QEMU_CPU:-arm946}" ${PRIO_QEMU[@]+"${PRIO_QEMU[@]}"} stdbuf -oL -eL \
+        "$QOSMOCON" -Q "$QEMU" -L "$RUNDIR/qemu.log" -P "$RUNDIR/qemu.pid" -o "$RUNDIR/modem.pty" "${qc_opt[@]}" \
+        "${qc_fw[@]}" -- -monitor "unix:$MONITOR,server,nowait" "${gdb_opt[@]}" "${fw_opt[@]}" > "$RUNDIR/osmocon.log" 2>&1 &
+    echo $! > "$RUNDIR/osmocon.pid"
+    attendre 10 test -s "$RUNDIR/qemu.pid" || rater "qosmocon did not start QEMU (see $RUNDIR/osmocon.log)"
     if [ "$GDB" = 1 ] && [ -f "$GDB_TELNET_PY" ] && ! vivant gdb; then
         python3 "$GDB_TELNET_PY" --port "$GDB_TELNET" --stub "$GDB_STUB" --elf "$FIRMWARE_ELF" \
             > "$RUNDIR/gdb.log" 2>&1 &
@@ -562,8 +599,8 @@ etape2() {   # the ARM
     else
         attendre 5 grep -aq "backend gr-gsm" "$RUNDIR/qemu.log" || rater "the gr-gsm layer 1 did not announce itself (see $RUNDIR/qemu.log)"
     fi
-    sed -n 's/.*redirected to \(\/dev\/pts\/[0-9]*\) (label serial0).*/\1/p' "$RUNDIR/qemu.log" | head -1 > "$RUNDIR/modem.pty"
-    dire "2. qemu-system-arm  pid $(pid_de qemu)  modem pty $(cat "$RUNDIR/modem.pty")  monitor $MONITOR  L1=$([ "$MODE" = dsp ] && echo "external DSP" || echo "gr-gsm (udp 4730/4731)")"
+    attendre 5 test -s "$RUNDIR/modem.pty" || rater "qosmocon did not publish the modem pty (see $RUNDIR/osmocon.log)"
+    dire "2. qosmocon pid $(pid_de osmocon) : qemu-system-arm  pid $(pid_de qemu)  modem pty $(cat "$RUNDIR/modem.pty")  monitor $MONITOR  L1=$([ "$MODE" = dsp ] && echo "external DSP" || echo "gr-gsm (udp 4730/4731)")"
     [ "$GDB" = 1 ] && dire "   gdb ARM : telnet 0 $GDB_TELNET  (stub tcp::$GDB_STUB, log $RUNDIR/gdb.log)"
     case "${QEMU_ICOUNT:-}" in ''|0|off) ;; *) dire "   icount : $QEMU_ICOUNT" ;; esac
     [ -n "${QEMU_DEBUG_FLAGS:-}" ] && [ "${ASSEMBLY_LOGS:-0}" != 1 ] && dire "   QEMU log -d $QEMU_DEBUG_FLAGS: $RUNDIR/qemu-debug.log"
@@ -585,22 +622,14 @@ etape3_rvinterf() {   # FIRMWARE_FLASH: rvinterf (FreeCalypso) instead of osmoco
     echo $! > "$RUNDIR/rvinterf.pid"
     dire "3. rvinterf  pid $(pid_de rvinterf)  RVTMUX traces -> $RUNDIR/rvinterf.log  socket $RUNDIR/rvinterf.sock (fc-shell -s / fc-fsio -s)"
 }
-etape3() {   # osmocon
+etape3() {   # the romload (done by qosmocon, started at step 2)
     [ -n "$FIRMWARE_FLASH" ] && { etape3_rvinterf; return; }
-    vivant osmocon && { dire "3. osmocon already running (pid $(pid_de osmocon))"; return; }
-    vivant qemu || rater "QEMU is not running (step 2 first)"
-    [ -x "$OSMOCON" ] || rater "osmocon missing: $OSMOCON"
-    [ -r "$FIRMWARE_BIN" ] || rater ".bin image missing: $FIRMWARE_BIN"
-    local pty; pty="$(cat "$RUNDIR/modem.pty")"
-    rm -f "$L2_SOCK"
-    vitrine osmocon
-    ${PRIO[@]+"${PRIO[@]}"} stdbuf -oL -eL "$OSMOCON" -m romload -i 100 -p "$pty" -s "$L2_SOCK" "$FIRMWARE_BIN" > "$RUNDIR/osmocon.log" 2>&1 &
-    echo $! > "$RUNDIR/osmocon.pid"
+    vivant osmocon || rater "qosmocon is not running (step 2 first)"
     if ! attendre 30 grep -aq "your code is running now" "$RUNDIR/osmocon.log"; then
-        rater "osmocon did not finish the romload (see $RUNDIR/osmocon.log). An osmocon killed mid-block leaves
+        rater "qosmocon did not finish the romload (see $RUNDIR/osmocon.log). A loader killed mid-block leaves
        the UART romload stub waiting: ./run.sh --stop then ./run.sh"
     fi
-    dire "3. osmocon  pid $(pid_de osmocon)  L1CTL on $L2_SOCK"
+    dire "3. qosmocon romload done  pid $(pid_de osmocon)  L1CTL on $L2_SOCK"
 }
 
 # BANC_VOCODEUR=rom: the ROM vocodes (modelled voice port, CALYPSO_VSP=1).
@@ -693,13 +722,13 @@ etape4_l2_client() {
     bin="$(command -v "$c" || echo "/usr/local/bin/$c")"
     [ -x "$bin" ] || rater "$c missing ($bin): osmocom-bb burst_ind (component burst_ind of the build)"
     [ -S "$L2_SOCK" ] || rater "no L1CTL socket $L2_SOCK (step 3 first)"
-    arfcn="$( . /etc/osmocom/radio-plan.env 2>/dev/null; echo "${PLAN_ARFCN:-}")"
+    arfcn="$(ms_bts_arfcn 2>/dev/null)"
     args=(-s "$L2_SOCK" -i 127.0.0.1)
     case "$c" in
         # ccch_scan too: without -a it asks FBSB on its built-in ARFCN 871, not the cell's (result=255).
         # Only a build that knows the option (osmocom-bb-burst_ind-ccch-scan-arfcn.patch) gets it.
         ccch_scan) [ -n "$arfcn" ] && "$bin" -h 2>&1 | grep -q -- '--arfcn' && args+=(-a "$arfcn") ;;
-        bcch_scan) [ -n "$arfcn" ] && args+=(-a "$arfcn"); args+=(-v $((4247 + 100 * (INSTANCE - 1)))) ;;
+        bcch_scan) [ -n "$arfcn" ] && args+=(-a "$arfcn"); args+=(-v "$(ms_vty "$INSTANCE")") ;;
         cell_log)  args+=(-l "$RUNDIR/cell_log.txt"); read -r -a _cl <<<"${CELL_LOG_ARGS:--n}"; args+=("${_cl[@]}") ;;
     esac
     vitrine mobile
@@ -729,15 +758,13 @@ etape4() {   # the mobile
     fi
     [ -S "$L2_SOCK" ] || rater "no L1CTL socket $L2_SOCK (step 3 first)"
     if [ "$INSTANCE" != 1 ]; then
-        # instance-specific sockets and VTY (layer2/sap/ms_data suffixed _N, VTY +10 per instance)
-        local _src="$MOBILE_CFG" _dst="$RUNDIR/mobile_instance$INSTANCE.cfg"
-        # the VTY port is shifted by 100 per instance (4257 = osmo-ggsn; awk adds, sed does not; sub() keeps
-        # the indentation: "$3 = ..." would rebuild the line without the leading space and the VTY would refuse it)
-        awk -v inc=$((100 * (INSTANCE - 1))) '/^[[:space:]]*bind 127\.0\.0\.1 [0-9]+/ { n = $3 + inc; sub(/[0-9]+$/, n) } { print }' "$_src" \
-            | sed -e "s#/tmp/osmocom_l2\b#$L2_SOCK#" -e "s#/tmp/osmocom_sap\b#/tmp/osmocom_sap_$INSTANCE#" -e "s#/tmp/ms_data\b#/tmp/ms_data_$INSTANCE#" > "$_dst"
-        # "stick" follows the ARFCN of the radio plan (BTS#0) when it has changed (template: 514)
-        local _arfcn; _arfcn="$( . /etc/osmocom/radio-plan.env 2>/dev/null; echo "${PLAN_ARFCN:-}")"
-        [ -n "$_arfcn" ] && sed -i "s|^\([[:space:]]*\)stick [0-9]*\$|\1stick $_arfcn|" "$_dst"
+        # instance-specific: sockets suffixed _N, VTY +100 per instance (4257 = osmo-ggsn) from the
+        # template's, stick on the BTS MS_BTS (lib/ms-cfg.sh)
+        local _src="$MOBILE_CFG" _dst="$RUNDIR/mobile_instance$INSTANCE.cfg" _vty
+        _vty="$(ms_cfg_lire "$_src" vty)"
+        ms_cfg_copier "$_src" "$_dst" "vty=$(( ${_vty:-4247} + 100 * (INSTANCE - 1) ))" "l2=$L2_SOCK" \
+            "sap=/tmp/osmocom_sap_$INSTANCE" "data=/tmp/ms_data_$INSTANCE" "bts=${MS_BTS:-0}" \
+            || rater "mobile config of instance $INSTANCE not written: $_dst"
         MOBILE_CFG="$_dst"
         dire "4. instance $INSTANCE: derived mobile config -> $MOBILE_CFG"
     fi
@@ -763,25 +790,16 @@ etape4() {   # the mobile
     dire "4. mobile  pid $(pid_de mobile)  config $MOBILE_CFG  vty telnet 127.0.0.1 ${vty:-?}"
 }
 
-etape5_air() {   # AIR=1: the air between the two Calypsos (pont/air.py), instead of the bridge
+etape5_air() {   # AIR=1: the air between the two Calypsos (norf air: pont/air.py), instead of the bridge
     if vivant air; then dire "5. air already running (pid $(pid_de air))"; etape5_vsp; return; fi
-    [ -r "$AIR_PY" ] || rater "air.py missing: $AIR_PY"
-    local autre_shm="$HOTE_SHM" autre_port=6702
-    [ "$INSTANCE" = 1 ] && { autre_shm=/dev/shm/calypso2; autre_port=6712; }
+    [ -x "$NORF" ] || rater "norf missing: $NORF (osmo-operator/pont/norf.py)"
     vitrine air
-    # A = the other instance (its TX ring, its BSP port), B = this one
-    # phone 2 of the TRX (TS1, instance 3: /dev/shm/calypso3, BSP udp 6722) if it runs, and the TCH
-    # announcement to the mobile (calypso_tch_cfg of THIS /dev/shm) when the air decodes the ASSIGNMENT COMMAND
-    local args_c=""
-    if [ -S "/tmp/osmocom_l2_${OSMO_TRX_TS1_INSTANCE}" ] && [ -f "/tmp/c54x-pont${OSMO_TRX_TS1_INSTANCE}/dsp.pid" ] \
-       && kill -0 "$(cat "/tmp/c54x-pont${OSMO_TRX_TS1_INSTANCE}/dsp.pid" 2>/dev/null)" 2>/dev/null; then
-        args_c="--c-ring $HOTE_SHM/calypso${OSMO_TRX_TS1_INSTANCE}/calypso_tx_rom --c-port $((6702 + 10 * (OSMO_TRX_TS1_INSTANCE - 1) + (OSMO_TRX_TS1_INSTANCE >= 3 ? 30 : 0)))"
-    fi
-    ${PRIO_PONT[@]+"${PRIO_PONT[@]}"} python3 -u "$AIR_PY" --a-ring "$autre_shm/calypso_tx_rom" --a-port "$autre_port" \
-        --b-ring /dev/shm/calypso_tx_rom --b-port "${CALYPSO_BSP_PORT:-6702}" $args_c --tch-cfg /dev/shm/calypso_tch_cfg > "$RUNDIR/air.log" 2>&1 &
+    # A = the other instance, B = this one, C = phone 2 of the TRX (TS1) if it runs: computed by norf
+    local norf_env=(AIR_PY="$AIR_PY" HOTE_SHM="$HOTE_SHM" OSMO_TRX_TS1_INSTANCE="$OSMO_TRX_TS1_INSTANCE" CALYPSO_BSP_PORT="${CALYPSO_BSP_PORT:-6702}")
+    env "${norf_env[@]}" ${PRIO_PONT[@]+"${PRIO_PONT[@]}"} "$NORF" air -I "$INSTANCE" > "$RUNDIR/air.log" 2>&1 &
     echo $! > "$RUNDIR/air.pid"
     attendre 5 grep -aq "air :" "$RUNDIR/air.log" || rater "air.py did not announce itself (see $RUNDIR/air.log)"
-    dire "5. air  pid $(pid_de air)  $autre_shm/calypso_tx_rom -> udp $CALYPSO_BSP_PORT (here); /dev/shm/calypso_tx_rom (here) -> udp $autre_port (the other)${args_c:+; TS1: $args_c}"
+    dire "5. air (norf)  pid $(pid_de air)  $(env "${norf_env[@]}" "$NORF" -n air -I "$INSTANCE" | sed 's/.*air\.py //')"
     etape5_vsp
 }
 
@@ -791,9 +809,9 @@ etape5_air() {   # AIR=1: the air between the two Calypsos (pont/air.py), instea
 etape5_vsp() {
     [ "${CALYPSO_VSP:-0}" = 1 ] || return 0
     vivant vsp && { dire "5b. VSP audio bridge already running (pid $(pid_de vsp))"; return 0; }
-    ( cd "$(dirname "$PONT_PY")/.." && exec python3 -m pont.vsp_audio ) > "$RUNDIR/vsp.log" 2>&1 &
+    "$NORF" vsp > "$RUNDIR/vsp.log" 2>&1 &
     echo $! > "$RUNDIR/vsp.pid"
-    dire "5b. VSP audio bridge  pid $(pid_de vsp)  gsm_mic.monitor -> calypso_pcm_ul, calypso_pcm_dl -> gsm_audio  (log $RUNDIR/vsp.log)"
+    dire "5b. VSP audio bridge (norf)  pid $(pid_de vsp)  gsm_mic.monitor -> calypso_pcm_ul, calypso_pcm_dl -> gsm_audio  (log $RUNDIR/vsp.log)"
 }
 
 etape5() {   # the TRX bridge (PONT=1): BTS bursts to layer 1
@@ -804,8 +822,9 @@ etape5() {   # the TRX bridge (PONT=1): BTS bursts to layer 1
     [ "$PONT" = 1 ] || { dire "5. (PONT=0: no pont.py, no burst from the BTS arrives)"; return; }
     vivant pont && { dire "5. pont.py already running (pid $(pid_de pont))"; return; }
     [ -r "$PONT_PY" ] || rater "pont.py missing: $PONT_PY"
-    local extra=""; [ "$MODE" = dsp ] && extra="--dsp-port 6702"
-    [ "$PONT_AIRREC" = 0 ] && extra="$extra --no-record"
+    [ -x "$NORF" ] || rater "norf missing: $NORF (osmo-operator/pont/norf.py)"
+    local extra=(); [ "$MODE" = dsp ] || extra=(--grgsm)
+    [ "$PONT_AIRREC" = 0 ] && extra+=(--no-record)
     vitrine pont
     # UL_RAW=1 (default): the bridge sends the ROM's final uplink bursts (calypso_tx_rom,
     # src/tsp_tx.c) as they are, at their frame number -- RACH, SDCCH, SACCH, FACCH, speech, A5 included.
@@ -815,19 +834,15 @@ etape5() {   # the TRX bridge (PONT=1): BTS bursts to layer 1
     # real time by default; it is allowed 16 times (measured: 10 to 14 times;
     # beyond 16 the pause requested from osmo-bts-trx between two IND CLOCK
     # approaches its 50-frame limit, see trx.py run_clock). PONT_HORLOGE_MAX
-    # already set in the environment is honoured.
-    if [ "${ASSEMBLY_LOGS:-0}" = 1 ]; then export PONT_HORLOGE_MAX="${PONT_HORLOGE_MAX:-16}"; fi
-    ( cd "$(dirname "$PONT_PY")/.." && bruit_env_pont && export PONT_UL_RAW="${UL_RAW:-1}" && exec ${PRIO_PONT[@]+"${PRIO_PONT[@]}"} python3 "$PONT_PY" $extra ) > "$RUNDIR/pont.log" 2>&1 &
+    # already set in the environment is honoured. (norf sets it, and PONT_UL_RAW from UL_RAW.)
+    ( bruit_env_pont && export PONT_PY ASSEMBLY_LOGS="${ASSEMBLY_LOGS:-0}" UL_RAW="${UL_RAW:-1}" \
+        && exec ${PRIO_PONT[@]+"${PRIO_PONT[@]}"} "$NORF" pont "${extra[@]}" ) > "$RUNDIR/pont.log" 2>&1 &
     echo $! > "$RUNDIR/pont.pid"
     attendre 10 grep -aq "pont TRX : ports" "$RUNDIR/pont.log" || rater "pont.py did not announce itself (see $RUNDIR/pont.log)"
-    dire "5. pont.py  pid $(pid_de pont)  TRXD 5700-5702 <- BTS; to $([ "$MODE" = dsp ] && echo "the DSP (udp 6702)" || echo "the gr-gsm L1 (udp 4730/4731)")"
-    [ -n "${PONT_HORLOGE_MAX:-}" ] && dire "   slaved clock: slowdown up to ${PONT_HORLOGE_MAX} x real time (PONT_HORLOGE_MAX)"
+    dire "5. pont (norf)  pid $(pid_de pont)  TRXD 5700-5702 <- BTS; to $([ "$MODE" = dsp ] && echo "the DSP (udp 6702)" || echo "the gr-gsm L1 (udp 4730/4731)")"
+    [ "${ASSEMBLY_LOGS:-0}" = 1 ] && dire "   slaved clock: slowdown up to ${PONT_HORLOGE_MAX:-16} x real time (PONT_HORLOGE_MAX)"
     # voice port (CALYPSO_VSP=1): PCM rings of the DSP <-> PulseAudio
-    if [ "${CALYPSO_VSP:-0}" = 1 ] && ! vivant vsp; then
-        ( cd "$(dirname "$PONT_PY")/.." && exec python3 -m pont.vsp_audio ) > "$RUNDIR/vsp.log" 2>&1 &
-        echo $! > "$RUNDIR/vsp.pid"
-        dire "5b. VSP audio bridge  pid $(pid_de vsp)  gsm_mic.monitor -> calypso_pcm_ul, calypso_pcm_dl -> gsm_audio"
-    fi
+    etape5_vsp
 }
 
 arreter() {
@@ -956,7 +971,7 @@ BRUIT_SNR_DB="${BRUIT_SNR_DB:-}"
 BRUIT_PORT_DSP="${BRUIT_PORT_DSP:-16702}"
 BRUIT_PORT_GRGSM="${BRUIT_PORT_GRGSM:-14730}"
 if [ -z "${BRUIT_PY:-}" ]; then
-    BRUIT_PY="$QOSMO/tools/injecteur_bruit.py"
+    BRUIT_PY="${OPERATEUR_TREE:-/opt/GSM/osmo-operator/operateur}/tools/injecteur_bruit.py"
     [ -r "$BRUIT_PY" ] || BRUIT_PY="$HERE/tools/injecteur_bruit.py"
 fi
 BRUIT_ACTIF=0      # 1: the injector is inserted for this launch (bruit_preparer)
@@ -1069,15 +1084,18 @@ case "${1:-}" in
               [ -f /dev/shm/pont.log ] && : > /dev/shm/pont.log ;;
     --status) statut ;;
     --charge) charge ;;
-    --logs)   # coloured on display (qosmo/tools/qosmo-couleurs.py, QOSMO_COULEURS=0 turns it off)
-              _coul="$QOSMO/tools/qosmo-couleurs.py"
+    --logs)   # coloured on display (osmo-operator/operateur/tools/qosmo-couleurs.py, QOSMO_COULEURS=0 turns it off)
+              _coul="${OPERATEUR_TREE:-/opt/GSM/osmo-operator/operateur}/tools/qosmo-couleurs.py"
               if [ "${QOSMO_COULEURS:-1}" != 0 ] && [ -f "$_coul" ] && [ -t 1 ]; then
                   exec tail -n 5 -F "$RUNDIR"/dsp.log "$RUNDIR"/qemu.log "$RUNDIR"/osmocon.log "$RUNDIR"/mobile.log "$RUNDIR"/transceiver.log "$RUNDIR"/pont.log "$RUNDIR"/air.log $([ -n "$BRUIT_MODE" ] || [ -f "$RUNDIR/bruit.pid" ] && echo "$RUNDIR/bruit.log") 2>/dev/null | python3 -u "$_coul" --force
               fi
               exec tail -n 5 -F "$RUNDIR"/dsp.log "$RUNDIR"/qemu.log "$RUNDIR"/osmocon.log "$RUNDIR"/mobile.log "$RUNDIR"/transceiver.log "$RUNDIR"/pont.log "$RUNDIR"/air.log $([ -n "$BRUIT_MODE" ] || [ -f "$RUNDIR/bruit.pid" ] && echo "$RUNDIR/bruit.log") 2>/dev/null ;;
     --step)   case "${2:-}" in 1) bruit_preparer; etape1;; b) bruit_preparer; etapeb;; 2) etape2;; 3) etape3;; 4) etape4;; 5) etape5;; a) etape5_air;; *) rater "--step 1|b|2|3|4|5|a";; esac ;;
-    -h|--help) sed -n '2,22p' "$0" ;;
-    "")       garder_journaux; bruit_preparer; etape1; etapeb; etape2; etape3; etape4; etape5
+    --dsp)    garder_journaux; phase_dsp ;;
+    --qosmo)  phase_qosmo ;;
+    --norf)   phase_norf ;;
+    -h|--help) sed -n '2,30p' "$0" ;;
+    "")       garder_journaux; phase_dsp; phase_qosmo; phase_norf
               dire "all running. Logs: $RUNDIR/*.log   follow: ./run.sh --logs   stop: ./run.sh --stop" ;;
     *)        rater "unknown option: $1 (see --help)" ;;
 esac

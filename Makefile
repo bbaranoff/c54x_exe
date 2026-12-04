@@ -41,7 +41,7 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(CAL)/calypso_debug.c \
        $(CAL)/calypso_invariants.c
 
-all: c54x_exe tic54x-tools
+all: c54x_exe dspcon tic54x-tools
 
 # GNU binutils for the Harvard shell. Keep the source, archive and build local
 # to this checkout; only the first build needs an upstream download.
@@ -92,6 +92,10 @@ HDR := $(wildcard src/*.h $(L1DSP)/*.h $(CAL)/*.h $(QOSMO)/include/hw/arm/calyps
 c54x_exe: $(SRC) $(HDR)
 	$(CC) $(CFLAGS) $(C54X_LTO) $(CPPFLAGS) -o $@ $(SRC) $(LDLIBS)
 
+# dspcon: c54x_exe on the mask-ROM, served to QEMU (qosmocon). See src/dspcon.c.
+dspcon: src/dspcon.c
+	$(CC) -O2 -g -Wall -o $@ $<
+
 # ISA conformance: the SPRU172C worked examples replayed on the core.
 #   make isa_test && ./isa_test tools/isa_tests.txt 2>/dev/null
 COEUR := $(filter-out src/%,$(SRC))
@@ -137,6 +141,6 @@ dsp_tester: tools/dsp_tester.c $(BANC) tools/dsp_banc_commun.h $(COEUR) $(HDR)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc $(BANC_CPPFLAGS) -o $@ tools/dsp_tester.c $(BANC) $(COEUR) $(LDLIBS)
 
 clean:
-	rm -f c54x_exe isa_test tools/layer1_tester dsp_tester
+	rm -f c54x_exe dspcon isa_test tools/layer1_tester dsp_tester
 
 .PHONY: all clean layer1_tester api_carte

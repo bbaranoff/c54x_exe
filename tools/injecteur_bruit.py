@@ -1,1 +1,1 @@
-/opt/GSM/qosmo/tools/injecteur_bruit.py
+/opt/GSM/osmo-operator/operateur/tools/injecteur_bruit.py
