@@ -335,6 +335,40 @@ static void tx_sonde_avant(const C54xState *dsp, const uint16_t *api_ram)
     memcpy(g_tx_snap, dsp->data, sizeof(uint16_t) * C54X_DATA_SIZE);
     g_tx_arme = 1;
 }
+/* [2026-12-04] The TX probes write in /tmp/tx-sonde, /tmp/tx-full, /tmp/tx-rt: fixed names in a
+ * shared /tmp. They used to be made 0777, and opened by name: another local user could create
+ * them first, or put a link in them. Now: made 0700; a file is only opened when its directory is
+ * a real directory of ours that nobody else can write (checked on the open directory, then
+ * openat), and never through a link (O_NOFOLLOW).
+ * If not, the probe writes nothing. */
+static void sonde_dossier(const char *d)
+{
+    (void)mkdir(d, 0700);
+}
+
+static FILE *sonde_fopen(const char *nom, const char *mode)
+{
+    /* checked on the OPEN directory (O_DIRECTORY|O_NOFOLLOW, fstat, openat): no window between
+     * the check and the open where the directory could be swapped for a link. */
+    char d[128]; struct stat st;
+    const char *b = strrchr(nom, '/');
+    if (!b || (size_t)(b - nom) >= sizeof d) return NULL;
+    memcpy(d, nom, (size_t)(b - nom)); d[b - nom] = 0;
+    int dfd = open(d, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0 || fstat(dfd, &st) < 0 || st.st_uid != geteuid() || (st.st_mode & 022)) {
+        static int dit;
+        if (!dit++) fprintf(stderr, "[tx-sonde] %s refused (not a private directory of this user): probe off\n", d);
+        if (dfd >= 0) close(dfd);
+        return NULL;
+    }
+    int fd = openat(dfd, b + 1, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | (mode[0] == 'a' ? O_APPEND : O_TRUNC), 0600);
+    close(dfd);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, mode);
+    if (!f) close(fd);
+    return f;
+}
+
 static void tx_sonde_apres(const C54xState *dsp, const uint16_t *api_ram, uint32_t fn)
 {
     if (!g_tx_arme || !g_tx_snap || g_tx_n <= 0) return;
@@ -360,14 +394,14 @@ static void tx_sonde_apres(const C54xState *dsp, const uint16_t *api_ram, uint32
      * /tmp/tx-sonde/fn<fn>_<adresse>.txt (one hex word per line): enough to
      * search offline for the expected encoded block, in all its forms (one
      * bit per word, 16 bits per word...). */
-    mkdir("/tmp/tx-sonde", 0777);
+    sonde_dossier("/tmp/tx-sonde");
     for (a = 0; a < C54X_DATA_SIZE && nplages < 12; ) {
         if (dsp->data[a] == g_tx_snap[a]) { a++; continue; }
         unsigned b = a; unsigned n = 0;
         while (b < C54X_DATA_SIZE && (dsp->data[b] != g_tx_snap[b] || (b + 1 < C54X_DATA_SIZE && dsp->data[b + 1] != g_tx_snap[b + 1]))) { b++; n++; }
         if (n >= 8) {
             char nom[96]; snprintf(nom, sizeof nom, "/tmp/tx-sonde/fn%u_%04x.txt", fn, a);
-            FILE *f = fopen(nom, "w");
+            FILE *f = sonde_fopen(nom, "w");
             if (f) { for (unsigned k = a; k < b; k++) fprintf(f, "%04x\n", dsp->data[k]); fclose(f); }
             printf("  [tx-sonde]   modified data[0x%04x..0x%04x] (%u words) -> %s\n", a, b - 1, n, nom);
             nplages++;
@@ -462,9 +496,9 @@ static void tx_inject_fulldump(const C54xState *dsp, int bloc, uint32_t fn, int 
     if (actif<0){const char*e=calypso_getenv("PONT_TX_FULLDUMP");actif=(e&&*e=='1');}
     if(!actif) return;
     if (d > 6) return;
-    mkdir("/tmp/tx-full",0777);
+    sonde_dossier("/tmp/tx-full");
     char nom[96]; snprintf(nom,sizeof nom,"/tmp/tx-full/full_%d_%d.txt",bloc,d);
-    FILE*f=fopen(nom,"w");
+    FILE*f=sonde_fopen(nom,"w");
     if(f){fprintf(f,"# fn=%u block=%d\n",fn,bloc);
         for(unsigned a=0x2800;a<0x5c00;a++) fprintf(f,"%04x %04x\n",a,dsp->data[a]);
         fclose(f);}
@@ -482,12 +516,12 @@ static void tx_inject_sortie(const C54xState *dsp, uint32_t fn)
     static const struct { unsigned a, n; } plages[] = {
         {0x4280, 32}, {0x2be4, 52}, {0x2bc0, 8}, {0x3dc6, 9}, {0x5abb, 12}, {0x3f8a, 8}, {0x0809, 8}, {0x081d, 8}, {0x0a06, 15}
     };
-    mkdir("/tmp/tx-sonde", 0777);
+    sonde_dossier("/tmp/tx-sonde");
     d++;
     char nom[96];
     if (d == 1) snprintf(nom, sizeof nom, "/tmp/tx-sonde/inj_%d.txt", bloc);
     else        snprintf(nom, sizeof nom, "/tmp/tx-sonde/injf_%d_%d.txt", bloc, d);
-    FILE *f = fopen(nom, "w");
+    FILE *f = sonde_fopen(nom, "w");
     if (f) {
         fprintf(f, "# fn=%u block=%d d=%d\n", fn, bloc, d);
         for (unsigned r = 0; r < sizeof plages / sizeof plages[0]; r++)
@@ -586,8 +620,8 @@ static void tx_txframes(const C54xState *dsp)
     if(actif<0){const char*e=calypso_getenv("PONT_TX_TXFRAMES");actif=(e&&*e=='1');}
     if(!actif||g_txf_restant<=0) return;
     g_txf_d++;
-    mkdir("/tmp/tx-sonde",0777);
-    FILE*f=fopen("/tmp/tx-sonde/txf.txt","a");
+    sonde_dossier("/tmp/tx-sonde");
+    FILE*f=sonde_fopen("/tmp/tx-sonde/txf.txt","a");
     if(f){for(int i=0;i<23;i++)fprintf(f,"%02x",g_txf_l2[i]);
         fprintf(f," %d ",g_txf_d);
         for(int w=0;w<32;w++)fprintf(f,"%04x",dsp->data[0x4280+w]);
@@ -600,9 +634,9 @@ static void tx_reelfull(const C54xState *dsp, uint32_t fn)
     if(actif<0){const char*e=calypso_getenv("PONT_TX_REELFULL");actif=(e&&*e=='1');}
     if(!actif||g_rt_restant<=0||g_rt_n>=600) return;
     g_rt_d++;
-    mkdir("/tmp/tx-rt",0777);
+    sonde_dossier("/tmp/tx-rt");
     char nom[96]; snprintf(nom,sizeof nom,"/tmp/tx-rt/rt_%04d_%d.txt",g_rt_n,g_rt_d);
-    FILE*f=fopen(nom,"w");
+    FILE*f=sonde_fopen(nom,"w");
     if(f){for(int i=0;i<23;i++)fprintf(f,"%02x",g_rt_l2[i]);fprintf(f,"\n");
         for(unsigned a=0x0800;a<0x0e00;a++)fprintf(f,"%04x %04x\n",a,dsp->data[a]);
         for(unsigned a=0x2a00;a<0x2d00;a++)fprintf(f,"%04x %04x\n",a,dsp->data[a]);
@@ -619,8 +653,8 @@ static void tx_ombre_compare(const C54xState *dsp, uint32_t fn)
     ubit_t e[1024] = {0};
     if (gsm0503_xcch_encode(e, g_omb_l2) != 0) return;
     unsigned ok = 0, n = 0, okg[4] = {0}, ng[4] = {0};
-    mkdir("/tmp/tx-sonde", 0777);
-    FILE *f = fopen("/tmp/tx-sonde/ombre.txt", "a");
+    sonde_dossier("/tmp/tx-sonde");
+    FILE *f = sonde_fopen("/tmp/tx-sonde/ombre.txt", "a");
     if (f) { fprintf(f, "# fn=%u L2=", fn); for (int i = 0; i < 23; i++) fprintf(f, "%02x ", g_omb_l2[i]); fprintf(f, "\n"); }
     for (int p = 0; p < 512; p++) {
         int i = g_carte_tx[p];
@@ -631,7 +665,7 @@ static void tx_ombre_compare(const C54xState *dsp, uint32_t fn)
         else if (f) fprintf(f, "  p=%d (g%d q=%d) i=%d rom=%u host=%u\n", p, p / 128, p % 128, i, bit, att);
     }
     if (f) fclose(f);
-    FILE *g = fopen("/tmp/tx-sonde/reel.txt", "a");
+    FILE *g = sonde_fopen("/tmp/tx-sonde/reel.txt", "a");
     if (g) {
         for (int i = 0; i < 23; i++) fprintf(g, "%02x", g_omb_l2[i]);
         fprintf(g, " ");
