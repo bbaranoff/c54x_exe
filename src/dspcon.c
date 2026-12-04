@@ -8,7 +8,7 @@
  *
  *   dspcon [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-- c54x_exe options]
  *
- *   -r  directory of calypso_dsp.*.bin          (default /opt/GSM, c54x_exe --rom-dir)
+ *   -r  directory of calypso_dsp.*.bin          (default $GSM_ROOT, else /opt/GSM; c54x_exe --rom-dir)
  *   -s  socket QEMU joins                       (default /tmp/calypso_dsp.sock)
  *   -L  log of c54x_exe                         (default: standard output)
  *   -P  pid file (the pid of dspcon: SIGTERM to dspcon stops c54x_exe)
@@ -83,7 +83,7 @@ static double now(void)
 
 int main(int argc, char **argv)
 {
-	const char *rom = "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
+	const char *rom = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
 	const char *pidfile = NULL, *bin = NULL;
 	const char *shm = getenv("CALYPSO_API_RAM_SHM") ? getenv("CALYPSO_API_RAM_SHM") : "/dev/shm/calypso_api_ram";
 	int opt, wait_s = 0, p[2], out, i, st, a = 0, ready = 0, joined = 0;

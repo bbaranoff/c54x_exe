@@ -77,7 +77,7 @@ static void usage(const char *prog)
 {
     fprintf(stderr,
         "usage: %s [options]\n"
-        "  --rom-dir DIR     where calypso_dsp.*.bin are (default /opt/GSM)\n"
+        "  --rom-dir DIR     where calypso_dsp.*.bin are (default $GSM_ROOT, else /opt/GSM)\n"
         "  --trames N        number of TDMA frames       (default 100, 4000 with --rejouer)\n"
         "  --insns N         instructions per frame      (default 2300, 200000 with --arm)\n"
         "  --verbeux         one line per frame\n"
@@ -111,7 +111,8 @@ static void usage(const char *prog)
 
 int main(int argc, char **argv)
 {
-    const char *rom_dir = "/opt/GSM";
+    /* [2026-12-04] default: $GSM_ROOT (environment/paths.env), else /opt/GSM; --rom-dir wins */
+    const char *rom_dir = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM";
     const char *arm_sock = NULL;
     int rejeu = 0, bsic_rej = 7;
     const char *iq_mode = "none";
