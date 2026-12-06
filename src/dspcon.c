@@ -61,7 +61,7 @@ static void stop(int sig)
 static void usage(const char *n)
 {
 	fprintf(stderr,
-		"usage: %s [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-b C54X_EXE] [--rom ROM.txt | ROM.txt] [-- c54x_exe options]\n"
+		"usage: %s [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-b C54X_EXE] [--rom ROM.txt | ROM.txt | --dl-rom-web] [-- c54x_exe options]\n"
 		"  c54x_exe on the TI mask-ROM, served to QEMU (qosmocon) on SOCKET:\n"
 		"  CALYPSO_DSP_EXTERN=SOCKET qosmocon ... firmware.bin\n"
 		"\n"
@@ -72,6 +72,8 @@ static void usage(const char *n)
 		"             sha256sum dsp-rom-3606-dump.txt   # " ROM_SHA256 "\n"
 		"           then:\n"
 		"             %s --rom dsp-rom-3606-dump.txt      (or just: dspcon dsp-rom-3606-dump.txt)\n"
+		"           or let dspcon fetch it (your choice: the ROM is in no package, nothing is fetched without it):\n"
+		"             %s --dl-rom-web\n"
 		"           It is converted into calypso_dsp.*.bin in ROMDIR (-r, else ~/.cache/dspcon/rom).\n"
 		"           Without ROM.txt: the calypso_dsp.*.bin already in ROMDIR (-r, default $GSM_ROOT, else /opt/GSM).\n"
 		"  -r ROMDIR   directory of calypso_dsp.*.bin\n"
@@ -79,7 +81,7 @@ static void usage(const char *n)
 		"  -L LOG      log of c54x_exe (default: standard output)\n"
 		"  -P PIDFILE  pid file of dspcon\n"
 		"  -w SECONDS  wait for QEMU, then a warning (default 0: no limit)\n"
-		"  -b C54X_EXE the c54x_exe binary (default: next to dspcon, then PATH)\n", n, n);
+		"  -b C54X_EXE the c54x_exe binary (default: next to dspcon, then PATH)\n", n, n, n);
 	exit(2);
 }
 
@@ -248,7 +250,8 @@ int main(int argc, char **argv)
 {
 	const char *rom = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
 	const char *pidfile = NULL, *bin = NULL, *rom_txt = NULL;
-	int rom_given = 0;
+	int rom_given = 0, dl_rom_web = 0;
+	static char rom_dl[PATH_MAX];
 	static char rom_cache[PATH_MAX];
 	const char *shm = getenv("CALYPSO_API_RAM_SHM") ? getenv("CALYPSO_API_RAM_SHM") : "/dev/shm/calypso_api_ram";
 	int opt, wait_s = 0, p[2], out, i, st, a = 0, ready = 0, joined = 0;
@@ -261,6 +264,8 @@ int main(int argc, char **argv)
 
 	static const struct option longs[] = {
 		{ "rom", required_argument, NULL, 'R' },	/* --rom ROM.txt: as the ROM.txt argument */
+		{ "dl-rom-web", no_argument, NULL, 'W' },	/* fetch the dump from FreeCalypso, then as --rom */
+		{ "dsl-rom-web", no_argument, NULL, 'W' },
 		{ "rom-dir", required_argument, NULL, 'r' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 }
@@ -269,6 +274,7 @@ int main(int argc, char **argv)
 	while ((opt = getopt_long(argc, argv, "+r:s:L:P:w:b:h", longs, NULL)) != -1) {
 		switch (opt) {
 		case 'R': rom_txt = optarg; break;
+		case 'W': dl_rom_web = 1; break;
 		case 'r': rom = optarg; rom_given = 1; break;
 		case 's': sock = optarg; break;
 		case 'L': log = optarg; break;
@@ -283,6 +289,26 @@ int main(int argc, char **argv)
 		rom_txt = argv[optind++];
 		if (optind < argc && !strcmp(argv[optind], "--"))
 			optind++;
+	}
+	/* [2026-12-06] --dl-rom-web: the TI ROM is redistributed by nobody here; the user asks for it,
+	 * it is fetched from FreeCalypso into ~/.cache/dspcon, its SHA-256 checked, then used as --rom. */
+	if (dl_rom_web && !rom_txt) {
+		const char *home = getenv("HOME");
+
+		snprintf(rom_dl, sizeof(rom_dl), "%s/.cache/dspcon/dsp-rom-3606-dump.txt", home && *home ? home : "/tmp");
+		setenv("DSPCON_DL", rom_dl, 1);
+		fprintf(stderr, "dspcon: --dl-rom-web: " ROM_URL " -> %s\n", rom_dl);
+		if (system("set -e; mkdir -p \"$(dirname \"$DSPCON_DL\")\"\n"
+			   "if ! echo \"" ROM_SHA256 "  $DSPCON_DL\" | sha256sum -c --quiet >/dev/null 2>&1; then\n"
+			   "  curl -fsSL --retry 2 -o \"$DSPCON_DL.part\" " ROM_URL "\n"
+			   "  echo \"" ROM_SHA256 "  $DSPCON_DL.part\" | sha256sum -c --quiet\n"
+			   "  mv \"$DSPCON_DL.part\" \"$DSPCON_DL\"\n"
+			   "fi\n") != 0) {
+			fprintf(stderr, "dspcon: --dl-rom-web: download or SHA-256 check failed (" ROM_URL ")\n");
+			return 1;
+		}
+		unsetenv("DSPCON_DL");
+		rom_txt = rom_dl;
 	}
 	if (rom_txt) {
 		if (!rom_given) {
