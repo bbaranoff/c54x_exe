@@ -109,6 +109,10 @@ C54xState *pont_allouer_dsp(void)
     }
 
     int fd = shm_open(CALYPSO_PONT_SHM, O_RDWR | O_CREAT, 0666);
+    /* [2026-12-06] fs.protected_regular: in /dev/shm (sticky), O_CREAT on a file ANOTHER user owns
+     * is refused (EACCES), root included - a bench run once as a user, then as root. The file is
+     * there and 0666: open it without O_CREAT. Same for the rings below. */
+    if (fd < 0 && errno == EACCES) fd = shm_open(CALYPSO_PONT_SHM, O_RDWR, 0);
     if (fd < 0) {
         fprintf(stderr, "pont : shm_open(%s) : %s\n", CALYPSO_PONT_SHM, strerror(errno));
         return NULL;
@@ -892,6 +896,7 @@ static bool ring_publier(int type, const uint8_t *bits, int tsc, int offset, uin
 {
     if (g_ring_fd < 0) {
         g_ring_fd = open(ROM_TX_SHM, O_RDWR | O_CREAT, 0666);
+        if (g_ring_fd < 0 && errno == EACCES) g_ring_fd = open(ROM_TX_SHM, O_RDWR);
         if (g_ring_fd < 0 || ftruncate(g_ring_fd, 8 + ROM_TX_SLOTS * ROM_TX_SZ) < 0) return false;
         uint32_t h[2] = { 0, ROM_TX_SLOTS };
         if (pwrite(g_ring_fd, h, sizeof h, 0) < 0) return false;
@@ -1315,6 +1320,7 @@ static void tx_rom_publier(const C54xState *dsp, uint32_t fn)
     masque = 0;
     if (fd < 0) {
         fd = open(ROM_UL_SHM, O_RDWR | O_CREAT, 0666);
+        if (fd < 0 && errno == EACCES) fd = open(ROM_UL_SHM, O_RDWR);
         if (fd < 0 || ftruncate(fd, 8 + ROM_UL_SLOTS * ROM_UL_SLOT_SZ) < 0) { actif = 0; return; }
         uint32_t h[2] = { 0, ROM_UL_SLOTS };
         if (pwrite(fd, h, sizeof h, 0) < 0) { actif = 0; return; }

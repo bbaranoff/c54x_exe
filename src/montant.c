@@ -51,6 +51,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <errno.h>
 #include <fcntl.h>
 #include "hw/arm/calypso/calypso_api.h"
 #include "hw/arm/calypso/calypso_debug.h"
@@ -153,6 +154,7 @@ static int journal(void)
 static int sb_ouvrir(const char *chemin, off_t taille)
 {
     int fd = open(chemin, O_CREAT | O_RDWR, 0644);
+    if (fd < 0 && errno == EACCES) fd = open(chemin, O_RDWR);   /* fs.protected_regular, see pont.c */
     if (fd >= 0 && ftruncate(fd, taille) < 0) {
         close(fd);
         return -1;
