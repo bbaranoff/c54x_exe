@@ -124,10 +124,10 @@ if [ "$INSTANCE" != 1 ]; then
     AIR="${AIR:-1}"
 fi
 AIR="${AIR:-0}"
-AIR_PY="${AIR_PY:-${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/air.py}"
+AIR_PY="${AIR_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/air.py}"
 # [2026-12-04] norf (no_rf/pont/norf.py, /usr/local/bin/norf): the air, the bridge and the
 # voice port of the bench without RF - the arguments of each instance are computed there, once.
-NORF="${NORF:-$(command -v norf || echo "${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/norf.py")}"
+NORF="${NORF:-$(command -v norf || echo "${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/norf.py")}"
 QOSMO="${QOSMO:-/opt/GSM/qosmo}"
 QEMU="${QEMU:-$QOSMO/build/qemu-system-arm}"
 # [2026-12-04] THE TWO LAUNCHERS. dspcon (this repository, src/dspcon.c): c54x_exe on the mask-ROM,
@@ -283,9 +283,9 @@ MOBILE_CFG="${MOBILE_CFG:-$HERE/mobile_pont.cfg}"
 # (--dsp-port 6702), pont.py for the grgsm setup, which keeps its own
 # defaults. PONT_PY forces one or the other.
 if [ "$MODE" = grgsm ]; then
-    PONT_PY="${PONT_PY:-${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/pont.py}"
+    PONT_PY="${PONT_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/pont.py}"
 else
-    PONT_PY="${PONT_PY:-${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/pont_dsp.py}"
+    PONT_PY="${PONT_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/pont_dsp.py}"
 fi
 RUNDIR="${RUNDIR:-/tmp/c54x-pont}"
 # REAL TIME. Under load (test campaign, panel, ffmpeg) the chain c54x_exe <-> QEMU <-> osmocon/mobile
@@ -793,7 +793,7 @@ etape4() {   # the mobile
 
 etape5_air() {   # AIR=1: the air between the two Calypsos (norf air: pont/air.py), instead of the bridge
     if vivant air; then dire "5. air already running (pid $(pid_de air))"; etape5_vsp; return; fi
-    [ -x "$NORF" ] || rater "norf missing: $NORF (no_rf/pont/norf.py: make -C /opt/GSM/no_rf install)"
+    [ -x "$NORF" ] || rater "norf missing: $NORF (interface/pont/norf.py)"
     vitrine air
     # A = the other instance, B = this one, C = phone 2 of the TRX (TS1) if it runs: computed by norf
     local norf_env=(AIR_PY="$AIR_PY" HOTE_SHM="$HOTE_SHM" OSMO_TRX_TS1_INSTANCE="$OSMO_TRX_TS1_INSTANCE" CALYPSO_BSP_PORT="${CALYPSO_BSP_PORT:-6702}")
@@ -823,7 +823,7 @@ etape5() {   # the TRX bridge (PONT=1): BTS bursts to layer 1
     [ "$PONT" = 1 ] || { dire "5. (PONT=0: no pont.py, no burst from the BTS arrives)"; return; }
     vivant pont && { dire "5. pont.py already running (pid $(pid_de pont))"; return; }
     [ -r "$PONT_PY" ] || rater "pont.py missing: $PONT_PY"
-    [ -x "$NORF" ] || rater "norf missing: $NORF (no_rf/pont/norf.py: make -C /opt/GSM/no_rf install)"
+    [ -x "$NORF" ] || rater "norf missing: $NORF (interface/pont/norf.py)"
     local extra=(); [ "$MODE" = dsp ] || extra=(--grgsm)
     [ "$PONT_AIRREC" = 0 ] && extra+=(--no-record)
     vitrine pont
