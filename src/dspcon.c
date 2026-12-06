@@ -28,6 +28,7 @@
  * (the umask would leave 0644, and harvard.sh, run as a user, writes it).
  */
 #define _GNU_SOURCE
+#include <glob.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
@@ -116,6 +117,38 @@ static int rom_from_txt(const char *txt, const char *dest)
 		return -1;
 	}
 	return 0;
+}
+
+/* [2026-12-06] fs.protected_regular: in /dev/shm (sticky), opening with O_CREAT a file that
+ * ANOTHER user owns is refused (EACCES), root included, unless the owner is the owner of the
+ * directory (root). A bench run once as a user then as root left such files: c54x_exe died on
+ * calypso_api_ram, QEMU silently stopped publishing calypso_horloge (no registration: the
+ * bridge dated the uplink 300 000 frames off). Root gives them to root, 0666: every account
+ * can then reopen them. Another account can only be told. */
+static void shm_partage(void)
+{
+	glob_t g;
+	struct stat sb;
+	size_t i;
+	int autres = 0;
+
+	if (glob("/dev/shm/calypso_*", 0, NULL, &g) != 0)
+		return;
+	for (i = 0; i < g.gl_pathc; i++) {
+		if (lstat(g.gl_pathv[i], &sb) != 0 || !S_ISREG(sb.st_mode))
+			continue;
+		if (geteuid() == 0) {
+			if (sb.st_uid != 0 && chown(g.gl_pathv[i], 0, 0) != 0)
+				autres++;
+			chmod(g.gl_pathv[i], 0666);
+		} else if (sb.st_uid != 0 && sb.st_uid != geteuid()) {
+			autres++;
+		}
+	}
+	globfree(&g);
+	if (autres)
+		fprintf(stderr, "%d file(s) /dev/shm/calypso_* belong to another account: the phone cannot "
+			"reopen them. As root: chown root /dev/shm/calypso_*\n", autres);
 }
 
 static const char *c54x_binary(const char *opt)
@@ -261,6 +294,7 @@ int main(int argc, char **argv)
 			return 1;
 	}
 	bin = c54x_binary(bin);
+	shm_partage();
 	interface_load();
 	/* [2026-12-06] the pacing qosmocon gives QEMU by default (run.sh MODE=dsp: LOCKSTEP=1,
 	 * STREAM=1): c54x_exe shows it in « clocking: ». Fallback when the interface does not set them. */
