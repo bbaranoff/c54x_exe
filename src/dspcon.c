@@ -6,8 +6,11 @@
  * socket. QEMU joins it through CALYPSO_DSP_EXTERN=<socket>; from then on the
  * DSP runs frame-locked on the ARM (src/pont.c: one GO per TDMA frame).
  *
- *   dspcon [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-- c54x_exe options]
+ *   dspcon [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [--rom ROM.txt | ROM.txt] [-- c54x_exe options]
  *
+ *   ROM.txt  [2026-12-06] the TI mask-ROM dump as FreeCalypso publishes it (dsp-rom-3606-dump.txt,
+ *            address and fetch command in dspcon -h): converted into calypso_dsp.*.bin in ROMDIR
+ *            (-r, else ~/.cache/dspcon/rom), which c54x_exe then reads. The ROM is not ours to ship.
  *   -r  directory of calypso_dsp.*.bin          (default $GSM_ROOT, else /opt/GSM; c54x_exe --rom-dir)
  *   -s  socket QEMU joins                       (default /tmp/calypso_dsp.sock)
  *   -L  log of c54x_exe                         (default: standard output)
@@ -27,6 +30,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <libgen.h>
 #include <limits.h>
 #include <poll.h>
@@ -50,13 +54,66 @@ static void stop(int sig)
 	raise(sig);
 }
 
+#define ROM_URL "https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt"
+#define ROM_SHA256 "e35798f50fd0a29aa61cd53e417c010d7f172582c7bc055211daab8af1e05470"
+
 static void usage(const char *n)
 {
 	fprintf(stderr,
-		"usage: %s [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-b C54X_EXE] [-- c54x_exe options]\n"
+		"usage: %s [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-b C54X_EXE] [--rom ROM.txt | ROM.txt] [-- c54x_exe options]\n"
 		"  c54x_exe on the TI mask-ROM, served to QEMU (qosmocon) on SOCKET:\n"
-		"  CALYPSO_DSP_EXTERN=SOCKET qosmocon ... firmware.bin\n", n);
+		"  CALYPSO_DSP_EXTERN=SOCKET qosmocon ... firmware.bin\n"
+		"\n"
+		"  ROM.txt  the TI Calypso DSP mask-ROM dump (version 3606), published by FreeCalypso:\n"
+		"             " ROM_URL "\n"
+		"           to fetch it:\n"
+		"             curl -fLO " ROM_URL "\n"
+		"             sha256sum dsp-rom-3606-dump.txt   # " ROM_SHA256 "\n"
+		"           then:\n"
+		"             %s --rom dsp-rom-3606-dump.txt      (or just: dspcon dsp-rom-3606-dump.txt)\n"
+		"           It is converted into calypso_dsp.*.bin in ROMDIR (-r, else ~/.cache/dspcon/rom).\n"
+		"           Without ROM.txt: the calypso_dsp.*.bin already in ROMDIR (-r, default $GSM_ROOT, else /opt/GSM).\n"
+		"  -r ROMDIR   directory of calypso_dsp.*.bin\n"
+		"  -s SOCKET   socket QEMU joins (default /tmp/calypso_dsp.sock)\n"
+		"  -L LOG      log of c54x_exe (default: standard output)\n"
+		"  -P PIDFILE  pid file of dspcon\n"
+		"  -w SECONDS  wait for QEMU, then a warning (default 0: no limit)\n"
+		"  -b C54X_EXE the c54x_exe binary (default: next to dspcon, then PATH)\n", n, n);
 	exit(2);
+}
+
+/* [2026-12-06] ROM.txt -> calypso_dsp.*.bin in dest (tools/dsp_txt2bin.py of this tree, as
+ * rom/fetch-rom.sh does), Registers.bin from the tree, sums checked against rom/SHA256SUMS.3606.
+ * Paths go through the environment: nothing of them is interpreted by the shell. */
+static int rom_from_txt(const char *txt, const char *dest)
+{
+	char self[PATH_MAX], tree[PATH_MAX];
+	ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+
+	if (access(txt, R_OK) != 0) {
+		fprintf(stderr, "dspcon: ROM dump %s: %s\n  fetch it: curl -fLO " ROM_URL "\n", txt, strerror(errno));
+		return -1;
+	}
+	if (n <= 0)
+		return -1;
+	self[n] = 0;
+	snprintf(tree, sizeof(tree), "%s", dirname(self));
+	setenv("DSPCON_TXT", txt, 1);
+	setenv("DSPCON_DEST", dest, 1);
+	setenv("DSPCON_TREE", tree, 1);
+	n = system("set -e; mkdir -p \"$DSPCON_DEST\"\n"
+		   "python3 \"$DSPCON_TREE/tools/dsp_txt2bin.py\" \"$DSPCON_TXT\" \"$DSPCON_DEST/calypso_dsp.bin\" >/dev/null\n"
+		   "[ -f \"$DSPCON_DEST/calypso_dsp.Registers.bin\" ] || cp \"$DSPCON_TREE/rom/calypso_dsp.Registers.bin\" \"$DSPCON_DEST/\"\n"
+		   "if [ -f \"$DSPCON_TREE/rom/SHA256SUMS.3606\" ]; then\n"
+		   "  (cd \"$DSPCON_DEST\" && sha256sum -c --quiet \"$DSPCON_TREE/rom/SHA256SUMS.3606\" >/dev/null 2>&1) \\\n"
+		   "    || echo \"dspcon: this dump is not the 3606 ROM (sums differ from rom/SHA256SUMS.3606): used as is\" >&2\n"
+		   "fi\n");
+	unsetenv("DSPCON_TXT"); unsetenv("DSPCON_DEST"); unsetenv("DSPCON_TREE");
+	if (n != 0) {
+		fprintf(stderr, "dspcon: conversion of %s failed (python3, %s/tools/dsp_txt2bin.py)\n", txt, tree);
+		return -1;
+	}
+	return 0;
 }
 
 static const char *c54x_binary(const char *opt)
@@ -155,7 +212,9 @@ static void role(const char *texte)
 int main(int argc, char **argv)
 {
 	const char *rom = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
-	const char *pidfile = NULL, *bin = NULL;
+	const char *pidfile = NULL, *bin = NULL, *rom_txt = NULL;
+	int rom_given = 0;
+	static char rom_cache[PATH_MAX];
 	const char *shm = getenv("CALYPSO_API_RAM_SHM") ? getenv("CALYPSO_API_RAM_SHM") : "/dev/shm/calypso_api_ram";
 	int opt, wait_s = 0, p[2], out, i, st, a = 0, ready = 0, joined = 0;
 	char **args, buf[4096], line[4096];
@@ -165,9 +224,17 @@ int main(int argc, char **argv)
 	FILE *f;
 	role("dspcon : le téléphone, côté DSP - c54x_exe sur la ROM masque, servi à QEMU (qosmocon)");
 
-	while ((opt = getopt(argc, argv, "+r:s:L:P:w:b:h")) != -1) {
+	static const struct option longs[] = {
+		{ "rom", required_argument, NULL, 'R' },	/* --rom ROM.txt: as the ROM.txt argument */
+		{ "rom-dir", required_argument, NULL, 'r' },
+		{ "help", no_argument, NULL, 'h' },
+		{ NULL, 0, NULL, 0 }
+	};
+
+	while ((opt = getopt_long(argc, argv, "+r:s:L:P:w:b:h", longs, NULL)) != -1) {
 		switch (opt) {
-		case 'r': rom = optarg; break;
+		case 'R': rom_txt = optarg; break;
+		case 'r': rom = optarg; rom_given = 1; break;
 		case 's': sock = optarg; break;
 		case 'L': log = optarg; break;
 		case 'P': pidfile = optarg; break;
@@ -175,6 +242,21 @@ int main(int argc, char **argv)
 		case 'b': bin = optarg; break;
 		default: usage(argv[0]);
 		}
+	}
+	/* [2026-12-06] ROM.txt: the first argument that is not after « -- » */
+	if (!rom_txt && optind < argc && strcmp(argv[optind - 1], "--")) {
+		rom_txt = argv[optind++];
+		if (optind < argc && !strcmp(argv[optind], "--"))
+			optind++;
+	}
+	if (rom_txt) {
+		if (!rom_given) {
+			const char *home = getenv("HOME");
+			snprintf(rom_cache, sizeof(rom_cache), "%s/.cache/dspcon/rom", home && *home ? home : "/tmp");
+			rom = rom_cache;
+		}
+		if (rom_from_txt(rom_txt, rom) != 0)
+			return 1;
 	}
 	bin = c54x_binary(bin);
 	interface_load();

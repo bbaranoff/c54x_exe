@@ -62,8 +62,12 @@ whether the run did it in the ROM or on the host (`/opt/GSM/tests/modules/99-cou
 
     https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/c54x-exe-norom_0.git.3fbd49b.q085a761.noble_amd64.deb
 
-`c54x_exe` and `dspcon` WITHOUT the TI mask ROM (not redistributed): put the ROM dumps in
-`--rom-dir` (default /opt/GSM) from FreeCalypso. Sums: `SHA256SUMS` in the same release.
+`c54x_exe` and `dspcon` WITHOUT the TI mask ROM: it is never in a package. Fetch FreeCalypso's dump
+and give it to dspcon, which converts it (`dspcon -h` prints this too):
+
+    curl -fLO https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt
+    dspcon --rom dsp-rom-3606-dump.txt        # calypso_dsp.*.bin into ~/.cache/dspcon/rom (or -r DIR)
+ Sums: `SHA256SUMS` in the same release.
 No Osmocom equivalent (Osmocom has no C54x DSP emulator).
 
 ## Building
