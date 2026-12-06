@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -248,6 +249,51 @@ static void interface_load(void)
 }
 
 /* [2026-12-06] Its role, in yellow, on every start (stderr; plain when not a terminal) */
+/* Is someone LISTENING on this unix socket? Read from /proc/net/unix (flag __SO_ACCEPTCON), never
+ * by connecting: the one listening would take that for its peer. A file left by a dead process is
+ * not a listener. */
+static int socket_listened(const char *path)
+{
+	char line[512];
+	size_t n = strlen(path);
+	int found = 0;
+	FILE *f = fopen("/proc/net/unix", "r");
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		unsigned long flags = 0;
+		size_t l = strlen(line);
+		const char *p;
+
+		while (l && (line[l - 1] == '\n' || line[l - 1] == ' '))
+			line[--l] = 0;
+		if (l < n + 1 || strcmp(line + l - n, path) || line[l - n - 1] != ' ')
+			continue;
+		p = strchr(line, ':');                 /* Num: RefCount Protocol Flags Type St Inode Path */
+		if (p && sscanf(p + 1, "%*x %*x %lx", &flags) == 1 && (flags & 0x10000))
+			found = 1;
+	}
+	fclose(f);
+	return found;
+}
+
+/* ONE DSP per /dev/shm: c54x_exe and its bridge write fixed /dev/shm/calypso_* files, so a second one - even
+ * on another socket - breaks the phone already running. A lock held for the life of the process
+ * (and of its children). One more phone has its own /dev/shm: sudo interface instance N dspcon. */
+static int shm_lock(void)
+{
+	int fd = open("/dev/shm/calypso_dspcon.lock", O_RDWR | O_CREAT, 0666);
+
+	if (fd < 0)
+		return 0;                              /* no /dev/shm to protect */
+	if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+		close(fd);
+		return -1;
+	}
+	return 0;
+}
+
 static void role(const char *texte)
 {
 	int tty = isatty(2);
@@ -350,6 +396,11 @@ int main(int argc, char **argv)
 		}
 	}
 	bin = c54x_binary(bin);
+	if (socket_listened(sock) || shm_lock() < 0) {
+		fprintf(stderr, "dspcon: a DSP already runs here (%s, or the lock /dev/shm/calypso_dspcon.lock): stop it first.\n"
+			"        One more phone has its own /dev/shm: sudo interface instance N dspcon\n", sock);
+		return 1;
+	}
 	shm_partage();
 	interface_load();
 	/* [2026-12-06] the pacing qosmocon gives QEMU by default (run.sh MODE=dsp: LOCKSTEP=1,
