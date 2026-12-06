@@ -11,7 +11,8 @@
  *   ROM.txt  [2026-12-06] the TI mask-ROM dump as FreeCalypso publishes it (dsp-rom-3606-dump.txt,
  *            address and fetch command in dspcon -h): converted into calypso_dsp.*.bin in ROMDIR
  *            (-r, else ~/.cache/dspcon/rom), which c54x_exe then reads. The ROM is not ours to ship.
- *   -r  directory of calypso_dsp.*.bin          (default $GSM_ROOT, else /opt/GSM; c54x_exe --rom-dir)
+ *   -r  directory of calypso_dsp.*.bin          (default $GSM_ROOT, else /opt/GSM, then ~/.cache/dspcon/rom
+ *       when the ROM is not there; c54x_exe --rom-dir)
  *   -s  socket QEMU joins                       (default /tmp/calypso_dsp.sock)
  *   -L  log of c54x_exe                         (default: standard output)
  *   -P  pid file (the pid of dspcon: SIGTERM to dspcon stops c54x_exe)
@@ -61,7 +62,7 @@ static void stop(int sig)
 static void usage(const char *n)
 {
 	fprintf(stderr,
-		"usage: %s [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-b C54X_EXE] [--rom ROM.txt | ROM.txt | --dl-rom-web] [-- c54x_exe options]\n"
+		"usage: %s [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [-b C54X_EXE] [-v 0|1|2] [-q] [--rom ROM.txt | ROM.txt | --dl-rom-web] [-- c54x_exe options]\n"
 		"  c54x_exe on the TI mask-ROM, served to QEMU (qosmocon) on SOCKET:\n"
 		"  CALYPSO_DSP_EXTERN=SOCKET qosmocon ... firmware.bin\n"
 		"\n"
@@ -75,13 +76,20 @@ static void usage(const char *n)
 		"           or let dspcon fetch it (your choice: the ROM is in no package, nothing is fetched without it):\n"
 		"             %s --dl-rom-web\n"
 		"           It is converted into calypso_dsp.*.bin in ROMDIR (-r, else ~/.cache/dspcon/rom).\n"
-		"           Without ROM.txt: the calypso_dsp.*.bin already in ROMDIR (-r, default $GSM_ROOT, else /opt/GSM).\n"
+		"           Without ROM.txt: the calypso_dsp.*.bin already in ROMDIR (-r, default $GSM_ROOT, else /opt/GSM,\n"
+		"           then ~/.cache/dspcon/rom when the ROM is not there).\n"
 		"  -r ROMDIR   directory of calypso_dsp.*.bin\n"
 		"  -s SOCKET   socket QEMU joins (default /tmp/calypso_dsp.sock)\n"
 		"  -L LOG      log of c54x_exe (default: standard output)\n"
 		"  -P PIDFILE  pid file of dspcon\n"
 		"  -w SECONDS  wait for QEMU, then a warning (default 0: no limit)\n"
-		"  -b C54X_EXE the c54x_exe binary (default: next to dspcon, then PATH)\n", n, n, n);
+		"  -b C54X_EXE the c54x_exe binary (default: next to dspcon, then PATH)\n"
+		"  -v LEVEL    verbosity (default 1, or $DSPCON_VERBOSE):\n"
+		"                0  only the lines of dspcon (ready, qosmocon joined or left, errors);\n"
+		"                   with -L the output of c54x_exe still goes to LOG\n"
+		"                1  also the output of c54x_exe\n"
+		"                2  also one line per frame (c54x_exe --verbeux)\n"
+		"  -q          as -v 0;  --verbose: as -v 2\n", n, n, n);
 	exit(2);
 }
 
@@ -251,6 +259,9 @@ int main(int argc, char **argv)
 	const char *rom = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
 	const char *pidfile = NULL, *bin = NULL, *rom_txt = NULL;
 	int rom_given = 0, dl_rom_web = 0;
+	/* [2026-12-06] verbosity: 0 dspcon only, 1 + c54x_exe (default), 2 + one line per frame */
+	int verb = (getenv("DSPCON_VERBOSE") && *getenv("DSPCON_VERBOSE")) ? atoi(getenv("DSPCON_VERBOSE")) : 1;
+	static char last[4096];
 	static char rom_dl[PATH_MAX];
 	static char rom_cache[PATH_MAX];
 	const char *shm = getenv("CALYPSO_API_RAM_SHM") ? getenv("CALYPSO_API_RAM_SHM") : "/dev/shm/calypso_api_ram";
@@ -267,11 +278,13 @@ int main(int argc, char **argv)
 		{ "dl-rom-web", no_argument, NULL, 'W' },	/* fetch the dump from FreeCalypso, then as --rom */
 		{ "dsl-rom-web", no_argument, NULL, 'W' },
 		{ "rom-dir", required_argument, NULL, 'r' },
+		{ "verbose", no_argument, NULL, 'V' },
+		{ "quiet", no_argument, NULL, 'q' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 }
 	};
 
-	while ((opt = getopt_long(argc, argv, "+r:s:L:P:w:b:h", longs, NULL)) != -1) {
+	while ((opt = getopt_long(argc, argv, "+r:s:L:P:w:b:v:qh", longs, NULL)) != -1) {
 		switch (opt) {
 		case 'R': rom_txt = optarg; break;
 		case 'W': dl_rom_web = 1; break;
@@ -281,6 +294,9 @@ int main(int argc, char **argv)
 		case 'P': pidfile = optarg; break;
 		case 'w': wait_s = atoi(optarg); break;
 		case 'b': bin = optarg; break;
+		case 'v': verb = atoi(optarg); break;
+		case 'q': verb = 0; break;
+		case 'V': verb = 2; break;
 		default: usage(argv[0]);
 		}
 	}
@@ -318,6 +334,20 @@ int main(int argc, char **argv)
 		}
 		if (rom_from_txt(rom_txt, rom) != 0)
 			return 1;
+	} else if (!rom_given) {
+		/* [2026-12-06] no option: $GSM_ROOT (else /opt/GSM) first, and when the ROM is not there,
+		 * the directory --dl-rom-web converted it into (~/.cache/dspcon/rom). Without this a
+		 * plain « dspcon » after « dspcon --dl-rom-web » ended on « ROM missing ». */
+		const char *home = getenv("HOME");
+		char ici[PATH_MAX + 32], cache[PATH_MAX + 32];
+
+		snprintf(ici, sizeof(ici), "%s/calypso_dsp.PROM0.bin", rom);
+		snprintf(rom_cache, sizeof(rom_cache), "%s/.cache/dspcon/rom", home && *home ? home : "/tmp");
+		snprintf(cache, sizeof(cache), "%s/calypso_dsp.PROM0.bin", rom_cache);
+		if (access(ici, R_OK) != 0 && access(cache, R_OK) == 0) {
+			fprintf(stderr, "dspcon: ROM not in %s, taken from %s\n", rom, rom_cache);
+			rom = rom_cache;
+		}
 	}
 	bin = c54x_binary(bin);
 	shm_partage();
@@ -332,6 +362,8 @@ int main(int argc, char **argv)
 	/* --arm first: the bench finds the DSP with pgrep 'c54x_exe --arm' */
 	args[a++] = "--arm"; args[a++] = (char *)sock;
 	args[a++] = "--rom-dir"; args[a++] = (char *)rom;
+	if (verb >= 2)
+		args[a++] = "--verbeux";
 	for (i = optind; i < argc; i++)
 		args[a++] = argv[i];
 	args[a] = NULL;
@@ -384,11 +416,20 @@ int main(int argc, char **argv)
 			n = read(p[0], buf, sizeof(buf));
 			if (n <= 0)
 				break;
-			if (write(out, buf, n) < 0)
+			if ((verb >= 1 || log) && write(out, buf, n) < 0)
 				;
 			for (i = 0; i < n; i++) {
 				if (buf[i] == '\n' || ll == sizeof(line) - 1) {
 					line[ll] = 0;
+					if (ll)
+						memcpy(last, line, ll + 1);
+					/* quiet: what c54x_exe complains about is still said (« ROM missing »: it goes on
+					 * without its ROM, and nothing else would tell) */
+					if (verb < 1 && !log && (strstr(line, "missing") || strstr(line, "rror") || strstr(line, "ERR")
+								  || strstr(line, "annot") || strstr(line, "ailed"))) {
+						printf("dspcon: c54x_exe: %s\n", line);
+						fflush(stdout);
+					}
 					ll = 0;
 					/* [2026-12-06] hot plug: every QEMU that comes and goes */
 					if (strstr(line, "ARM connected")) {
@@ -422,6 +463,8 @@ int main(int argc, char **argv)
 		printf("dspcon: c54x_exe killed by signal %d\n", WTERMSIG(st));
 		return 128 + WTERMSIG(st);
 	}
+	if (verb < 1 && !log && WEXITSTATUS(st) != 0 && last[0])	/* quiet: its last word, when it fails */
+		printf("dspcon: c54x_exe: %s\n", last);
 	printf("dspcon: c54x_exe exited (%d)\n", WEXITSTATUS(st));
 	return WEXITSTATUS(st);
 }
