@@ -103,7 +103,9 @@ static int rom_from_txt(const char *txt, const char *dest)
 	setenv("DSPCON_TREE", tree, 1);
 	n = system("set -e; mkdir -p \"$DSPCON_DEST\"\n"
 		   "python3 \"$DSPCON_TREE/tools/dsp_txt2bin.py\" \"$DSPCON_TXT\" \"$DSPCON_DEST/calypso_dsp.bin\" >/dev/null\n"
-		   "[ -f \"$DSPCON_DEST/calypso_dsp.Registers.bin\" ] || cp \"$DSPCON_TREE/rom/calypso_dsp.Registers.bin\" \"$DSPCON_DEST/\"\n"
+		   /* Registers is not ROM: the snapshot of this tree (reset state of the core), ALWAYS -
+		    * the converter writes one from the dump's « regs » section, which is not it. */
+		   "cp -f \"$DSPCON_TREE/rom/calypso_dsp.Registers.bin\" \"$DSPCON_DEST/\"\n"
 		   "if [ -f \"$DSPCON_TREE/rom/SHA256SUMS.3606\" ]; then\n"
 		   "  (cd \"$DSPCON_DEST\" && sha256sum -c --quiet \"$DSPCON_TREE/rom/SHA256SUMS.3606\" >/dev/null 2>&1) \\\n"
 		   "    || echo \"dspcon: this dump is not the 3606 ROM (sums differ from rom/SHA256SUMS.3606): used as is\" >&2\n"
