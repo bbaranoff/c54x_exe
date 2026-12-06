@@ -147,4 +147,18 @@ dsp_tester: tools/dsp_tester.c $(BANC) tools/dsp_banc_commun.h $(COEUR) $(HDR)
 clean:
 	rm -f c54x_exe dspcon isa_test tools/layer1_tester dsp_tester
 
-.PHONY: all clean layer1_tester api_carte
+# [2026-12-06] make install: dspcon and c54x_exe as commands, in $(BINDIR) (/usr/local/bin).
+# Links to this tree, not copies: a later `make` is seen at once. dspcon finds
+# c54x_exe next to its real file (/proc/self/exe), so through the link too.
+#   make install [BINDIR=...]       make uninstall
+PREFIX  ?= /usr/local
+BINDIR  ?= $(PREFIX)/bin
+install: c54x_exe dspcon
+	install -d $(DESTDIR)$(BINDIR)
+	ln -sfn $(CURDIR)/dspcon   $(DESTDIR)$(BINDIR)/dspcon
+	ln -sfn $(CURDIR)/c54x_exe $(DESTDIR)$(BINDIR)/c54x_exe
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/dspcon $(DESTDIR)$(BINDIR)/c54x_exe
+
+.PHONY: all clean install uninstall layer1_tester api_carte

@@ -58,6 +58,14 @@ whether the run did it in the ROM or on the host (`/opt/GSM/tests/modules/99-cou
 - Every deliberate departure from silicon behaviour is an environment variable,
   listed at startup (`hacks_actifs()` in `src/pont.c`).
 
+## Packages (.deb, Ubuntu 24.04)
+
+    https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/c54x-exe-norom_0.git.3fbd49b.q085a761.noble_amd64.deb
+
+`c54x_exe` and `dspcon` WITHOUT the TI mask ROM (not redistributed): put the ROM dumps in
+`--rom-dir` (default /opt/GSM) from FreeCalypso. Sums: `SHA256SUMS` in the same release.
+No Osmocom equivalent (Osmocom has no C54x DSP emulator).
+
 ## Building
 
 The C54x core, the Calypso peripherals and the DSP glue live in
@@ -94,6 +102,18 @@ silicon addresses (`src/main.c`, `ROMS[]`).
 
 ## Running a phone
 
+`make install` puts `dspcon` and `c54x_exe` in `/usr/local/bin` (links to this
+tree; `make uninstall` removes them). `dspcon` prints its role in yellow at start.
+
+```bash
+dspcon                # the DSP on the mask ROM, served to QEMU (qosmocon)
+```
+
+`dspcon` and `qosmocon` start in any order and can come and go: when QEMU
+connects (`ARM connected`) the firmware reboots with the DSP; when QEMU leaves
+the DSP waits for the next one; when the DSP leaves QEMU reboots the firmware
+without it (see qosmo's README, « Hot plug »).
+
 ```bash
 ./run.sh              # DSP + QEMU + osmocon + mobile, in order; logs in /tmp/c54x-pont/
 PONT=1 ./run.sh       # + the TRX bridge, against a running osmo-bts-trx / core network
@@ -101,8 +121,9 @@ PONT=1 ./run.sh       # + the TRX bridge, against a running osmo-bts-trx / core 
 ```
 
 Process-by-process launch, expected log lines and checks:
-[`LAUNCH.md`](LAUNCH.md). The bridge and the network side are in
-[osmo-operator](https://github.com/bbaranoff/osmo-operator).
+[`LAUNCH.md`](LAUNCH.md). The bridge and the air are in the `no_rf` repository
+(`no_rf`, `norf`), the network in the `operator` repository (`operator`);
+osmo-operator orchestrates the whole bench.
 
 ## Benches and tools
 

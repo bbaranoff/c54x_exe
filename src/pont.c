@@ -2370,7 +2370,10 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
      * applied at the end of the frame. */
     unsigned reset_differe = 0;
     uint32_t reset_differe_dl = 0;
-    while (!g_stop) {
+    /* [2026-12-06] hot plug: QEMU leaving ends THIS session only; c54x_exe waits for the next
+     * QEMU (accept loop), whose firmware reboots the DSP (PONT_RESET). */
+    bool arm_perdu = false;
+    while (!g_stop && !arm_perdu) {
         if (g_pause) pause_cooperative(dsp);
         if (reset_differe) {
             reset_differe--;
@@ -2525,7 +2528,7 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                     if (poll(&pg, 1, 2000) <= 0) { static unsigned nt; if (nt++ < 3) printf("pont : PONT_GO expected (fn=%u)\n", m.a); continue; }
                     CalypsoPontMsg g;
                     ssize_t ng = recv(fd, &g, sizeof(g), 0);
-                    if (ng != (ssize_t)sizeof(g)) { printf("pont : ARM disconnected while waiting for GO (%zd)\n", ng); g_stop = 1; break; }
+                    if (ng != (ssize_t)sizeof(g)) { printf("pont : ARM disconnected while waiting for GO (%zd)\n", ng); arm_perdu = true; break; }
                     if (g.type == PONT_GO) { go = true; t_go = chrono_ms(); }
                     else if (g.type == PONT_RESET) { reset_differe = 1; reset_differe_dl = g.a; }   /* see reset_differe */
                     else { static unsigned nx; if (nx++ < 3) printf("pont : message %u received while waiting for GO, ignored\n", g.type); }

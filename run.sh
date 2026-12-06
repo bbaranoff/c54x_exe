@@ -41,7 +41,7 @@
 #                    snake_game...: board/compal_e88/<app>.highram.elf): steps 1-3, neither mobile
 #                    nor bridge. The C123 screen and keyboard are emulated (qosmo:
 #                    calypso_st7558.c -> /dev/shm/calypso_lcd, calypso_armio.c <- /tmp/calypso_keys.sock);
-#                    the window: /usr/bin/python3 /opt/GSM/osmo-operator/tools/osmo-c123-gtk.py
+#                    the window: c123 (osmo-gtk/tools/osmo-c123-gtk.py)
 #
 #   ./run.sh                 launch everything      ./run.sh --status    what is running
 #   MODE=grgsm ./run.sh      gr-gsm setup           ./run.sh --logs      follow the logs
@@ -92,9 +92,9 @@ INSTANCE="${INSTANCE:-1}"
 # line) keeps priority, then the file, then the defaults below. Exported (set -a) for c54x_exe/QEMU/bridge.
 INSTANCE_ENV="${INSTANCE_ENV:-/opt/GSM/osmo-operator/instances/instance-$INSTANCE.env}"
 # The plan and the parameters of the mobiles (ARFCN of each BTS, stick, VTY, sockets): ONE source,
-# osmo-operator/lib/ms-cfg.sh. The BTS a mobile camps on is MS_BTS (0 main cell, 1 side-car).
-MS_CFG_LIB="${MS_CFG_LIB:-/opt/GSM/osmo-operator/lib/ms-cfg.sh}"
-# shellcheck source=/opt/GSM/osmo-operator/lib/ms-cfg.sh
+# operator/lib/ms-cfg.sh. The BTS a mobile camps on is MS_BTS (0 main cell, 1 side-car).
+MS_CFG_LIB="${MS_CFG_LIB:-${OPERATOR_ROOT:-/opt/GSM/operator}/lib/ms-cfg.sh}"
+# shellcheck source=/opt/GSM/operator/lib/ms-cfg.sh
 . "$MS_CFG_LIB" || { printf '\033[1;31m[run] FAILED:\033[0m %s missing (osmo-operator)\n' "$MS_CFG_LIB" >&2; exit 1; }
 if [ -r "$INSTANCE_ENV" ]; then
     set -a; . "$INSTANCE_ENV"; set +a
@@ -124,10 +124,10 @@ if [ "$INSTANCE" != 1 ]; then
     AIR="${AIR:-1}"
 fi
 AIR="${AIR:-0}"
-AIR_PY="${AIR_PY:-/opt/GSM/osmo-operator/pont/air.py}"
-# [2026-12-04] norf (osmo-operator/pont/norf.py, /usr/local/bin/norf): the air, the bridge and the
+AIR_PY="${AIR_PY:-${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/air.py}"
+# [2026-12-04] norf (no_rf/pont/norf.py, /usr/local/bin/norf): the air, the bridge and the
 # voice port of the bench without RF - the arguments of each instance are computed there, once.
-NORF="${NORF:-$(command -v norf || echo /opt/GSM/osmo-operator/pont/norf.py)}"
+NORF="${NORF:-$(command -v norf || echo "${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/norf.py")}"
 QOSMO="${QOSMO:-/opt/GSM/qosmo}"
 QEMU="${QEMU:-$QOSMO/build/qemu-system-arm}"
 # [2026-12-04] THE TWO LAUNCHERS. dspcon (this repository, src/dspcon.c): c54x_exe on the mask-ROM,
@@ -221,7 +221,7 @@ fi
 FIRMWARE_ELF="${FIRMWARE_ELF:-$_FW/layer1.highram.elf}"
 FIRMWARE_BIN="${FIRMWARE_BIN:-${FIRMWARE_ELF%.elf}.bin}"
 # FIRMWARE_FLASH=<4 MiB image>: a REAL firmware in flash (FreeCalypso Magnetite, c139 target:
-# Compal bootloader in sector 0 + fwimage.bin at 0x10000, see osmo-operator/scripts/magnetite-c139.sh
+# Compal bootloader in sector 0 + fwimage.bin at 0x10000, see scripts/magnetite-c139.sh (repository scripts)
 # and doc/magnetite.md) instead of the osmocom-bb layer1. QEMU starts at 0 in the flash (no -kernel,
 # CPU ti925t = ARMv4T like the ARM7TDMI), the screen is the C139's (CALYPSO_LCD=c139, uWire), the
 # L23 stack and the UI are INSIDE the firmware: no osmocon (rvinterf decodes the RVTMUX traces on
@@ -283,9 +283,9 @@ MOBILE_CFG="${MOBILE_CFG:-$HERE/mobile_pont.cfg}"
 # (--dsp-port 6702), pont.py for the grgsm setup, which keeps its own
 # defaults. PONT_PY forces one or the other.
 if [ "$MODE" = grgsm ]; then
-    PONT_PY="${PONT_PY:-/opt/GSM/osmo-operator/pont/pont.py}"
+    PONT_PY="${PONT_PY:-${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/pont.py}"
 else
-    PONT_PY="${PONT_PY:-/opt/GSM/osmo-operator/pont/pont_dsp.py}"
+    PONT_PY="${PONT_PY:-${NO_RF_ROOT:-/opt/GSM/no_rf}/pont/pont_dsp.py}"
 fi
 RUNDIR="${RUNDIR:-/tmp/c54x-pont}"
 # REAL TIME. Under load (test campaign, panel, ffmpeg) the chain c54x_exe <-> QEMU <-> osmocon/mobile
@@ -481,7 +481,7 @@ etape2() {   # the ARM
     # ASSEMBLY_LOGS_FLAGS=in_asm,exec,nochain also logs every executed block
     # (nochain, otherwise chained blocks are only seen once): the ARM then takes
     # ~62 ms per frame instead of 0.4 ([chrono] go); the DSP in lockstep follows,
-    # but the bridge's slaved clock (osmo-operator/pont/trx.py, ceiling
+    # but the bridge's slaved clock (no_rf/pont/trx.py, ceiling
     # 4 x FRAME_DUR) runs thousands of frames ahead, the BSP no longer finds the
     # bursts and mobile sees no cell (FBSB result=255).
     # THE TRACE GOES TO THE DISK, NOT TO THE TMPFS. $RUNDIR is in /tmp (4.7 GB
@@ -793,7 +793,7 @@ etape4() {   # the mobile
 
 etape5_air() {   # AIR=1: the air between the two Calypsos (norf air: pont/air.py), instead of the bridge
     if vivant air; then dire "5. air already running (pid $(pid_de air))"; etape5_vsp; return; fi
-    [ -x "$NORF" ] || rater "norf missing: $NORF (osmo-operator/pont/norf.py)"
+    [ -x "$NORF" ] || rater "norf missing: $NORF (no_rf/pont/norf.py: make -C /opt/GSM/no_rf install)"
     vitrine air
     # A = the other instance, B = this one, C = phone 2 of the TRX (TS1) if it runs: computed by norf
     local norf_env=(AIR_PY="$AIR_PY" HOTE_SHM="$HOTE_SHM" OSMO_TRX_TS1_INSTANCE="$OSMO_TRX_TS1_INSTANCE" CALYPSO_BSP_PORT="${CALYPSO_BSP_PORT:-6702}")
@@ -823,7 +823,7 @@ etape5() {   # the TRX bridge (PONT=1): BTS bursts to layer 1
     [ "$PONT" = 1 ] || { dire "5. (PONT=0: no pont.py, no burst from the BTS arrives)"; return; }
     vivant pont && { dire "5. pont.py already running (pid $(pid_de pont))"; return; }
     [ -r "$PONT_PY" ] || rater "pont.py missing: $PONT_PY"
-    [ -x "$NORF" ] || rater "norf missing: $NORF (osmo-operator/pont/norf.py)"
+    [ -x "$NORF" ] || rater "norf missing: $NORF (no_rf/pont/norf.py: make -C /opt/GSM/no_rf install)"
     local extra=(); [ "$MODE" = dsp ] || extra=(--grgsm)
     [ "$PONT_AIRREC" = 0 ] && extra+=(--no-record)
     vitrine pont
@@ -948,7 +948,7 @@ garder_journaux() {
 # the line numbers cited by the wiki (Lancer-a-la-main.md...) stay right; the steps
 # above only call bruit_env_dsp, bruit_dire_dsp, bruit_env_pont, bruit_arreter and
 # bruit_statut, without effect by default.
-# Single source: osmo-operator/operateur/tools/injecteur_bruit.py ($OPERATEUR_TREE, else
+# Single source: operator/operateur/tools/injecteur_bruit.py ($OPERATEUR_TREE, else
 # /opt/GSM/osmo-operator, else the osmo-operator clone next to this one). No link in this
 # repository: an absolute link breaks for whoever clones elsewhere than /opt/GSM.
 #   BRUIT_MODE     ber | souple | iq (EXPERIMENTAL) | relais: step b (--step b), between the
@@ -973,8 +973,8 @@ BRUIT_SNR_DB="${BRUIT_SNR_DB:-}"
 BRUIT_PORT_DSP="${BRUIT_PORT_DSP:-16702}"
 BRUIT_PORT_GRGSM="${BRUIT_PORT_GRGSM:-14730}"
 if [ -z "${BRUIT_PY:-}" ]; then
-    BRUIT_PY="${OPERATEUR_TREE:-/opt/GSM/osmo-operator/operateur}/tools/injecteur_bruit.py"
-    [ -r "$BRUIT_PY" ] || BRUIT_PY="$(cd "$HERE/.." && pwd)/osmo-operator/operateur/tools/injecteur_bruit.py"
+    BRUIT_PY="${OPERATEUR_TREE:-${OPERATOR_ROOT:-/opt/GSM/operator}/operateur}/tools/injecteur_bruit.py"
+    [ -r "$BRUIT_PY" ] || BRUIT_PY="$(cd "$HERE/.." && pwd)/operator/operateur/tools/injecteur_bruit.py"
 fi
 BRUIT_ACTIF=0      # 1: the injector is inserted for this launch (bruit_preparer)
 BRUIT_ARGS=()
@@ -1086,8 +1086,8 @@ case "${1:-}" in
               [ -f /dev/shm/pont.log ] && : > /dev/shm/pont.log ;;
     --status) statut ;;
     --charge) charge ;;
-    --logs)   # coloured on display (osmo-operator/operateur/tools/qosmo-couleurs.py, QOSMO_COULEURS=0 turns it off)
-              _coul="${OPERATEUR_TREE:-/opt/GSM/osmo-operator/operateur}/tools/qosmo-couleurs.py"
+    --logs)   # coloured on display (operator/operateur/tools/qosmo-couleurs.py, QOSMO_COULEURS=0 turns it off)
+              _coul="${OPERATEUR_TREE:-${OPERATOR_ROOT:-/opt/GSM/operator}/operateur}/tools/qosmo-couleurs.py"
               if [ "${QOSMO_COULEURS:-1}" != 0 ] && [ -f "$_coul" ] && [ -t 1 ]; then
                   exec tail -n 5 -F "$RUNDIR"/dsp.log "$RUNDIR"/qemu.log "$RUNDIR"/osmocon.log "$RUNDIR"/mobile.log "$RUNDIR"/transceiver.log "$RUNDIR"/pont.log "$RUNDIR"/air.log $([ -n "$BRUIT_MODE" ] || [ -f "$RUNDIR/bruit.pid" ] && echo "$RUNDIR/bruit.log") 2>/dev/null | python3 -u "$_coul" --force
               fi

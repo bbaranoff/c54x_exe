@@ -18,6 +18,9 @@
  * It prints, on its standard output:
  *   dspcon: DSP ready on SOCKET (c54x_exe pid N, ROM ROMDIR)
  *   dspcon: synchronised on qosmocon (ARM connected)
+ * [2026-12-06] HOT PLUG: qosmocon may come and go (start in any order). When it leaves,
+ * c54x_exe waits for the next one on the same socket; the firmware of the next one
+ * reboots the DSP. Every arrival and departure is printed (in yellow on a terminal).
  * and exits with the status of c54x_exe. The API RAM shm is made 0666
  * (the umask would leave 0644, and harvard.sh, run as a user, writes it).
  */
@@ -81,6 +84,74 @@ static double now(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+/* [2026-12-06] The interface Osmocom <-> phone (interface repository, `interface --help`):
+ * KEY=VALUE lines of /etc/default/osmo-interface (OSMO_INTERFACE), then of its defaults
+ * ($GSM_ROOT/interface/interface.env, OSMO_INTERFACE_DEFAULTS). The environment wins, then the
+ * first file: setenv(..., 0). no_rf and dspcon/qosmocon read the same files. */
+static int interface_file(const char *path)
+{
+	char line[512];
+	int n = 0;
+	FILE *f = fopen(path, "r");
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		char *k = line, *v, *e;
+
+		while (*k == ' ' || *k == '\t')
+			k++;
+		if (!strncmp(k, "export ", 7))
+			k += 7;
+		if (!((*k >= 'A' && *k <= 'Z') || (*k >= 'a' && *k <= 'z') || *k == '_'))
+			continue;
+		v = strchr(k, '=');
+		if (!v)
+			continue;
+		for (e = k; e < v; e++)
+			if (!((*e >= 'A' && *e <= 'Z') || (*e >= 'a' && *e <= 'z') ||
+			      (*e >= '0' && *e <= '9') || *e == '_'))
+				break;
+		if (e != v)
+			continue;
+		*v++ = 0;
+		e = v + strcspn(v, "#\r\n");
+		while (e > v && (e[-1] == ' ' || e[-1] == '\t'))
+			e--;
+		*e = 0;
+		if (e > v + 1 && (*v == '"' || *v == '\'') && e[-1] == *v) {
+			e[-1] = 0;
+			v++;
+		}
+		setenv(k, v, 0);
+		n++;
+	}
+	fclose(f);
+	return n;
+}
+
+static void interface_load(void)
+{
+	char def[PATH_MAX];
+	const char *l = getenv("OSMO_INTERFACE"), *d = getenv("OSMO_INTERFACE_DEFAULTS");
+	const char *root = getenv("GSM_ROOT");
+
+	interface_file(l && *l ? l : "/etc/default/osmo-interface");
+	if (!(d && *d)) {
+		snprintf(def, sizeof(def), "%s/interface/interface.env", root && *root ? root : "/opt/GSM");
+		d = def;
+	}
+	if (!interface_file(d))
+		fprintf(stderr, "interface : %s illisible : réglages par défaut du programme\n", d);
+}
+
+/* [2026-12-06] Its role, in yellow, on every start (stderr; plain when not a terminal) */
+static void role(const char *texte)
+{
+	int tty = isatty(2);
+	fprintf(stderr, "%s%s%s\n", tty ? "\033[1;33m" : "", texte, tty ? "\033[0m" : "");
+}
+
 int main(int argc, char **argv)
 {
 	const char *rom = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
@@ -92,6 +163,7 @@ int main(int argc, char **argv)
 	double t0;
 	struct stat sb;
 	FILE *f;
+	role("dspcon : le téléphone, côté DSP - c54x_exe sur la ROM masque, servi à QEMU (qosmocon)");
 
 	while ((opt = getopt(argc, argv, "+r:s:L:P:w:b:h")) != -1) {
 		switch (opt) {
@@ -105,6 +177,11 @@ int main(int argc, char **argv)
 		}
 	}
 	bin = c54x_binary(bin);
+	interface_load();
+	/* [2026-12-06] the pacing qosmocon gives QEMU by default (run.sh MODE=dsp: LOCKSTEP=1,
+	 * STREAM=1): c54x_exe shows it in « clocking: ». Fallback when the interface does not set them. */
+	setenv("CALYPSO_PONT_LOCKSTEP", "1", 0);
+	setenv("CALYPSO_BSP_STREAM", "1", 0);
 
 	args = calloc(argc + 8, sizeof(char *));
 	args[a++] = (char *)bin;
@@ -165,14 +242,17 @@ int main(int argc, char **argv)
 				break;
 			if (write(out, buf, n) < 0)
 				;
-			for (i = 0; i < n && !joined; i++) {
+			for (i = 0; i < n; i++) {
 				if (buf[i] == '\n' || ll == sizeof(line) - 1) {
 					line[ll] = 0;
 					ll = 0;
+					/* [2026-12-06] hot plug: every QEMU that comes and goes */
 					if (strstr(line, "ARM connected")) {
-						joined = 1;
-						printf("dspcon: synchronised on qosmocon (ARM connected)\n");
-						fflush(stdout);
+						joined++;
+						role(joined == 1 ? "dspcon: synchronised on qosmocon (ARM connected)"
+							     : "dspcon: qosmocon joined again (ARM connected): its firmware reboots the DSP");
+					} else if (strstr(line, "ARM disconnected")) {
+						role("dspcon: qosmocon left - the DSP waits for the next one (still on its socket)");
 					}
 				} else {
 					line[ll++] = buf[i];
