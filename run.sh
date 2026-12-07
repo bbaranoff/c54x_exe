@@ -406,6 +406,20 @@ export CALYPSO_MAC="${CALYPSO_MAC:-1}"
 export CALYPSO_C54X_BCD_TC="${CALYPSO_C54X_BCD_TC:-1}"
 export CALYPSO_C54X_BC_TC="${CALYPSO_C54X_BC_TC:-1}"       # real TC on every BC TC/NTC (2026-12-03, checked: SMS, USSD, call, voice)
 export CALYPSO_C54X_BCTC_COMBO="${CALYPSO_C54X_BCTC_COMBO:-1}"
+# [2026-12-07] THE REST OF osmo-operator's PROFILE FOR THE DSP, BY DEFAULT AT EVERY RUN (it was only in
+# osmo-operator: /etc/default/osmo-banc of scripts/dsp-rom-max.sh, 14-demarrage.sh, perf.sh). What c54x_exe
+# reads; QEMU's is in qosmo (environnement/bench.env), the bridge's in interface.env. Same values as
+# dspcon's fallback (src/dspcon.c profil_banc), for a dspcon started without this script.
+export CALYPSO_C54X_BCTC_ETENDU="${CALYPSO_C54X_BCTC_ETENDU:-1}"  # BC tc/ntc on the true TC after cmpr/bit/bitt, cmpm/bitf + ST
+export CALYPSO_A5="${CALYPSO_A5:-1}"                            # A5 coprocessor of the silicon: the ROM deciphers
+export MONTANT_EFFACE_TASK_RA="${MONTANT_EFFACE_TASK_RA:-0}"    # RACH: the ROM codes the access burst
+export MONTANT_ROM_UL="${MONTANT_ROM_UL:-1}"                    # uplink SDCCH/SACCH coded by the ROM
+export MONTANT_ROM_TX="${MONTANT_ROM_TX:-1}"                    # final ROM bursts published to the bridge
+export CALYPSO_RHEA_DMA_XFER="${CALYPSO_RHEA_DMA_XFER:-1}"      # without it: no SB, no BCCH, no SI
+export CALYPSO_BSP_STREAM="${CALYPSO_BSP_STREAM:-1}"            # one TS0 burst per frame, in FN order
+export PONT_DONE_TOT="${PONT_DONE_TOT:-1}"                      # perf.sh: DSP phase B in parallel with the ARM
+export PONT_DSP_SLICE="${PONT_DSP_SLICE:-0}"                    # perf.sh: the core chooses its yield boundaries
+export CALYPSO_REJEU_ENREG="${CALYPSO_REJEU_ENREG:-0}"          # perf.sh: TCH replay capture only when diagnosing
 # THE DEFAULT PROFILE IS "FAITHFUL DSP + ROM VOCODER" (as start-native.sh --vocodeur-rom): the ROM vocodes
 # through the modelled voice port, and its uplink TCH bursts go on the air. Not for a lone application
 # firmware (FIRMWARE_APP: no call, and its voice port would open a second audio bridge next to the bench's).

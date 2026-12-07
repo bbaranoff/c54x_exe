@@ -280,6 +280,71 @@ static void perf_rt(void)
 	fprintf(stderr, "dspcon: perf: no priority (root or rtprio needed): under load the speech may crackle\n");
 }
 
+/* [2026-12-07] THE BENCH PROFILE OF osmo-operator, WHAT THE c54x_exe PROCESS READS, BY DEFAULT AT EVERY RUN.
+ * osmo-operator set it (startup_scripts/14-demarrage.sh, the « ROM max » profile of scripts/dsp-rom-max.sh
+ * in /etc/default/osmo-banc, perf.sh), with c54x_exe/run.sh; it was lost when the bench was split into
+ * dspcon / qosmocon / interface (« TOA AVG is not 16 qbits » came back). Each variable is in the package
+ * of the program that reads it: here those of c54x_exe (qosmo's l1-dsp sources and src/pont.c, montant.c),
+ * QEMU's in qosmocon (qosmo), the bridge's in interface.env. A value already given wins: setenv(.., 0).
+ *   CALYPSO_BSP_NB_MARGE=2       NB TOA 4 = 16 qbits, what the osmocom-bb layer1 wants (code default 3: 20)
+ *   NORM_TC .. BCTC_ETENDU       the C54x core as the silicon (TC, delay slots, OVM, MAC, extended BC tc)
+ *   CALYPSO_A5=1, CALYPSO_VSP=1  the A5 coprocessor (the ROM deciphers), the voice port (ROM vocoder)
+ *   MONTANT_*                    the uplink by the ROM: access burst, SDCCH/SACCH, final bursts
+ *   CALYPSO_RHEA_DMA_XFER=1      without it the API page is never filled: no SB, no BCCH, no SI
+ *   LOCKSTEP, STREAM             one frame at a time, in FN order, with QEMU
+ *   PONT_DONE_TOT, PONT_DSP_SLICE, CALYPSO_REJEU_ENREG   perf.sh */
+static const char *const profil_banc[][2] = {
+	{ "CALYPSO_BSP_NB_MARGE", "2" },
+	{ "CALYPSO_NORM_TC", "0" },
+	{ "CALYPSO_C54X_BCTC_NORM", "1" },
+	{ "CALYPSO_C54X_BCD_CARRY", "1" },
+	{ "CALYPSO_C54X_OVM_LOGIQUE", "1" },
+	{ "CALYPSO_MAC", "1" },
+	{ "CALYPSO_C54X_BCD_TC", "1" },
+	{ "CALYPSO_C54X_BC_TC", "1" },
+	{ "CALYPSO_C54X_BCTC_COMBO", "1" },
+	{ "CALYPSO_C54X_BCTC_ETENDU", "1" },
+	{ "CALYPSO_A5", "1" },
+	{ "CALYPSO_VSP", "1" },
+	{ "MONTANT_EFFACE_TASK_RA", "0" },
+	{ "MONTANT_ROM_UL", "1" },
+	{ "MONTANT_ROM_TX", "1" },
+	{ "CALYPSO_RHEA_DMA_XFER", "1" },
+	{ "CALYPSO_PONT_LOCKSTEP", "1" },
+	{ "CALYPSO_BSP_STREAM", "1" },
+	{ "PONT_DONE_TOT", "1" },
+	{ "PONT_DSP_SLICE", "0" },
+	{ "CALYPSO_REJEU_ENREG", "0" },
+};
+
+static void profil_par_defaut(void)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(profil_banc) / sizeof(profil_banc[0]); i++)
+		setenv(profil_banc[i][0], profil_banc[i][1], 0);
+}
+
+/* [2026-12-07] INSNS=auto of osmo-operator (14-demarrage.sh, c54x_exe/run.sh insns_auto): a CEILING of
+ * instructions per frame, the maximum frequency of cpu 0 divided by the number of cpus, times one TDMA
+ * frame (4.615 ms), never below 130000 (a TCH frame needs up to 87000). It costs nothing when unused:
+ * c54x_exe stops at the DSP's IDLE. Given when the command line has no --insns. */
+static long insns_auto(void)
+{
+	long khz = 0, n = sysconf(_SC_NPROCESSORS_CONF), v;
+	FILE *f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "r");
+
+	if (f) {
+		if (fscanf(f, "%ld", &khz) != 1)
+			khz = 0;
+		fclose(f);
+	}
+	if (khz <= 0 || n <= 0)
+		return 130000;
+	v = (long)((double)khz * 1000.0 / (double)n * 0.004615);
+	return v < 130000 ? 130000 : v;
+}
+
 static void interface_load(void)
 {
 	char def[PATH_MAX];
@@ -457,12 +522,13 @@ int main(int argc, char **argv)
 	shm_partage();
 	interface_load();
 	perf_rt();
-	/* [2026-12-06] the pacing qosmocon gives QEMU by default (run.sh MODE=dsp: LOCKSTEP=1,
-	 * STREAM=1): c54x_exe shows it in « clocking: ». Fallback when the interface does not set them. */
-	setenv("CALYPSO_PONT_LOCKSTEP", "1", 0);
-	setenv("CALYPSO_BSP_STREAM", "1", 0);
+	/* [2026-12-06] the pacing qosmocon gives QEMU by default (LOCKSTEP=1, STREAM=1): c54x_exe shows it
+	 * in « clocking: ». [2026-12-07] with it, the whole bench profile (profil_banc above). */
+	profil_par_defaut();
 
-	args = calloc(argc + 8, sizeof(char *));
+	static char insns_txt[32];
+
+	args = calloc(argc + 10, sizeof(char *));
 	args[a++] = (char *)bin;
 	/* --arm first: the bench finds the DSP with pgrep 'c54x_exe --arm' */
 	args[a++] = "--arm"; args[a++] = (char *)sock;
@@ -471,6 +537,12 @@ int main(int argc, char **argv)
 		args[a++] = "--verbeux";
 	for (i = optind; i < argc; i++)
 		args[a++] = argv[i];
+	for (i = optind; i < argc && strcmp(argv[i], "--insns"); i++)
+		;
+	if (i == argc) {
+		snprintf(insns_txt, sizeof(insns_txt), "%ld", insns_auto());
+		args[a++] = "--insns"; args[a++] = insns_txt;
+	}
 	args[a] = NULL;
 
 	if (log) {
