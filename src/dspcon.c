@@ -76,6 +76,7 @@ static void usage(const char *n)
 		"             %s --rom dsp-rom-3606-dump.txt      (or just: dspcon dsp-rom-3606-dump.txt)\n"
 		"           or let dspcon fetch it (your choice: the ROM is in no package, nothing is fetched without it):\n"
 		"             %s --dl-rom-web\n"
+		"           (--dl-rom-web fetches, checks and converts it, then ends: it starts no DSP. Then: dspcon)\n"
 		"           It is converted into calypso_dsp.*.bin in ROMDIR (-r, else ~/.cache/dspcon/rom).\n"
 		"           Without ROM.txt: the calypso_dsp.*.bin already in ROMDIR (-r, default $GSM_ROOT, else /opt/GSM,\n"
 		"           then ~/.cache/dspcon/rom when the ROM is not there).\n"
@@ -321,7 +322,7 @@ int main(int argc, char **argv)
 
 	static const struct option longs[] = {
 		{ "rom", required_argument, NULL, 'R' },	/* --rom ROM.txt: as the ROM.txt argument */
-		{ "dl-rom-web", no_argument, NULL, 'W' },	/* fetch the dump from FreeCalypso, then as --rom */
+		{ "dl-rom-web", no_argument, NULL, 'W' },	/* fetch the dump from FreeCalypso, convert it, end */
 		{ "dsl-rom-web", no_argument, NULL, 'W' },
 		{ "rom-dir", required_argument, NULL, 'r' },
 		{ "verbose", no_argument, NULL, 'V' },
@@ -380,6 +381,12 @@ int main(int argc, char **argv)
 		}
 		if (rom_from_txt(rom_txt, rom) != 0)
 			return 1;
+		/* [2026-12-07] --dl-rom-web only fetches and converts, then ends: no DSP is started (it was
+		 * started before, and had to be stopped with Ctrl-C). Then: dspcon. */
+		if (dl_rom_web) {
+			fprintf(stderr, "dspcon: --dl-rom-web: ROM ready in %s. Now: dspcon\n", rom);
+			return 0;
+		}
 	} else if (!rom_given) {
 		/* [2026-12-06] no option: $GSM_ROOT (else /opt/GSM) first, and when the ROM is not there,
 		 * the directory --dl-rom-web converted it into (~/.cache/dspcon/rom). Without this a
