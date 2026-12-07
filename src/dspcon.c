@@ -36,12 +36,14 @@
 #include <libgen.h>
 #include <limits.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -234,6 +236,50 @@ static int interface_file(const char *path)
 	return n;
 }
 
+/* [2026-12-07] PERF MODE BY DEFAULT. c54x_exe runs in lockstep against an osmo-bts-trx on the wall
+ * clock (4.615 ms a frame); at nice 0 the load of the machine delays frames and the speech crackles.
+ * dspcon therefore goes to SCHED_RR before starting it, and c54x_exe inherits it from the first frame.
+ * The settings are the module perf's (osmo-banc-perf, banc-rt): /etc/default/osmo-banc-perf, then
+ * the environment. BANC_RT=0: nothing. BANC_RT_PRIO (2): SCHED_RR priority, 0 = none. BANC_RT_NICE
+ * (-10): when SCHED_RR is refused (no root, no rtprio). Already real time (chrt, isoler.sh): kept. */
+static void perf_rt(void)
+{
+	int actif = 1, prio = 2, nice_v = -10, pol;
+	char l[256];
+	const char *e;
+	struct sched_param sp;
+	FILE *f = fopen("/etc/default/osmo-banc-perf", "r");
+
+	if (f) {
+		while (fgets(l, sizeof(l), f)) {
+			if (!strncmp(l, "BANC_RT=", 8)) actif = atoi(l + 8) != 0;
+			else if (!strncmp(l, "BANC_RT_PRIO=", 13)) prio = atoi(l + 13);
+			else if (!strncmp(l, "BANC_RT_NICE=", 13)) nice_v = atoi(l + 13);
+		}
+		fclose(f);
+	}
+	if ((e = getenv("BANC_RT")) && *e) actif = atoi(e) != 0;
+	if ((e = getenv("BANC_RT_PRIO")) && *e) prio = atoi(e);
+	if ((e = getenv("BANC_RT_NICE")) && *e) nice_v = atoi(e);
+	if (!actif)
+		return;
+	pol = sched_getscheduler(0);
+	if (pol == SCHED_FIFO || pol == SCHED_RR)
+		return;
+	if (prio > 49) prio = 49;
+	memset(&sp, 0, sizeof(sp));
+	sp.sched_priority = prio;
+	if (prio > 0 && sched_setscheduler(0, SCHED_RR, &sp) == 0) {
+		fprintf(stderr, "dspcon: perf: SCHED_RR %d (osmo-banc-perf; BANC_RT=0 for none)\n", prio);
+		return;
+	}
+	if (nice_v < 0 && setpriority(PRIO_PROCESS, 0, nice_v) == 0) {
+		fprintf(stderr, "dspcon: perf: nice %d (SCHED_RR refused: root or rtprio)\n", nice_v);
+		return;
+	}
+	fprintf(stderr, "dspcon: perf: no priority (root or rtprio needed): under load the speech may crackle\n");
+}
+
 static void interface_load(void)
 {
 	char def[PATH_MAX];
@@ -410,6 +456,7 @@ int main(int argc, char **argv)
 	}
 	shm_partage();
 	interface_load();
+	perf_rt();
 	/* [2026-12-06] the pacing qosmocon gives QEMU by default (run.sh MODE=dsp: LOCKSTEP=1,
 	 * STREAM=1): c54x_exe shows it in « clocking: ». Fallback when the interface does not set them. */
 	setenv("CALYPSO_PONT_LOCKSTEP", "1", 0);
