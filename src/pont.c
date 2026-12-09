@@ -1537,7 +1537,9 @@ static double chrono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC
  * (an idle frame then a speech frame) while the TICKs stay on time; measured
  * during a call: 250/1000 end-to-end gaps over 5.54 ms, 0 TICK gaps.
  * dsp_trop = TICK -> end of frame > 4.615 ms (the DSP alone does not keep up). */
-static struct { double t_fin, t_tick, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
+static struct { double t_fin, t_tick, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop;
+                /* the worst frame of the window, phase by phase: where ITS time went (the averages hide it) */
+                double p_a, p_go, p_b, p_apres; long long p_cyc; uint32_t p_fn; } g_chrono;
 /* cycles of the frame (TICK to end of frame) per the core's count, against the budget of a frame
  * at --dsp-mhz (4.615 ms x F), see cyc_budget(). */
 /* Whole-run distribution, per frame, in 0.01 ms bins up to 60 ms (the last bin holds the rest):
@@ -1588,7 +1590,11 @@ static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_d
     cumul_mettre(g_cumul.dsp, t_fin - t_tick); g_cumul.n_dsp++;
     if (t_fin - t_tick > g_cumul.dsp_max) g_cumul.dsp_max = t_fin - t_tick;
     if (t_fin - t_tick > 4.615) g_cumul.dsp_trop++;
-    if (t_fin - t_tick > g_chrono.travail_max) g_chrono.travail_max = t_fin - t_tick;
+    if (t_fin - t_tick > g_chrono.travail_max) {
+        g_chrono.travail_max = t_fin - t_tick;
+        g_chrono.p_a = t_done_a - t_tick; g_chrono.p_go = t_go - t_done_a; g_chrono.p_b = t_done - t_go;
+        g_chrono.p_apres = t_fin - t_done; g_chrono.p_cyc = cyc; g_chrono.p_fn = fn;
+    }
     if (t_fin - t_tick > 4.615) g_chrono.dsp_trop++;
     g_chrono.a += t_done_a - t_tick; g_chrono.go += t_go - t_done_a;
     g_chrono.b += t_done - t_go; g_chrono.apres += t_fin - t_done;
@@ -1606,6 +1612,8 @@ static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_d
                (unsigned long long)g_cumul.n_dsp, cumul_pct(g_cumul.gap, g_cumul.n_gap, 0.99), cumul_pct(g_cumul.gap, g_cumul.n_gap, 0.999),
                g_cumul.gap_max, (unsigned long long)g_cumul.trop, cumul_pct(g_cumul.dsp, g_cumul.n_dsp, 0.99),
                cumul_pct(g_cumul.dsp, g_cumul.n_dsp, 0.999), g_cumul.dsp_max, (unsigned long long)g_cumul.dsp_trop);
+        printf("  [chrono-pire] fn=%u: A %.2f | go %.2f (wait for the ARM) | B %.2f | after DONE %.2f = %.2f ms ; %lld cycles\n",
+               g_chrono.p_fn, g_chrono.p_a, g_chrono.p_go, g_chrono.p_b, g_chrono.p_apres, g_chrono.travail_max, g_chrono.p_cyc);
         if (cyc >= 0) chrono_cycles(g_chrono.n);
         fflush(stdout);
         double tf = g_chrono.t_fin, tt = g_chrono.t_tick; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf; g_chrono.t_tick = tt;
