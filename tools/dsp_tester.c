@@ -478,6 +478,8 @@ static int t_nb_bcch(void) { return nb_lecture(ALLC_DSP_TASK, SDCCH_4, 2, 51, 8,
 /*  uplink NB (layer1/prim_tx_nb.c)                                        */
 /* ===================================================================== */
 static struct { uint16_t tache; uint8_t l2[16][23]; uint32_t fn_cmd[16][4]; int n_blocs; int sacch; } g_tx;
+/* L2 content of block i of the run (NULL: l2_bloc of the frame) */
+static void (*g_tx_motif)(int i, uint8_t l2[23]);
 static int tx_resp(uint8_t p1, uint8_t burst_id, uint16_t p3)
 {
     (void)p1; (void)burst_id; (void)p3;
@@ -490,7 +492,8 @@ static int tx_cmd(uint8_t p1, uint8_t burst_id, uint16_t p3)
     if (burst_id == 0) {
         uint16_t *info = dsp_api.ndb->a_cu;
         int b = g_tx.n_blocs < 16 ? g_tx.n_blocs : 15;
-        l2_bloc(0x7000u + (uint32_t)banc_suivant.fn, g_tx.l2[b]);
+        if (g_tx_motif) g_tx_motif(g_tx.n_blocs, g_tx.l2[b]);
+        else l2_bloc(0x7000u + (uint32_t)banc_suivant.fn, g_tx.l2[b]);
         info[0] = (1 << B_BLUD);
         info[1] = 0;
         info[2] = 0;
@@ -656,6 +659,124 @@ static int t_rach(void)
 }
 
 /* ===================================================================== */
+/*  shadow vectors, fixed seed (tests/COUVERTURE.md, step 1)              */
+/* ===================================================================== */
+/* Vector k of a run: 0 all-zero, 1 all-one, 2 checkerboard 0x55, 3 checkerboard 0xaa, then
+ * random with seed k (xorshift32, independent of g_alea so that adding a test does not move
+ * the vectors of the others). */
+static uint32_t g_vec_base;
+/* DSP_TESTER_VECTEURS=<dir>: every vector (input, ROM output, libosmocoding reference) written
+ * to <dir>/<test>.txt, recorded in the repository (tests/vecteurs). */
+static FILE *vec_fichier(const char *nom)
+{
+    const char *d = getenv("DSP_TESTER_VECTEURS");
+    if (!d || !*d) return NULL;
+    char p[512]; snprintf(p, sizeof p, "%s/%s.txt", d, nom);
+    return fopen(p, "w");
+}
+static void bits_ecrire(FILE *f, const uint8_t *b, int n) { for (int i = 0; i < n; i++) fputc('0' + (b[i] & 1), f); }
+static uint32_t xorshift32(uint32_t *x) { *x ^= *x << 13; *x ^= *x >> 17; *x ^= *x << 5; return *x; }
+static void vecteur(uint32_t k, uint8_t *o, int n)
+{
+    static const uint8_t fixe[4] = { 0x00, 0xff, 0x55, 0xaa };
+    if (k < 4) { memset(o, fixe[k], (size_t)n); return; }
+    uint32_t x = 0x9e3779b9u ^ (k * 2654435761u);
+    if (!x) x = 1;
+    for (int i = 0; i < n; i++) o[i] = (uint8_t)(xorshift32(&x) >> 24);
+}
+static void motif_vecteur(int i, uint8_t l2[23]) { vecteur(g_vec_base + (uint32_t)i, l2, 23); }
+
+/* RACH, every BSIC (0..63) with RA 00/ff/55/aa, then 64 seeded RA: 320 vectors. Same check as
+ * t_rach, on the 36 coded bits in 0x3f8a (the ROM's coder). */
+static int t_rach_vecteurs(void)
+{
+    banc_source = banc_cellule;
+    static const uint8_t bornes[4] = { 0x00, 0xff, 0x55, 0xaa };
+    int n = 0, ok = 0; char premier[200] = "";
+    FILE *vf = vec_fichier("rach-v");
+    if (vf) fprintf(vf, "# vecteur ra bsic rom_36bits(0x3f8a) ref_36bits(gsm0503_rach_ext_encode)\n");
+    for (int v = 0; v < 64 * 4 + 64; v++) {
+        uint8_t ra, bsic;
+        if (v < 256) { bsic = (uint8_t)(v / 4); ra = bornes[v % 4]; }
+        else { uint8_t b[2]; vecteur(1000u + (uint32_t)v, b, 2); ra = b[0]; bsic = b[1] & 63; }
+        banc_courir(4);
+        g_rach.ra = ra; g_rach.bsic = bsic;
+        tdma_schedule_set(0, rach_sched_set, 0);
+        banc_courir(6);
+        ubit_t cod[36];
+        gsm0503_rach_ext_encode(cod, ra, bsic, false);
+        const uint16_t *m = banc_dsp->data;
+        int d = 0;
+        for (int k = 0; k < 36; k++) d += ((m[0x3f8a + k / 16] >> (15 - k % 16)) & 1) != cod[k];
+        n++; ok += d == 0;
+        if (d && !premier[0]) snprintf(premier, sizeof premier, "vecteur %d : ra=%02x bsic=%u : %d bits faux sur 36", v, ra, bsic, d);
+        if (vf) {
+            uint8_t rom[36];
+            for (int k = 0; k < 36; k++) rom[k] = (m[0x3f8a + k / 16] >> (15 - k % 16)) & 1;
+            fprintf(vf, "%d %02x %u ", v, ra, bsic); bits_ecrire(vf, rom, 36); fputc(' ', vf); bits_ecrire(vf, cod, 36); fputc('\n', vf);
+        }
+    }
+    if (vf) fclose(vf);
+    det("RACH : %d/%d vecteurs (64 BSIC x RA 00/ff/55/aa + 64 aleatoires) = gsm0503_rach_ext_encode", ok, n);
+    if (premier[0]) det("\n1er ecart : %s", premier);
+    return ok == n ? V_PASS : V_FAIL;
+}
+
+/* SDCCH/4 n0 uplink, 13 runs of 16 blocks = 208 vectors (motif_vecteur), the last run
+ * across the end of the hyperframe. a5: Kc of run r = vecteur(5000 + r) (runs 0..3: Kc all-zero,
+ * all-one, 0x55, 0xaa). */
+static int ul_vecteurs(int a5, const char *quoi)
+{
+    int runs = 13, ok_runs = 0, blocs = 0, blocs_ok = 0;
+    FILE *vf = vec_fichier(a5 ? "tx-a5-v" : "tx-sdcch-v");
+    if (vf) fprintf(vf, "# serie bloc burst fn kc l2 rom_116bits(0x3f8a) ref_116bits(xcch_encode%s)\n", a5 ? " XOR osmo_a5" : "");
+    for (int r = 0; r < runs; r++) {
+        if (r == runs - 1) banc_set_fn(2715648u - 51u * 8u);   /* the run crosses the wrap */
+        uint8_t kc[8];
+        vecteur(a5 ? (uint32_t)r : 0u, kc, 8);
+        if (a5 && r >= 4) vecteur(5000u + (uint32_t)r, kc, 8);
+        g_vec_base = 16u * (uint32_t)r;
+        g_tx_motif = motif_vecteur;
+        char q[160];
+        snprintf(q, sizeof q, "%s, serie %d (fn %u)", quoi, r, banc_fn());
+        int v = ul_bloc(DUL_DSP_TASK, 22 + 15, 51, 16, a5, kc, q);
+        g_tx_motif = NULL;
+        det("\n");
+        for (int b = 0; vf && b < g_tx.n_blocs && b < 16; b++) {
+            ubit_t e[4 * 116];
+            gsm0503_xcch_encode(e, g_tx.l2[b]);
+            for (int k = 0; k < 4; k++) {
+                uint32_t f = g_tx.fn_cmd[b][k];
+                uint8_t att[116]; memcpy(att, e + 116 * k, 116);
+                if (a5) {
+                    ubit_t dl[114], ul[114]; osmo_a5(a5, kc, f, dl, ul);
+                    for (int j = 0; j < 57; j++) { att[j] ^= ul[j]; att[59 + j] ^= ul[57 + j]; }
+                }
+                const struct banc_ul_burst *u = NULL;
+                for (int i = 0; i < banc_n_ul && i < BANC_UL_MAX; i++) if (banc_ul[i].fn == f) u = &banc_ul[i];
+                fprintf(vf, "%d %d %d %u ", r, b, k, f);
+                for (int i = 0; i < 8; i++) fprintf(vf, "%02x", a5 ? kc[i] : 0);
+                fputc(' ', vf);
+                for (int i = 0; i < 23; i++) fprintf(vf, "%02x", g_tx.l2[b][i]);
+                fputc(' ', vf);
+                if (u) bits_ecrire(vf, u->bits, 116); else fputs("absent", vf);
+                fputc(' ', vf); bits_ecrire(vf, att, 116); fputc('\n', vf);
+            }
+        }
+        blocs += g_tx.n_blocs;
+        /* ul_bloc counts the blocks; recount here for the total */
+        ok_runs += v == V_PASS;
+        if (v == V_PASS) blocs_ok += g_tx.n_blocs;
+    }
+    det("%s : %d/%d series entierement justes, %d blocs dans les series justes sur %d", quoi, ok_runs, runs, blocs_ok, blocs);
+    if (a5) dsp_load_ciph_param(0, NULL);
+    if (vf) fclose(vf);
+    return ok_runs == runs ? V_PASS : V_FAIL;
+}
+static int t_tx_sdcch_vecteurs(void) { return ul_vecteurs(0, "SDCCH/4 montant, 208 vecteurs"); }
+static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc"); }
+
+/* ===================================================================== */
 /*  test table                                                             */
 /* ===================================================================== */
 /* TOA of the FB when the FCCH is in the VERY FIRST search frame (command at
@@ -697,6 +818,9 @@ static const Test TESTS[] = {
     { "rach",      "10 RACH",      "access-burst montant : codage ROM (0x3f8a) et burst final (script TSP) == 05.03/05.02", t_rach },
     { "tx-sdcch",  "12 DUL",       "SDCCH montant : a_cu -> bursts 0x3f8a == gsm0503_xcch_encode", t_tx_sdcch },
     { "tx-sdcch-a5","12 DUL + A5", "SDCCH montant chiffre : bursts 0x3f8a == xcch_encode XOR osmo_a5(kc, fn de la commande)", t_tx_sdcch_a5 },
+    { "rach-v",    "10 RACH",      "RACH : 64 BSIC x RA 00/ff/55/aa + 64 aleatoires (320 vecteurs) == gsm0503_rach_ext_encode", t_rach_vecteurs },
+    { "tx-sdcch-v","12 DUL",       "SDCCH montant : 208 blocs (zero, un, damiers, aleatoires, fin d'hypertrame) == gsm0503_xcch_encode", t_tx_sdcch_vecteurs },
+    { "tx-a5-v",   "12 DUL + A5",  "SDCCH montant A5/1 : 208 blocs, 13 Kc == xcch_encode XOR osmo_a5", t_tx_a5_vecteurs },
 };
 #define N_TESTS (int)(sizeof TESTS / sizeof TESTS[0])
 

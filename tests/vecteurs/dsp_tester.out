@@ -1,0 +1,79 @@
+dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ; l'ARM et la BTS sont simules, rien n'est envoye au dehors
+[PASS    ] boot       -              chargeur : BL_STATUS=1 apres 256 insn ; demarrage 0x7000 -> IDLE en 5044 insn ; version API 3606 0000
+[PASS    ] idle       0 (aucune)     100 trames, 99 IT trame ; 663 insn/trame en moyenne, max 748 ; trames finies hors IDLE : 0 ; d_error_status : 0
+[PASS    ] checksum   33 CHECKSUM    R0 a_pm=0980 0980 0980 d_task_md=33 | R1 a_pm=0000 0000 0000 d_task_md=0 | patch (API 0x08DB)=0000
+[PASS    ] fb0        5 FB, mode 0   essai 0 : recherche des fn=4 -> FB0 att=7 TOA=7536 (residu +13 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 10
+                                      essai 1 : recherche des fn=23 -> FB0 att=8 TOA=8784 (residu +11 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 30
+                                      essai 2 : recherche des fn=50 -> FB0 att=2 TOA=1296 (residu +23 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 51
+                                      essai 3 : recherche des fn=78 -> FB0 att=4 TOA=3792 (residu +19 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 81
+                                      essai 4 : recherche des fn=115 -> FB0 att=8 TOA=8784 (residu +11 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 122
+                                      essai 5 : recherche des fn=163 -> FB0 att=1 TOA=48 (residu +25 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 163
+                                      FB mode 0 (acquisition) : 6/6 detections justes (FCCH reelle, TOA a +-64 symboles, frequence +0 Hz +-100) ; 0 fois la 1re FCCH sautee
+[PASS    ] fb1        5 FB, mode 1   essai 0 : recherche des fn=4 -> FB1 att=7 TOA=7503 (residu -20 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 10
+                                      essai 1 : recherche des fn=23 -> FB1 att=8 TOA=8755 (residu -18 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 30
+                                      essai 2 : recherche des fn=50 -> FB1 att=2 TOA=1255 (residu -18 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 51
+                                      essai 3 : recherche des fn=78 -> FB1 att=4 TOA=3755 (residu -18 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 81
+                                      essai 4 : recherche des fn=115 -> FB1 att=8 TOA=8755 (residu -18 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 122
+                                      essai 5 : recherche des fn=163 -> FB1 att=11 TOA=12503 (residu -20 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 173 (une FCCH sautee)
+                                      FB mode 1 (poursuite) : 6/6 detections justes (FCCH reelle, TOA a +-64 symboles, frequence +0 Hz +-100) ; 1 fois la 1re FCCH sautee
+[PASS    ] fbpos      5 FB           essai 0 : debut=112 (p51=10) FB1 att=11 TOA=12503 PM=690 angle=-1
+                                      essai 1 : debut=214 (p51=10) FB1 att=11 TOA=12503 PM=690 angle=-1
+                                      essai 2 : debut=316 (p51=10) FB1 att=11 TOA=12503 PM=690 angle=-1
+[PASS    ] fb-afc     5 FB, mode 0   essai 0 : recherche des fn=4 -> FB0 att=7 TOA=7536 (residu +13 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 10
+                                      essai 1 : recherche des fn=23 -> FB0 att=8 TOA=8784 (residu +11 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 30
+                                      essai 2 : recherche des fn=50 -> FB0 att=2 TOA=1296 (residu +23 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 51
+                                      essai 3 : recherche des fn=78 -> FB0 att=4 TOA=3792 (residu +19 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 81
+                                      essai 4 : recherche des fn=115 -> FB0 att=8 TOA=8784 (residu +11 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 122
+                                      essai 5 : recherche des fn=163 -> FB0 att=1 TOA=48 (residu +25 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 163
+                                      FB mode 0, VCXO +60 LSB (d_afc -640) : 6/6 detections justes (FCCH reelle, TOA a +-64 symboles, frequence -498 Hz +-124) ; 0 fois la 1re FCCH sautee
+[PASS    ] sb         6 SB           20 SCH vises : 20 decodes justes, 0 CRC KO, 0 CRC ok au contenu faux ; 20 livres dans une fenetre SB
+[FAIL    ] fbsb       5,5,6          FB0 : TOA=2544 -1 Hz -> FCCH 10
+                                      FB1 : TOA=8755 -1 Hz -> FCCH 20
+                                      SB essai 1 : CRC ok BSIC=7 fn=31 (vise 30) TOA=23
+                                      SB essai 2 : CRC KO
+                                      SB non decode apres FB1 (SCH vise 30)
+[FAIL    ] nb         24 ALLC        BCCH norm. (ALLC, comme osmocom-bb) (tache 24) : 0/8 blocs decodes justes, 0 FIRE KO, 8 contenu faux, 0 erreurs canal au total ; R vide 0, d_burst_d faux 0 ; TOA dernier bloc 5/5/5/5
+                                      1er echec : bloc fn0=1 : a_cd0=8000 FIRE=0 err=0 L2 00 02 fe 34 fd 47 e4 eb.. attendu 00 01 fa 00 3a da b5 f6..
+[PASS    ] rach       10 RACH        essai 0 : ra=d4 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
+                                                flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000000110111100001010110011110101100110001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
+                                      essai 1 : ra=41 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
+                                                flux de 160 bits : 1111111100111010010010110111111110011001101010100011110001101001111001101000010111000101111110001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
+                                      essai 2 : ra=36 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
+                                                flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000011100100101011111000000101110011000001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
+                                      essai 3 : ra=94 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
+                                                flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000000110111101100100000101110111111000001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
+                                      essai 4 : ra=5e bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
+                                                flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000011101001011101001000010110000011000001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
+                                      RACH : 5/5 codages (36 bits) = gsm0503_rach_ext_encode ; 5/5 access-bursts complets dans le script TSP de la ROM
+[PASS    ] tx-sdcch   12 DUL         SDCCH/4 n0 montant (DUL, comme osmocom-bb) : 6/6 blocs identiques a gsm0503_xcch_encode (24/24 bursts, 0 non emis)
+[PASS    ] tx-sdcch-a5 12 DUL + A5    SDCCH/4 n0 montant chiffre A5/1 (DUL) : 6/6 blocs identiques a gsm0503_xcch_encode + A5 (24/24 bursts, 0 non emis)
+[PASS    ] rach-v     10 RACH        RACH : 320/320 vecteurs (64 BSIC x RA 00/ff/55/aa + 64 aleatoires) = gsm0503_rach_ext_encode
+[PASS    ] tx-sdcch-v 12 DUL         SDCCH/4 montant, 208 vecteurs, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 3 (fn 2442) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 4 (fn 3258) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 5 (fn 4074) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 6 (fn 4890) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 7 (fn 5706) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 8 (fn 6522) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 9 (fn 7338) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 10 (fn 8154) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant, 208 vecteurs : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
+[PASS    ] tx-a5-v    12 DUL + A5    SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 3 (fn 2442) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 4 (fn 3258) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 5 (fn 4074) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 6 (fn 4890) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 7 (fn 5706) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 8 (fn 6522) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 9 (fn 7338) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 10 (fn 8154) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
+bilan : 14 PASS, 2 FAIL, 0 NON-IMPL
