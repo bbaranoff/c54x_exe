@@ -24,6 +24,11 @@
  * (fork after dsp_power_on): identical starting state, and a crash of the
  * core only takes its own test down.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <sched.h>
+#include <sys/mount.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1361,8 +1366,26 @@ static void usage(const char *p)
 static const char *g_cyc_table, *g_cyc_sortie;
 static uint16_t g_cyc_tab[65536];
 
+/* THE TESTER MUST NOT TOUCH A LIVE BENCH. The BSP model it links publishes the frame it wants in
+ * /dev/shm/calypso_horloge, and the bridge of a running bench slaves the BTS clock to that file: a test
+ * run made the BTS follow the frames of the tests, and the phone lost its cell for the whole run
+ * (seen 2026-12-09, 4 min 20 s without a single FCCH). So: no clock publication, and where the
+ * system allows it a private, empty /dev/shm (own mount namespace) for every other side file --
+ * which also keeps the tests independent of whatever a bench left there. */
+static void isoler_du_banc(void)
+{
+    setenv("CALYPSO_BSP_HORLOGE", "0", 1);
+    if (unshare(CLONE_NEWNS) == 0
+        && mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0
+        && mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL) == 0) {
+        return;
+    }
+    fprintf(stderr, "dsp_tester : /dev/shm prive impossible (pas root ?), horloge du banc non publiee quand meme\n");
+}
+
 int main(int argc, char **argv)
 {
+    isoler_du_banc();
     int tous = 0, liste = 0, n_choix = 0;
     const char *choix[64];
     for (int i = 1; i < argc; i++) {
