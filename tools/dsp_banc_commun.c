@@ -24,7 +24,6 @@
 /* ---- what main.c of c54x_exe normally provides ---------------------------- */
 uint32_t g_c54x_exe_fn;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
-void calypso_inth_arm_ack(void) { }
 QemuMutex calypso_pcb_daram_lock;
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
 { (void)addr; if (!wr) memset(buf, 0, len); }

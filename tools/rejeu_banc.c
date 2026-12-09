@@ -55,7 +55,6 @@
 uint32_t g_c54x_exe_fn;
 extern int c54x_rapide;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
-void calypso_inth_arm_ack(void) { }
 QemuMutex calypso_pcb_daram_lock;
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
 { (void)addr; if (!wr) memset(buf, 0, len); }
@@ -394,6 +393,12 @@ static uint64_t empreinte(const C54xState *s)
     return h;
 }
 
+static int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
 int main(int argc, char **argv)
 {
     const char *nom = argc > 1 ? argv[1] : "/dev/shm/calypso_rejeu_tch.bin";
@@ -503,7 +508,17 @@ fini:
     /* REJEU_EMPREINTE_PAS=n: the empreinte every n ticks, to find where two cores part */
     const char *pas_e = getenv("REJEU_EMPREINTE_PAS");
     const long pas = pas_e && *pas_e ? atol(pas_e) : 0;
+    double *dt_trame = chrono ? calloc(nt + 1, sizeof(double)) : NULL;
+    struct timespec t_prec = debut;
+    uint64_t *ins_trame = chrono ? calloc(nt + 1, sizeof(uint64_t)) : NULL, ins_prec = dsp->insn_count;
     for (it = 0; it < nt && it < max_ticks; it++) {
+        if (dt_trame && it > 0) {
+            struct timespec t_now;
+            clock_gettime(CLOCK_MONOTONIC, &t_now);
+            dt_trame[it - 1] = 1000. * (t_now.tv_sec - t_prec.tv_sec) + 1e-6 * (t_now.tv_nsec - t_prec.tv_nsec);
+            t_prec = t_now;
+            ins_trame[it - 1] = dsp->insn_count - ins_prec; ins_prec = dsp->insn_count;
+        }
         if (pas > 0 && it % pas == 0) printf("EMPREINTE @%d : %016llx\n", it, (unsigned long long)empreinte(dsp));
         Tick *t = &ticks[it];
         g_c54x_exe_fn = t->tick;
@@ -789,6 +804,20 @@ fini:
     if (chrono && it && clock_gettime(CLOCK_MONOTONIC, &fin) == 0) {
         double ms = 1000. * (fin.tv_sec - debut.tv_sec) + 1e-6 * (fin.tv_nsec - debut.tv_nsec);
         printf("REJEU CHRONO : %d ticks, %.3f ms/trame (%.3f s)\n", it, ms / it, ms / 1000.);
+        if (dt_trame) {
+            dt_trame[it - 1] = 1000. * (fin.tv_sec - t_prec.tv_sec) + 1e-6 * (fin.tv_nsec - t_prec.tv_nsec);
+            ins_trame[it - 1] = dsp->insn_count - ins_prec;
+            { uint64_t mx = 0; int kx = 0; double ns = 0; for (int k = 0; k < it; k++) { if (ins_trame[k] > mx) { mx = ins_trame[k]; kx = k; } ns += dt_trame[k] * 1e6 / (ins_trame[k] ? ins_trame[k] : 1); }
+              printf("REJEU CHRONO insns : max %llu (trame %d, %.1f ms)\n", (unsigned long long)mx, kx, dt_trame[kx]); }
+            int hors = 0;
+            for (int k = 0; k < it; k++) hors += dt_trame[k] > 4.615;
+            printf("REJEU CHRONO lentes :");
+            for (int k = 0; k < it; k++) if (dt_trame[k] > 4.615) printf(" %d:%.1fms/%lluk", k, dt_trame[k], (unsigned long long)(ins_trame[k] / 1000));
+            printf("\n");
+            qsort(dt_trame, it, sizeof(double), cmp_double);
+            printf("REJEU CHRONO trame : max %.3f ms, p99.9 %.3f, p99 %.3f, mediane %.3f ; %d/%d trames > 4.615 ms\n",
+                   dt_trame[it - 1], dt_trame[(int)(it * 0.999)], dt_trame[(int)(it * 0.99)], dt_trame[it / 2], hors, it);
+        }
     }
     printf("SACCH : %d bonnes, %d Fire KO\n", sacch_ok, sacch_ko);
     printf("TX (script TSP) : %lu bursts, RACH %lu, NB %lu, inconnus %lu\n", tx_n, tx_rach, tx_nb, tx_inc);

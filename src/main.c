@@ -42,7 +42,6 @@ uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 /* No interrupt controller here, so the ack the DSP raises has nowhere to go.
  * If DSP behaviour ever turns out to depend on that ack, this binary diverges
  * from QEMU at exactly this point. */
-void calypso_inth_arm_ack(void) { }
 
 /* The DARAM lock normally lives in l1-dsp/calypso_full_pcb.c, excluded from
  * this binary because it includes hw/core/cpu.h - all of QEMU behind it. Same

@@ -27,7 +27,6 @@
 /* what main.c normally provides */
 uint32_t g_c54x_exe_fn;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
-void calypso_inth_arm_ack(void) { }
 
 /* Program word at a 16-bit address as the core will fetch it: 0x8000-0xDFFF is
  * banked by XPC (c54x_prog_xlate), so write the word in every page; an example

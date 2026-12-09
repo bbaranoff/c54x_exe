@@ -17,7 +17,7 @@
  * THE HOOK. qosmo is not modified: data_read()/data_write() of c54x_mem.c
  * call calypso_mbx() (mailbox monitor) on every access when c54x_rapide == 0,
  * with the address, the value and the PC. The core is linked WITHOUT
- * calypso_mailbox.c and calypso_mbx_actif/_init/_evt are provided here: every
+ * calypso_mailbox.c and calypso_mbx_actif/_evt are provided here: every
  * DSP access to data memory lands in compter(). Accesses made outside an
  * instruction (DMA, BSP...) are separated by g_dans_dsp. A direct s->data[]
  * write (crutch, DMA) escapes the hook: the snapshot difference catches it
@@ -76,7 +76,6 @@
 /* what main.c usually provides (same set as tools/rejeu_banc.c) */
 uint32_t g_c54x_exe_fn;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
-void calypso_inth_arm_ack(void) { }
 QemuMutex calypso_pcb_daram_lock;
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
 { (void)addr; if (!wr) memset(buf, 0, len); }
@@ -211,7 +210,6 @@ static void io_noter(int ecrit, uint16_t pa, uint16_t val)
 
 /* The hook: replaces calypso_mailbox.c (only exported symbols). */
 int calypso_mbx_actif = 1;
-void calypso_mbx_init(void) { }
 void calypso_mbx_evt(CalypsoMbxSens sens, uint16_t mot, uint16_t val, uint16_t avant,
                      uint32_t ctx, uint32_t fn, uint32_t insn)
 {
