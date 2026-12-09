@@ -483,6 +483,101 @@ static int nb_lecture(uint16_t tache, uint8_t chan_type, int p51, int modulo, in
 static int t_nb_bcch(void) { return nb_lecture(ALLC_DSP_TASK, SDCCH_4, 2, 51, 8, "BCCH norm. (ALLC, comme osmocom-bb)"); }
 
 /* ===================================================================== */
+/*  downlink xCCH: ROM against libosmocoding, without then with noise      */
+/* ===================================================================== */
+/* The cell sends BCCH block k = vecteur(20000 + k) (k = fn0 / 51). The ROM decodes it (task 24,
+ * nb_lecture). On the same noisy I/Q the host decodes too: ideal coherent receiver (phase and
+ * timing known: bit = Re(s (-j)^(k+3)) < 0, checked at 0 errors on 7300 noise-free bits), soft
+ * bits scaled to the amplitude, then gsm0503_xcch_decode. The host chain is a reference for the
+ * decoder, not a realistic receiver: it knows what the ROM has to estimate. */
+static void vecteur(uint32_t k, uint8_t *o, int n);
+static uint8_t g_rx_l2[64][23];
+static const uint8_t *cellule_nb_vecteur(uint32_t fn0, int p51)
+{
+    (void)p51;
+    uint8_t *l2 = g_rx_l2[(fn0 / 51) % 64];
+    vecteur(20000u + fn0 / 51, l2, 23);
+    return l2;
+}
+static const uint8_t *nb_l2_vecteur(uint32_t fn0) { return cellule_nb_vecteur(fn0, 2); }
+static struct { sbit_t s[4 * 116]; uint32_t fn0; int n; unsigned blocs, ok, err, bits; } g_hote;
+static void hote_iq(uint32_t fn, char type, const int16_t *iq, int n, int amp)
+{
+    (void)type; (void)n;
+    uint32_t p51 = fn % 51;
+    if (p51 < 2 || p51 > 5) return;                 /* BCCH: 2..5 */
+    uint32_t fn0 = fn - (p51 - 2);
+    if (p51 == 2) { g_hote.fn0 = fn0; g_hote.n = 0; }
+    if (g_hote.fn0 != fn0) return;
+    sbit_t *d = g_hote.s + 116 * (p51 - 2);
+    for (int i = 0; i < 116; i++) {
+        int k = i < 58 ? 3 + i : 87 + (i - 58);
+        /* Re(s (-j)^m), m = k + 3: m % 4 = 0 -> I, 1 -> Q, 2 -> -I, 3 -> -Q */
+        int m = (k + 3) % 4, si = iq[2 * k], sq = iq[2 * k + 1];
+        double v = (m == 0 ? si : m == 1 ? sq : m == 2 ? -si : -sq) * 127.0 / amp;
+        d[i] = (sbit_t)(v > 127 ? 127 : v < -127 ? -127 : lrint(v));
+    }
+    if (++g_hote.n == 4) {
+        uint8_t l2[23]; int ne = 0, nb = 0;
+        int r = gsm0503_xcch_decode(l2, g_hote.s, &ne, &nb);
+        g_hote.blocs++; g_hote.err += (unsigned)ne; g_hote.bits += (unsigned)nb;
+        g_hote.ok += r == 0 && !memcmp(l2, cellule_nb_vecteur(fn0, 2), 23);
+    }
+}
+static int rx_xcch(int n_blocs, double sigma, int *rom_ok, int *rom_n, int *rom_err)
+{
+    memset(&g_hote, 0, sizeof g_hote);
+    banc_bruit_sigma = sigma;
+    banc_crochet_iq = hote_iq;
+    memset(&g_nb, 0, sizeof g_nb);
+    g_nb.tache = ALLC_DSP_TASK; g_nb.chan_type = SDCCH_4;
+    g_nb_l2_de = nb_l2_vecteur;
+    banc_source = banc_cellule;
+    banc_cellule_nb = cellule_nb_vecteur;
+    banc_mframe_ajouter(nb_sched_set, 51, 2, 0);
+    uint32_t lim = banc_fn() + (uint32_t)(51 * (n_blocs + 1) + 10);
+    while (g_nb.n_blocs < n_blocs && banc_fn() < lim) banc_trame();
+    banc_mframe_vider();
+    banc_crochet_iq = NULL;
+    banc_bruit_sigma = 0;
+    banc_cellule_nb = cellule_nb_alea;
+    *rom_ok = g_nb.ok; *rom_n = g_nb.n_blocs; *rom_err = g_nb.err_tot;
+    return g_nb.ok == g_nb.n_blocs && g_nb.n_blocs == n_blocs ? V_PASS : V_FAIL;
+}
+static int t_rx_xcch(void)
+{
+    int ok, n, err;
+    int v = rx_xcch(200, 0, &ok, &n, &err);
+    det("BCCH sans bruit, 200 vecteurs (zero, un, damiers, aleatoires) : ROM %d/%d blocs justes (%d erreurs canal) ; "
+        "hote (recepteur ideal + gsm0503_xcch_decode) %u/%u", ok, n, err, g_hote.ok, g_hote.blocs);
+    if (g_nb.premier_ko[0]) det("\n1er echec ROM : %s", g_nb.premier_ko);
+    return (v == V_PASS && g_hote.ok == g_hote.blocs && g_hote.blocs >= 199) ? V_PASS : V_FAIL;
+}
+/* Error rate against noise, no pass threshold: tests/vecteurs/rx-bruit.csv. sigma per I/Q
+ * component at amplitude 30000: Es/N0 = 30000^2 / (2 sigma^2). */
+static int t_rx_bruit(void)
+{
+    const char *d = getenv("DSP_TESTER_VECTEURS");
+    char nom[512]; snprintf(nom, sizeof nom, "%s/rx-bruit.csv", d && *d ? d : ".");
+    FILE *f = fopen(nom, "w");
+    if (f) fprintf(f, "sigma,es_n0_db,blocs,rom_blocs_ok,rom_bler,rom_erreurs_canal,hote_blocs_ok,hote_bler,hote_erreurs_canal,hote_ber_brut\n");
+    static const double sigmas[] = { 0, 3000, 6000, 9000, 12000, 15000, 18000, 21000, 24000, 27000, 30000, 36000 };
+    for (unsigned i = 0; i < sizeof sigmas / sizeof sigmas[0]; i++) {
+        int ok, n, err;
+        rx_xcch(100, sigmas[i], &ok, &n, &err);
+        double esn0 = sigmas[i] > 0 ? 10 * log10(30000.0 * 30000.0 / (2 * sigmas[i] * sigmas[i])) : 99;
+        det("sigma %5.0f (Es/N0 %5.1f dB) : ROM %3d/%d blocs justes, %5d erreurs canal | hote %3u/%u, %5u erreurs canal sur %u bits\n",
+            sigmas[i], esn0, ok, n, err, g_hote.ok, g_hote.blocs, g_hote.err, g_hote.bits);
+        if (f) fprintf(f, "%.0f,%.2f,%d,%d,%.4f,%d,%u,%.4f,%u,%.5f\n", sigmas[i], esn0, n, ok, n ? 1.0 - (double)ok / n : 1.0, err,
+                       g_hote.ok, g_hote.blocs ? 1.0 - (double)g_hote.ok / g_hote.blocs : 1.0, g_hote.err,
+                       g_hote.bits ? (double)g_hote.err / g_hote.bits : 0.0);
+    }
+    if (f) fclose(f);
+    det("courbe : %s (pas de seuil de reussite)", nom);
+    return V_PASS;
+}
+
+/* ===================================================================== */
 /*  uplink NB (layer1/prim_tx_nb.c)                                        */
 /* ===================================================================== */
 static struct { uint16_t tache; uint8_t l2[16][23]; uint32_t fn_cmd[16][4]; int n_blocs; int sacch; } g_tx;
@@ -1112,6 +1207,8 @@ static const Test TESTS[] = {
     { "tx-sdcch-a5","12 DUL + A5", "SDCCH montant chiffre : bursts 0x3f8a == xcch_encode XOR osmo_a5(kc, fn de la commande)", t_tx_sdcch_a5 },
     { "rach-v",    "10 RACH",      "RACH : 64 BSIC x RA 00/ff/55/aa + 64 aleatoires (320 vecteurs) == gsm0503_rach_ext_encode", t_rach_vecteurs },
     { "tx-sdcch-v","12 DUL",       "SDCCH montant : 208 blocs (zero, un, damiers, aleatoires, fin d'hypertrame) == gsm0503_xcch_encode", t_tx_sdcch_vecteurs },
+    { "rx-xcch",   "24 ALLC",      "BCCH descendant sans bruit, 200 vecteurs : ROM == hote (gsm0503_xcch_decode) == vecteur emis", t_rx_xcch },
+    { "rx-bruit",  "24 ALLC",      "BCCH sous bruit croissant : taux d'erreur ROM et hote, courbe CSV, sans seuil (mesure)", t_rx_bruit },
     { "tx-facch",  "13+14 TCHT/A", "FACCH/F montant (TCH en signalisation), 208 blocs == gsm0503_tch_fr_encode ; SACCH/TF == xcch_encode", t_tx_facch },
     { "tx-tch-fr", "13+14 TCHT/A", "parole FR montante, 208 trames TI == gsm0503_tch_fr_encode (net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_fr },
     { "tx-tch-efr","13+14 TCHT/A", "parole EFR montante, 208 trames TI == gsm0503_tch_fr_encode (EFR, net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_efr },

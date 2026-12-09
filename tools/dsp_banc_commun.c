@@ -42,6 +42,22 @@ uint8_t banc_bsic = 7;
 banc_cellule_nb_fn banc_cellule_nb;
 int (*banc_crochet_l1s)(uint32_t fn);
 void (*banc_crochet_fin)(uint32_t fn);
+double banc_bruit_sigma;
+void (*banc_crochet_iq)(uint32_t fn, char type, const int16_t *iq, int n, int amp);
+/* Gaussian noise, deterministic: xorshift32 seeded by the fn and sigma, Box-Muller */
+static void bruiter(int16_t *iq, int n, uint32_t fn, double sigma)
+{
+    uint32_t x = (fn + 1u) * 2654435761u ^ (uint32_t)(sigma * 16.0) ^ 0x5bd1e995u;
+    if (!x) x = 1;
+    for (int i = 0; i < 2 * n; i += 2) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5; double u1 = (x + 1.0) / 4294967297.0;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5; double u2 = x / 4294967296.0;
+        double r = sigma * sqrt(-2.0 * log(u1));
+        double a = iq[i] + r * cos(2 * M_PI * u2), b = iq[i + 1] + r * sin(2 * M_PI * u2);
+        iq[i]     = (int16_t)(a > 32767 ? 32767 : a < -32768 ? -32768 : lrint(a));
+        iq[i + 1] = (int16_t)(b > 32767 ? 32767 : b < -32768 ? -32768 : lrint(b));
+    }
+}
 bool banc_sur_tch;
 struct banc_ul_burst banc_ul[BANC_UL_MAX];
 struct banc_tsp_burst banc_tsp[BANC_UL_MAX];
@@ -674,6 +690,8 @@ static void deposer(uint32_t fn)
         gmsk_moduler(bits, 148, amp, 0.0, 0.5, iq + 2 * marge);
         if (type != 'F') gmsk_elargir(iq + 2 * marge, 148, 0.3);
         if (nb_neg > 0 && nb_win) { memmove(iq, iq + 2 * nb_neg, (size_t)(2 * (512 - nb_neg)) * sizeof(int16_t)); marge = 1; }
+        if (type == 'N' && banc_bruit_sigma > 0) bruiter(iq + 2 * marge, 148, fn, banc_bruit_sigma);
+        if (type == 'N' && banc_crochet_iq) banc_crochet_iq(fn, type, iq + 2 * marge, 148, amp);
     }
     if (type == 'S' && getenv("BANC_NWIN_DBG")) { static int n; if (n++ < 3) { FILE *f = fopen(getenv("BANC_NWIN_DBG"), "a"); if (f) { fprintf(f, "[nwin] SB one_shot=%d nwin=%d marge=%d len_words=%d\n", one_shot, nwin, marge, calypso_rhea_dma_get_len_words()); fclose(f); } } }
     int total = marge > 0 ? (nwin > marge + 148 ? nwin : marge + 148) : 148;
