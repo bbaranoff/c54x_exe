@@ -205,6 +205,7 @@ int main(int argc, char **argv)
     if (arm_sock) {
         dsp = pont_allouer_dsp();
         if (!dsp) { return 1; }
+        c54x_cycles_table(dsp, c54x_cycles_defaut);   /* not allocated by c54x_init: install the default table here */
         api_ram = &dsp->data[C54X_API_BASE];
     } else {
         dsp = c54x_init();
