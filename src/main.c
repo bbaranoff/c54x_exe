@@ -28,7 +28,6 @@
 #include "calypso_c54x.h"
 #include "hw/arm/calypso/calypso_api.h"
 #include "hw/arm/calypso/calypso_dsp_pont.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "verbosite.h"
 #include "rejouer.h"
@@ -227,7 +226,6 @@ int main(int argc, char **argv)
     c54x_reset(dsp);
 
     if (rejeu) {
-        calypso_dma_init();
         calypso_bsp_init(dsp);
         if (insns < 32000) insns = 32000;
         if (!iq_mode || !*iq_mode || !strcmp(iq_mode, "none")) iq_mode = "cell";
@@ -238,7 +236,6 @@ int main(int argc, char **argv)
     }
     if (arm_sock) {
         /* Same sequence as calypso_trx_init() of qosmo-dsp after reset. */
-        calypso_dma_init();
         calypso_bsp_init(dsp);
         int rc = pont_serveur(dsp, api_ram, arm_sock, insns, verbeux, iq_mode, amp);
         verbosite_retirer();

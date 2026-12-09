@@ -43,7 +43,6 @@
 #include <pwd.h>
 #include "qemu/thread.h"
 #include "calypso_c54x.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "calypso_rhea_dma.h"
 #include "tsp_tx.h"
@@ -434,7 +433,6 @@ int main(int argc, char **argv)
     }
     { char c[PATH_MAX]; snprintf(c, sizeof c, "%s/calypso_dsp.Registers.bin", rom); c54x_load_registers(dsp, c); }
     c54x_reset(dsp);
-    calypso_dma_init();
     calypso_bsp_init(dsp);
     boot();
 
@@ -606,7 +604,6 @@ fini:
             }
         }
         /* phase A: like jouer_trame(phase 1) */
-        calypso_dma_tick(dsp);
         reveil();
         if ((dsp->imr & (1u << C54X_IT_TPU_FRAME_BIT)) && (t->drap & 1))
             {   /* GSM fn of the W page the ROM is about to read at this IT (like pont.c tx_tsp_dater) */

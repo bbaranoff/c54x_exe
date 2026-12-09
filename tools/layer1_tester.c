@@ -68,7 +68,6 @@
 #include <sys/socket.h>
 #include "qemu/thread.h"
 #include "calypso_c54x.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "calypso_rhea_dma.h"
 #include "calypso_mailbox.h"
@@ -406,7 +405,6 @@ int main(int argc, char **argv)
     }
     { char c[512]; snprintf(c, sizeof c, "%s/calypso_dsp.Registers.bin", rom); c54x_load_registers(dsp, c); }
     c54x_reset(dsp);
-    calypso_dma_init();
     calypso_bsp_init(dsp);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     boot();
@@ -481,7 +479,7 @@ fini:
             q += l;
         }
         /* phase A */
-        g_seg = SEG_DMA; calypso_dma_tick(dsp); instantane(SEG_DMA);
+        g_seg = SEG_DMA; instantane(SEG_DMA);
         reveil();
         g_seg = SEG_IRQ;
         if ((dsp->imr & (1u << C54X_IT_TPU_FRAME_BIT)) && (t->drap & 1))

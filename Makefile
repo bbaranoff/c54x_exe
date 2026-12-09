@@ -25,10 +25,8 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(L1DSP)/c54x_mem.c \
        $(L1DSP)/c54x_irq.c \
        $(L1DSP)/calypso_bsp.c \
-       $(L1DSP)/calypso_arm2dsp.c \
        $(L1DSP)/calypso_mailbox.c \
        $(L1DSP)/calypso_fbsb.c \
-       $(L1DSP)/calypso_dma.c \
        $(L1DSP)/calypso_rhea_dma.c \
        $(L1DSP)/calypso_rif.c \
        $(L1DSP)/calypso_a5.c \

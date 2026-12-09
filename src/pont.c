@@ -27,7 +27,6 @@
 #include <osmocom/core/bits.h>
 #include <osmocom/coding/gsm0503_coding.h>
 #include "calypso_c54x.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "calypso_twl3025.h"
 #include "calypso_rhea_dma.h"
@@ -1561,7 +1560,6 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
     static bool etait_idle_a;   /* idle state at the frame start, for PONT_DONE_API_IRQ */
 
     if (phase == 2) goto phase_b;
-    calypso_dma_tick(dsp);
 
     if (dsp->running && !*init_done) {
         if (!dsp->idle) {

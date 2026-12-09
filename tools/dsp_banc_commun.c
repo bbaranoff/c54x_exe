@@ -13,7 +13,6 @@
 #include <math.h>
 #include "qemu/thread.h"
 #include "dsp_banc_commun.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "calypso_rhea_dma.h"
 #include "calypso_rif.h"
@@ -159,7 +158,6 @@ int banc_init(void)
     { char c[512]; snprintf(c, sizeof c, "%s/calypso_dsp.Registers.bin", banc_cfg.rom_dir);
       c54x_load_registers(banc_dsp, c); }
     c54x_reset(banc_dsp);
-    calypso_dma_init();
     calypso_bsp_init(banc_dsp);
     calypso_twl3025_set_afc_dac(banc_cfg.afc_dac);
     dsp_api.ndb = (T_NDB_MCU_DSP *)&banc_api[NDB_MOT];
@@ -733,7 +731,6 @@ void banc_trame(void)
 
     /* phase A: frame IT (if the ARM closed a scenario), the ROM reads the W
      * page and arms its RX window */
-    calypso_dma_tick(d);
     reveil();
     if (g_irq_armee && (d->imr & (1u << C54X_IT_TPU_FRAME_BIT))) {
         c54x_interrupt_ex(d, C54X_IT_TPU_FRAME_VEC, C54X_IT_TPU_FRAME_BIT);
