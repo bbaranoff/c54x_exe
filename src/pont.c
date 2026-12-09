@@ -1518,8 +1518,29 @@ static double chrono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC
  * during a call: 250/1000 end-to-end gaps over 5.54 ms, 0 TICK gaps.
  * dsp_trop = TICK -> end of frame > 4.615 ms (the DSP alone does not keep up). */
 static struct { double t_fin, t_tick, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
-static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_done, double t_fin, uint32_t fn)
+/* --cycles: cycles of the frame (TICK to end of frame) per the core's optional count, against the
+ * budget of a frame at --dsp-mhz (4.615 ms x F). */
+double pont_dsp_mhz = 104.0;
+static uint64_t g_cyc_trame[1000];
+static int cmp_u64(const void *a, const void *b)
 {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+static void chrono_cycles(unsigned n)
+{
+    uint64_t budget = (uint64_t)(pont_dsp_mhz * 1e6 * 120.0 / 26000.0);   /* 120/26 ms */
+    unsigned trop = 0;
+    for (unsigned i = 0; i < n; i++) trop += g_cyc_trame[i] > budget;
+    qsort(g_cyc_trame, n, sizeof g_cyc_trame[0], cmp_u64);
+    printf("  [cycles] over %u frames: max %llu, p99.9 %llu, p99 %llu, median %llu ; budget %llu at %.0f MHz, frames over %u/%u\n",
+           n, (unsigned long long)g_cyc_trame[n - 1], (unsigned long long)g_cyc_trame[(n * 999) / 1000 < n ? (n * 999) / 1000 : n - 1],
+           (unsigned long long)g_cyc_trame[(n * 99) / 100], (unsigned long long)g_cyc_trame[n / 2],
+           (unsigned long long)budget, pont_dsp_mhz, trop, n);
+}
+static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_done, double t_fin, uint32_t fn, long long cyc)
+{
+    if (cyc >= 0) g_cyc_trame[g_chrono.n] = (uint64_t)cyc;
     if (g_chrono.t_fin > 0) {
         double dt = t_tick - g_chrono.t_tick;
         g_chrono.qemu += t_tick - g_chrono.t_fin;
@@ -1539,6 +1560,7 @@ static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_d
                g_chrono.b * k, g_chrono.apres * k,
                (g_chrono.qemu + g_chrono.a + g_chrono.go + g_chrono.b + g_chrono.apres) * k,
                g_chrono.dt_max, g_chrono.travail_max, g_chrono.trop, g_chrono.dsp_trop);
+        if (cyc >= 0) chrono_cycles(g_chrono.n);
         fflush(stdout);
         double tf = g_chrono.t_fin, tt = g_chrono.t_tick; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf; g_chrono.t_tick = tt;
     }
@@ -2430,6 +2452,7 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             bool deux_phases = (m.b & CALYPSO_PONT_TICK_DEUX_PHASES) != 0;
             bool done_envoye = false;
             double t_tick = chrono_ms(), t_done_a = t_tick, t_go = t_tick, t_done = 0;
+            const uint64_t cyc0 = dsp->cyc_compte;
             m.b &= 1u;
             enreg_tick(dsp, api_ram, m.a, g_tick_irq_trame, deux_phases, insns);
             enreg_api_diff(api_ram, m.a, 0);
@@ -2766,7 +2789,8 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             if (drapeaux & PONT_DONE_API_IRQ) irqs++;
             enreg_api_prendre(api_ram);
             if (!done_envoye) { apm_jamais_nul(api_ram); ombre_descendante(api_ram, m.a); envoyer(fd, PONT_DONE, drapeaux, ninsn); }
-            { double t_fin = chrono_ms(); chrono_trame(t_tick, t_done_a, t_go, t_done > 0 ? t_done : t_fin, t_fin, m.a); }
+            { double t_fin = chrono_ms(); chrono_trame(t_tick, t_done_a, t_go, t_done > 0 ? t_done : t_fin, t_fin, m.a,
+                                                        dsp->cyc_tab ? (long long)(dsp->cyc_compte - cyc0) : -1); }
             if (!init_avant && init_done) {
                 printf("pont : DSP booted (first IDLE) fn=%u insn=%u\n", m.a, dsp->insn_count);
             }

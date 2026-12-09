@@ -1225,6 +1225,7 @@ static int lancer(const Test *t)
     /* DSP_TESTER_NOFORK=1: the test runs in this process (gdb, gprof); a crash takes everything down. */
     static int nofork = -1;
     if (nofork < 0) { const char *e = getenv("DSP_TESTER_NOFORK"); nofork = (e && *e == '1') ? 1 : 0; }
+    banc_cycles_nom = t->nom;
     if (nofork) {
         g_dl = 0; g_detail[0] = 0;
         int v = t->f();
@@ -1280,8 +1281,13 @@ static int lancer(const Test *t)
 
 static void usage(const char *p)
 {
-    printf("usage : %s [-v] [--trace 0..6] [--rom-dir DIR] [--insns N] [--bsic N] (--all | --list | TEST...)\n", p);
+    printf("usage : %s [-v] [--trace 0..6] [--rom-dir DIR] [--cycles TABLE SORTIE.csv] [--insns N] [--bsic N] (--all | --list | TEST...)\n", p);
 }
+
+/* --cycles TABLE SORTIE: cycle count of the core per SPRU172C (tests/cycles/c54x_cycles.bin),
+ * one CSV line per frame in SORTIE. Off by default. */
+static const char *g_cyc_table, *g_cyc_sortie;
+static uint16_t g_cyc_tab[65536];
 
 int main(int argc, char **argv)
 {
@@ -1296,6 +1302,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--insns") && i + 1 < argc) banc_cfg.budget = atol(argv[++i]);
         else if (!strcmp(a, "--bsic") && i + 1 < argc) banc_bsic = (uint8_t)(atoi(argv[++i]) & 0x3f);
         else if (!strcmp(a, "--trace") && i + 1 < argc) g_trace = atoi(argv[++i]);
+        else if (!strcmp(a, "--cycles") && i + 2 < argc) { g_cyc_table = argv[++i]; g_cyc_sortie = argv[++i]; }
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(argv[0]); return 0; }
         else if (a[0] == '-') { usage(argv[0]); return 255; }
         else if (n_choix < 64) choix[n_choix++] = a;
@@ -1316,6 +1323,18 @@ int main(int argc, char **argv)
      * filtering thread stays in the parent. */
     verbosite_installer(g_trace);
     if (banc_init() < 0) return 255;
+    if (g_cyc_table) {
+        FILE *t = fopen(g_cyc_table, "rb");
+        if (!t || fread(g_cyc_tab, 2, 65536, t) != 65536) { fprintf(stderr, "table de cycles illisible : %s\n", g_cyc_table); return 255; }
+        fclose(t);
+        for (int i = 0; i < 65536; i++) { const uint8_t *b = (const uint8_t *)&g_cyc_tab[i]; g_cyc_tab[i] = (uint16_t)(b[0] | b[1] << 8); }
+        banc_cycles_f = fopen(g_cyc_sortie, "w");
+        if (!banc_cycles_f) { perror(g_cyc_sortie); return 255; }
+        setvbuf(banc_cycles_f, NULL, _IOLBF, 0);
+        fprintf(banc_cycles_f, "test,fn,cycles,instructions\n");
+        c54x_cycles_table(banc_dsp, g_cyc_tab);
+        banc_cycles_nom = "boot";
+    }
     g_boot_rc = banc_dsp_power_on(&g_boot);
     printf("dsp_tester : ROM %s (API %04x), %ld insn/trame, BSIC %u ; l'ARM et la BTS sont simules, rien n'est envoye au dehors\n",
            banc_cfg.rom_dir, g_boot.version1, banc_cfg.budget, banc_bsic);

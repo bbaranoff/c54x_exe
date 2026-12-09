@@ -30,3 +30,4 @@ __pycache__/
 # run artefacts of tools/toa23/reproduce.sh
 /tools/toa23/work/
 l1rom/test-rach
+tests/vecteurs/cycles.csv

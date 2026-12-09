@@ -95,6 +95,9 @@ static void usage(const char *prog)
         "  --sortie DIR      with --plan: DIR/NNNNN.log (stdout), DIR/NNNNN.err\n"
         "                    (stderr), DIR/bilan.tsv (default c54x_multi)\n"
         "  --delai S         with --plan: kill a task after S seconds\n"
+        "  --cycles TABLE    count the core's cycles per SPRU172C (tests/cycles/c54x_cycles.bin);\n"
+        "                    the [chrono] line then gives cycles per frame against the budget\n"
+        "  --dsp-mhz F       DSP clock for that budget (default 104, not confirmed for Calypso)\n"
         "  -v .. -vvvvvv     C54x core traces (stderr), by level:\n"
         "                    (none)  errors only\n"
         "                    -v      + warnings\n"
@@ -119,6 +122,7 @@ int main(int argc, char **argv)
     int niveau = 0;
     const char *plan = NULL, *sortie = "c54x_multi";
     int coeurs = 0, delai = 0;
+    const char *cyc_table = NULL;     /* --cycles: cycle count of the core, off by default */
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -134,6 +138,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--coeurs") && i + 1 < argc)  coeurs = atoi(argv[++i]);
         else if (!strcmp(a, "--sortie") && i + 1 < argc)  sortie = argv[++i];
         else if (!strcmp(a, "--delai") && i + 1 < argc)   delai = atoi(argv[++i]);
+        else if (!strcmp(a, "--cycles") && i + 1 < argc)  cyc_table = argv[++i];
+        else if (!strcmp(a, "--dsp-mhz") && i + 1 < argc) pont_dsp_mhz = atof(argv[++i]);
         else if (!strcmp(a, "--arm")) {
             arm_sock = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : CALYPSO_PONT_SOCK;
         }
@@ -200,6 +206,18 @@ int main(int argc, char **argv)
         if (!dsp) { fprintf(stderr, "c54x_init failed\n"); return 1; }
     }
     c54x_set_api_ram(dsp, api_ram);
+    if (cyc_table) {
+        static uint16_t tab[65536];
+        FILE *t = fopen(cyc_table, "rb");
+        uint8_t b[2];
+        for (int i = 0; t && i < 65536; i++) {
+            if (fread(b, 1, 2, t) != 2) { fclose(t); t = NULL; break; }
+            tab[i] = (uint16_t)(b[0] | b[1] << 8);
+        }
+        if (!t) { fprintf(stderr, "--cycles: table illisible %s\n", cyc_table); return 2; }
+        fclose(t);
+        c54x_cycles_table(dsp, tab);
+    }
 
     int charges = 0;
     for (unsigned i = 0; i < sizeof(ROMS) / sizeof(ROMS[0]); i++) {

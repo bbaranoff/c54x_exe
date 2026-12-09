@@ -42,6 +42,8 @@ uint8_t banc_bsic = 7;
 banc_cellule_nb_fn banc_cellule_nb;
 int (*banc_crochet_l1s)(uint32_t fn);
 void (*banc_crochet_fin)(uint32_t fn);
+FILE *banc_cycles_f;
+const char *banc_cycles_nom = "";
 double banc_bruit_sigma;
 void (*banc_crochet_iq)(uint32_t fn, char type, const int16_t *iq, int n, int amp);
 /* Gaussian noise, deterministic: xorshift32 seeded by the fn and sigma, Box-Muller */
@@ -742,6 +744,7 @@ void banc_trame(void)
     const uint32_t fn = banc_suivant.fn;    /* this frame's l1_sync will have current_time = fn */
     const long budget = banc_cfg.budget;
     uint32_t i0 = d->insn_count;
+    uint64_t c0 = d->cyc_compte;
     long fait = 0;
     g_c54x_exe_fn = fn;
     banc_stats.trames++;
@@ -776,6 +779,8 @@ void banc_trame(void)
     if (!d->idle) banc_stats.pas_idle_fin++;
     long n = (long)(d->insn_count - i0);
     if (n > banc_stats.insn_max) banc_stats.insn_max = n;
+    if (banc_cycles_f && d->cyc_tab)
+        fprintf(banc_cycles_f, "%s,%u,%llu,%ld\n", banc_cycles_nom, fn, (unsigned long long)(d->cyc_compte - c0), n);
     banc_ul_capturer(fn);
     if (banc_crochet_fin) banc_crochet_fin(fn);
 }

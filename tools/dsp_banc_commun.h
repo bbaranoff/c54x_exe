@@ -151,6 +151,10 @@ extern void (*banc_crochet_fin)(uint32_t fn);
 /* Tests only: Gaussian noise of standard deviation banc_bruit_sigma (per I/Q component, amplitude
  * 30000) added to the normal bursts of the cell, and the I/Q of each normal burst as delivered to
  * the DSP (after the noise), sample k = bit k of the 148-bit burst. */
+/* Optional cycle count (--cycles): one line per frame "test,fn,cycles,instructions" in
+ * banc_cycles_f (line-buffered, opened in append mode before the forks). */
+extern FILE *banc_cycles_f;
+extern const char *banc_cycles_nom;
 extern double banc_bruit_sigma;
 extern void (*banc_crochet_iq)(uint32_t fn, char type, const int16_t *iq, int n, int amp);
 /* sur_tch: phase A until the IDLE before the deposit (pont.c, PONT_TCH_DEPOT_IDLE) */
