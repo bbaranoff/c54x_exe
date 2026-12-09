@@ -38,6 +38,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <time.h>
+#include <limits.h>
+#include <unistd.h>
+#include <pwd.h>
 #include "qemu/thread.h"
 #include "calypso_c54x.h"
 #include "calypso_dma.h"
@@ -352,6 +355,46 @@ static void tsp_phase(uint32_t tick, const char *etape, int k)
 /* One tick = the records between two 'T'. */
 typedef struct { size_t debut, fin; uint32_t tick; uint8_t drap; long budget; } Tick;
 
+/* Where the TI ROM is (it is in no package: dspcon --dl-rom-web puts it in ~/.cache/dspcon/rom of the
+ * user who ran it, root under sudo): REJEU_ROM_DIR, $GSM_ROOT, /opt/GSM, ~/.cache/dspcon/rom (HOME, then
+ * the home of SUDO_USER), /root/.cache/dspcon/rom. The first directory that has calypso_dsp.PROM0.bin. */
+static const char *rom_dir(void)
+{
+    static char d[PATH_MAX];
+    const char *e, *home = getenv("HOME"), *su = getenv("SUDO_USER");
+    char sudo_home[PATH_MAX] = "";
+    if (su && *su) { struct passwd *pw = getpwnam(su); if (pw) snprintf(sudo_home, sizeof sudo_home, "%s", pw->pw_dir); }
+    const char *cand[8]; int n = 0;
+    if ((e = getenv("REJEU_ROM_DIR")) && *e) cand[n++] = e;
+    if ((e = getenv("GSM_ROOT")) && *e) cand[n++] = e;
+    cand[n++] = "/opt/GSM";
+    char h1[PATH_MAX] = "", h2[PATH_MAX] = "";
+    if (home && *home) { snprintf(h1, sizeof h1, "%s/.cache/dspcon/rom", home); cand[n++] = h1; }
+    if (*sudo_home)    { snprintf(h2, sizeof h2, "%s/.cache/dspcon/rom", sudo_home); cand[n++] = h2; }
+    cand[n++] = "/root/.cache/dspcon/rom";
+    for (int i = 0; i < n; i++) {
+        snprintf(d, sizeof d, "%s/calypso_dsp.PROM0.bin", cand[i]);
+        if (access(d, R_OK) == 0) { snprintf(d, sizeof d, "%s", cand[i]); return d; }
+    }
+    return NULL;
+}
+
+/* The whole state of the DSP in 64 bits (FNV-1a): program and data memory, registers. Two cores that
+ * replay the same recording to the same empreinte computed the same thing, bit for bit. */
+static uint64_t empreinte(const C54xState *s)
+{
+    uint64_t h = 1469598103934665603ULL;
+#define EMP(p, n) do { const uint8_t *b_ = (const uint8_t *)(p); for (size_t i_ = 0; i_ < (n); i_++) { h ^= b_[i_]; h *= 1099511628211ULL; } } while (0)
+    EMP(s->prog, sizeof s->prog); EMP(s->data, sizeof s->data);
+    EMP(&s->a, sizeof s->a); EMP(&s->b, sizeof s->b); EMP(s->ar, sizeof s->ar);
+    EMP(&s->t, sizeof s->t); EMP(&s->trn, sizeof s->trn); EMP(&s->sp, sizeof s->sp); EMP(&s->bk, sizeof s->bk);
+    EMP(&s->brc, sizeof s->brc); EMP(&s->rsa, sizeof s->rsa); EMP(&s->rea, sizeof s->rea);
+    EMP(&s->st0, sizeof s->st0); EMP(&s->st1, sizeof s->st1); EMP(&s->pmst, sizeof s->pmst);
+    EMP(&s->imr, sizeof s->imr); EMP(&s->ifr, sizeof s->ifr); EMP(&s->pc, sizeof s->pc); EMP(&s->xpc, sizeof s->xpc);
+#undef EMP
+    return h;
+}
+
 int main(int argc, char **argv)
 {
     const char *nom = argc > 1 ? argv[1] : "/dev/shm/calypso_rejeu_tch.bin";
@@ -379,11 +422,17 @@ int main(int argc, char **argv)
     static const struct { const char *s; uint32_t a; bool p; } R[] = {
         { "PROM0", 0x07000, true }, { "PROM1", 0x18000, true }, { "PROM2", 0x28000, true },
         { "PROM3", 0x38000, true }, { "DROM", 0x09000, false }, { "PDROM", 0x0E000, false }, { "PDROM", 0x0E000, true } };
+    const char *rom = rom_dir();
+    if (!rom) {
+        printf("ROM : calypso_dsp.PROM0.bin introuvable (REJEU_ROM_DIR, $GSM_ROOT, /opt/GSM, ~/.cache/dspcon/rom,"
+               " /root/.cache/dspcon/rom) - dspcon --dl-rom-web\n");
+        return 1;
+    }
     for (unsigned i = 0; i < 7; i++) {
-        char c[256]; snprintf(c, sizeof c, "/opt/GSM/calypso_dsp.%s.bin", R[i].s);
+        char c[PATH_MAX]; snprintf(c, sizeof c, "%s/calypso_dsp.%s.bin", rom, R[i].s);
         if (c54x_load_section(dsp, c, R[i].a, R[i].p) < 0) { printf("ROM %s\n", c); return 1; }
     }
-    c54x_load_registers(dsp, "/opt/GSM/calypso_dsp.Registers.bin");
+    { char c[PATH_MAX]; snprintf(c, sizeof c, "%s/calypso_dsp.Registers.bin", rom); c54x_load_registers(dsp, c); }
     c54x_reset(dsp);
     calypso_dma_init();
     calypso_bsp_init(dsp);
@@ -453,7 +502,11 @@ fini:
     struct timespec debut, fin;
     bool chrono = getenv("REJEU_CHRONO") && clock_gettime(CLOCK_MONOTONIC, &debut) == 0;
     int it;
+    /* REJEU_EMPREINTE_PAS=n: the empreinte every n ticks, to find where two cores part */
+    const char *pas_e = getenv("REJEU_EMPREINTE_PAS");
+    const long pas = pas_e && *pas_e ? atol(pas_e) : 0;
     for (it = 0; it < nt && it < max_ticks; it++) {
+        if (pas > 0 && it % pas == 0) printf("EMPREINTE @%d : %016llx\n", it, (unsigned long long)empreinte(dsp));
         Tick *t = &ticks[it];
         g_c54x_exe_fn = t->tick;
         long budget = t->budget;
@@ -744,5 +797,6 @@ fini:
     printf("TX (script TSP) : %lu bursts, RACH %lu, NB %lu, inconnus %lu\n", tx_n, tx_rach, tx_nb, tx_inc);
     printf("TX par fn%%26 (a_a5fn) :"); for (int i = 0; i < 26; i++) printf(" %d:%lu", i, tx_hist26[i]); printf("\n");
     if (parole_n) printf("PAROLE : %lu trames, %lu BFI, %.1f erreurs/trame\n", parole_n, parole_bfi, (double)parole_err / parole_n);
+    printf("EMPREINTE DSP : %016llx (%d ticks)\n", (unsigned long long)empreinte(dsp), it);
     return 0;
 }
