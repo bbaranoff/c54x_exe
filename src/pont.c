@@ -1138,17 +1138,7 @@ static void apm_jamais_nul_corps(uint16_t *api_ram)
 
 static void apm_trace_done(const uint16_t *api_ram, uint16_t avant[2][4])
 {
-    if (!calypso_apm_trace_on()) return;
-    const uint16_t *w0 = &api_ram[0], *w1 = &api_ram[0x14];
-    printf("  [apmT] fn=%u dsp_page=%04x W md %04x/%04x |", g_c54x_exe_fn,
-           api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2], w0[4], w1[4]);
-    for (int pg = 0; pg < 2; pg++) {
-        const uint16_t *r = &api_ram[API_R_PAGE(pg) / 2];
-        printf(" R%d tick md=%04x pm=%04x,%04x,%04x done md=%04x pm=%04x,%04x,%04x -> %04x,%04x,%04x |", pg,
-               g_apm_tick_r[pg][0], g_apm_tick_r[pg][1], g_apm_tick_r[pg][2], g_apm_tick_r[pg][3],
-               avant[pg][0], avant[pg][1], avant[pg][2], avant[pg][3], r[12], r[13], r[14]);
-    }
-    printf("\n");
+    return;
 }
 
 /* THE RACH DATED BY ITS TRANSMISSION. RA_C = tick where the ROM TRANSMITS the burst (TSP script) + the

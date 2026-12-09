@@ -236,15 +236,67 @@ static int interface_file(const char *path)
 	return n;
 }
 
-/* [2026-12-07] PERF MODE BY DEFAULT. c54x_exe runs in lockstep against an osmo-bts-trx on the wall
- * clock (4.615 ms a frame); at nice 0 the load of the machine delays frames and the speech crackles.
- * dspcon therefore goes to SCHED_RR before starting it, and c54x_exe inherits it from the first frame.
- * The settings are the module perf's (osmo-banc-perf, banc-rt): /etc/default/osmo-banc-perf, then
- * the environment. BANC_RT=0: nothing. BANC_RT_PRIO (2): SCHED_RR priority, 0 = none. BANC_RT_NICE
- * (-10): when SCHED_RR is refused (no root, no rtprio). Already real time (chrt, isoler.sh): kept. */
+/* c54x_exe runs in lockstep against osmo-bts-trx on the wall clock: 4.615 ms a frame, every frame.
+ * dspcon puts itself in SCHED_FIFO on a dedicated cpu before the fork, so c54x_exe inherits both from
+ * its first frame. Without it the measured worst frames (28-43 ms, one per run, never the same frame,
+ * with an ordinary instruction count) are the scheduler's, not the DSP's; with it the replay has no
+ * frame above 6 ms.
+ * The cpu is the one banc-rt (osmo-banc-perf) gives the DSP: BANC_RT_CPU_DSP, otherwise the first
+ * thread of the third physical core, its SMT sibling left empty (a busy sibling costs the DSP 20-40 %).
+ * Settings: /etc/default/osmo-banc-perf, then the environment. BANC_RT=0: nothing. BANC_RT_PRIO (2):
+ * SCHED_FIFO priority, kept under osmo-bts-trx (banc-rt puts it at PRIO + 1). BANC_RT_NICE (-10):
+ * fallback when real time is refused (no root, no rtprio). */
+static int cpu_dsp_defaut(void)
+{
+	int vus[1024] = { 0 }, n = 0, premier[3];
+	char p[96], l[64];
+
+	for (int c = 0; c < 1024 && n < 3; c++) {
+		snprintf(p, sizeof(p), "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", c);
+		FILE *f = fopen(p, "r");
+		if (!f)
+			break;
+		if (!fgets(l, sizeof(l), f))
+			l[0] = 0;
+		fclose(f);
+		if (vus[c])
+			continue;
+		premier[n++] = c;
+		for (char *q = l; *q;) {               /* "4-5" or "4,10" */
+			char *fin;
+			long d = strtol(q, &fin, 10), e2 = d;
+			if (fin == q)
+				break;
+			if (*fin == '-')
+				e2 = strtol(fin + 1, &fin, 10);
+			for (long k = d; k <= e2 && k < 1024; k++)
+				vus[k] = 1;
+			q = *fin ? fin + 1 : fin;
+		}
+	}
+	return n == 3 ? premier[2] : -1;
+}
+
+/* After the fork, dspcon only relays and watches: back to SCHED_OTHER, off the DSP cpu. */
+static void relais_ordinaire(void)
+{
+	struct sched_param sp = { 0 };
+	cpu_set_t moi, tous;
+	long n = sysconf(_SC_NPROCESSORS_CONF);
+
+	if (sched_getaffinity(0, sizeof(moi), &moi) == 0 && CPU_COUNT(&moi) == 1) {
+		CPU_ZERO(&tous);
+		for (long c = 0; c < n && c < CPU_SETSIZE; c++)
+			if (!CPU_ISSET(c, &moi))
+				CPU_SET(c, &tous);
+		sched_setaffinity(0, sizeof(tous), &tous);
+	}
+	sched_setscheduler(0, SCHED_OTHER, &sp);
+}
+
 static void perf_rt(void)
 {
-	int actif = 1, prio = 2, nice_v = -10, pol;
+	int actif = 1, prio = 2, nice_v = -10, cpu = -2, pol;
 	char l[256];
 	const char *e;
 	struct sched_param sp;
@@ -255,29 +307,42 @@ static void perf_rt(void)
 			if (!strncmp(l, "BANC_RT=", 8)) actif = atoi(l + 8) != 0;
 			else if (!strncmp(l, "BANC_RT_PRIO=", 13)) prio = atoi(l + 13);
 			else if (!strncmp(l, "BANC_RT_NICE=", 13)) nice_v = atoi(l + 13);
+			else if (!strncmp(l, "BANC_RT_CPU_DSP=", 16) && l[16] >= '0' && l[16] <= '9') cpu = atoi(l + 16);
 		}
 		fclose(f);
 	}
 	if ((e = getenv("BANC_RT")) && *e) actif = atoi(e) != 0;
 	if ((e = getenv("BANC_RT_PRIO")) && *e) prio = atoi(e);
 	if ((e = getenv("BANC_RT_NICE")) && *e) nice_v = atoi(e);
+	if ((e = getenv("BANC_RT_CPU_DSP")) && *e) cpu = atoi(e);
 	if (!actif)
 		return;
+	if (cpu == -2)
+		cpu = cpu_dsp_defaut();
+	if (cpu >= 0) {
+		cpu_set_t ens;
+		CPU_ZERO(&ens);
+		CPU_SET(cpu, &ens);
+		if (sched_setaffinity(0, sizeof(ens), &ens) == 0)
+			fprintf(stderr, "dspcon: perf: cpu %d\n", cpu);
+		else
+			fprintf(stderr, "dspcon: perf: cpu %d refused (%s)\n", cpu, strerror(errno));
+	}
 	pol = sched_getscheduler(0);
 	if (pol == SCHED_FIFO || pol == SCHED_RR)
 		return;
 	if (prio > 49) prio = 49;
 	memset(&sp, 0, sizeof(sp));
 	sp.sched_priority = prio;
-	if (prio > 0 && sched_setscheduler(0, SCHED_RR, &sp) == 0) {
-		fprintf(stderr, "dspcon: perf: SCHED_RR %d (osmo-banc-perf; BANC_RT=0 for none)\n", prio);
+	if (prio > 0 && sched_setscheduler(0, SCHED_FIFO, &sp) == 0) {
+		fprintf(stderr, "dspcon: perf: SCHED_FIFO %d\n", prio);
 		return;
 	}
 	if (nice_v < 0 && setpriority(PRIO_PROCESS, 0, nice_v) == 0) {
-		fprintf(stderr, "dspcon: perf: nice %d (SCHED_RR refused: root or rtprio)\n", nice_v);
+		fprintf(stderr, "dspcon: perf: nice %d (real time refused: root or rtprio)\n", nice_v);
 		return;
 	}
-	fprintf(stderr, "dspcon: perf: no priority (root or rtprio needed): under load the speech may crackle\n");
+	fprintf(stderr, "dspcon: perf: no priority (root or rtprio needed): frames may be late under load\n");
 }
 
 /* [2026-12-07] THE BENCH PROFILE OF osmo-operator, WHAT THE c54x_exe PROCESS READS, BY DEFAULT AT EVERY RUN.
@@ -558,6 +623,7 @@ int main(int argc, char **argv)
 		perror("dspcon: pipe");
 		return 1;
 	}
+	fcntl(p[0], F_SETPIPE_SZ, 1 << 20);   /* c54x_exe must never wait on the relay */
 	unlink(sock);
 	dsp_pid = fork();
 	if (dsp_pid < 0) {
@@ -574,6 +640,7 @@ int main(int argc, char **argv)
 		_exit(127);
 	}
 	close(p[1]);
+	relais_ordinaire();
 	signal(SIGTERM, stop);
 	signal(SIGINT, stop);
 	signal(SIGHUP, stop);

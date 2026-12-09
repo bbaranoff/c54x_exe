@@ -33,6 +33,7 @@
  *   ./rejeu_banc [fichier] [ticks max]
  */
 #include <stdio.h>
+#include <sys/resource.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -401,6 +402,8 @@ static int cmp_double(const void *a, const void *b)
 
 int main(int argc, char **argv)
 {
+    /* the whole output stays in RAM until exit: no write() inside a frame (a disk stall costs 30 ms) */
+    setvbuf(stdout, NULL, _IOFBF, 64 << 20);
     const char *nom = argc > 1 ? argv[1] : "/dev/shm/calypso_rejeu_tch.bin";
     long max_ticks = argc > 2 ? atol(argv[2]) : 100000;
     FILE *f = fopen(nom, "rb");
@@ -511,6 +514,10 @@ fini:
     double *dt_trame = chrono ? calloc(nt + 1, sizeof(double)) : NULL;
     struct timespec t_prec = debut;
     uint64_t *ins_trame = chrono ? calloc(nt + 1, sizeof(uint64_t)) : NULL, ins_prec = dsp->insn_count;
+    /* per frame: voluntary switches (blocked in a syscall), involuntary (preempted), page faults */
+    long (*ru_trame)[3] = chrono ? calloc(nt + 1, sizeof *ru_trame) : NULL;
+    struct rusage ru_prec;
+    getrusage(RUSAGE_THREAD, &ru_prec);
     for (it = 0; it < nt && it < max_ticks; it++) {
         if (dt_trame && it > 0) {
             struct timespec t_now;
@@ -518,6 +525,9 @@ fini:
             dt_trame[it - 1] = 1000. * (t_now.tv_sec - t_prec.tv_sec) + 1e-6 * (t_now.tv_nsec - t_prec.tv_nsec);
             t_prec = t_now;
             ins_trame[it - 1] = dsp->insn_count - ins_prec; ins_prec = dsp->insn_count;
+            { struct rusage ru; getrusage(RUSAGE_THREAD, &ru);
+              ru_trame[it - 1][0] = ru.ru_nvcsw - ru_prec.ru_nvcsw; ru_trame[it - 1][1] = ru.ru_nivcsw - ru_prec.ru_nivcsw;
+              ru_trame[it - 1][2] = (ru.ru_minflt + ru.ru_majflt) - (ru_prec.ru_minflt + ru_prec.ru_majflt); ru_prec = ru; }
         }
         if (pas > 0 && it % pas == 0) printf("EMPREINTE @%d : %016llx\n", it, (unsigned long long)empreinte(dsp));
         Tick *t = &ticks[it];
@@ -812,7 +822,7 @@ fini:
             int hors = 0;
             for (int k = 0; k < it; k++) hors += dt_trame[k] > 4.615;
             printf("REJEU CHRONO lentes :");
-            for (int k = 0; k < it; k++) if (dt_trame[k] > 4.615) printf(" %d:%.1fms/%lluk", k, dt_trame[k], (unsigned long long)(ins_trame[k] / 1000));
+            for (int k = 0; k < it; k++) if (dt_trame[k] > 4.615) printf(" %d:%.1fms/%lluk/vol%ld/inv%ld/pf%ld", k, dt_trame[k], (unsigned long long)(ins_trame[k] / 1000), ru_trame[k][0], ru_trame[k][1], ru_trame[k][2]);
             printf("\n");
             qsort(dt_trame, it, sizeof(double), cmp_double);
             printf("REJEU CHRONO trame : max %.3f ms, p99.9 %.3f, p99 %.3f, mediane %.3f ; %d/%d trames > 4.615 ms\n",
