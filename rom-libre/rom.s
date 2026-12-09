@@ -59,6 +59,34 @@ R_A_PM          .set    12
 CHECKSUM_DSP_TASK .set  33
 V_RPAGE         .set    2009h
 V_M             .set    2008h
+; Recherche FB (FCCH)
+FB_DSP_TASK     .set    5
+NDB_FB_DET      .set    NDB + 36        ; d_fb_det (0x08F8)
+NDB_SYNC_DEMOD  .set    NDB + 38        ; a_sync_demod : TOA, PM, ANGLE, SNR (0x08FA..)
+IMR_DMA         .set    4000h           ; INT10n, fin de transfert DMA2 (vecteur 30, bit 14)
+DMA_BUF         .set    0CCEh           ; AAD 099Ch octets dans l'API -> donnees 0800h + 04CEh
+FB_ECH_IT       .set    96              ; deux pages de 48 echantillons complexes par IT
+FB_SUITE        .set    100             ; echantillons consecutifs a Im(z[n] conj(z[n-1])) > 0
+FB_TRAMES       .set    14              ; trames de recherche au plus (le firmware lit 12 essais)
+V_SRE           .set    2030h           ; somme de Re(c) sur la suite (32 bits, adresse paire)
+V_SIM           .set    2032h           ; somme de Im(c)
+V_NUM           .set    2034h
+V_FB            .set    2036h           ; 1 : recherche en cours
+V_FB_TR         .set    2037h           ; trames depuis l'armement
+V_IDX           .set    2038h           ; rang de l'echantillon depuis l'armement
+V_RUN           .set    2039h
+V_DEB           .set    203Ah           ; rang du debut de la suite
+V_I             .set    203Bh
+V_Q             .set    203Ch
+V_PI            .set    203Dh
+V_PQ            .set    203Eh
+V_DEN           .set    203Fh
+V_TMP           .set    2040h
+V_NEG           .set    2041h
+V_RE            .set    2042h           ; Re(c) de l'echantillon (32 bits)
+V_PAGE_DMA      .set    2044h           ; prochaine page a lire (0 ou 1)
+FB_PAGE         .set    48              ; echantillons complexes par page
+FB_SAUT         .set    16              ; echantillons du debut de la suite hors de la somme (transitoire)
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
 debut:
@@ -67,7 +95,8 @@ debut:
         ST      #VERSION2, *(NDB_VERSION2)
         ST      #0, *(NDB_ERROR)
         STM     #0FFFFh, IFR            ; rien en attente
-        STM     #IMR_TRAME, IMR         ; seule l'IT trame
+        ST      #0, *(V_FB)
+        STM     #IMR_TRAME | IMR_DMA, IMR   ; IT trame et fin de DMA2
         RSBX    INTM
 boucle:
         IDLE    1
@@ -94,12 +123,29 @@ it_trame:
         AND     #1, A
         ST      #W_PAGE0, *(V_PAGE)
         ST      #R_PAGE0, *(V_RPAGE)
-        XC      2, ANEQ
+        BC      page0, AEQ              ; (pas de XC : ST #k, *(adr) fait 3 mots)
         ST      #W_PAGE1, *(V_PAGE)
-        XC      2, ANEQ
         ST      #R_PAGE1, *(V_RPAGE)
+page0:
+        ; recherche FB en cours : arret apres FB_TRAMES trames
+        LD      *(V_FB), A
+        BC      fb_pas_actif, AEQ
+        LD      *(V_FB_TR), A
+        ADD     #1, A
+        STL     A, *(V_FB_TR)
+        SUB     #FB_TRAMES, A
+        CC      fb_arreter, AGEQ
+fb_pas_actif:
+        ; FB : d_task_md == 5, (re)arme la recherche
+        LD      *(V_PAGE), A
+        ADD     #DB_TASK_MD, A
+        STLM    A, AR2
         NOP
         NOP
+        LD      *AR2, A
+        AND     #7FFFh, A
+        SUB     #FB_DSP_TASK, A
+        CC      fb_armer, AEQ
         ; checksum : d_task_md == 33
         LD      *(V_PAGE), A
         ADD     #DB_TASK_MD, A
@@ -427,6 +473,192 @@ cs_mot:
         ST      #CHECKSUM_DSP_TASK, *AR4
         RET
 
+; ---------------------------------------------------------------------------------------------
+; FB : recherche du FCCH (GSM 05.02 5.2.4 : 148 bits a 0, une sinusoide a +1625/24 kHz, soit
+; +pi/2 de phase par symbole). Le DMA2 livre le flux continu des echantillons (I, Q) ; pour
+; chacun, c = z[n] conj(z[n-1]). Sur le FCCH, Im(c) > 0 sur tout le burst ; sur des donnees
+; GMSK, le signe change au gre des bits. FB_SUITE echantillons de suite a Im(c) > 0 : FCCH.
+; Ecart de frequence : arg(c) - pi/2 ~ -Re(c)/Im(c), moyenne sur la suite ; ANGLE en fx1.15
+; (ANGLE_TO_FREQ du firmware : angle x 86208 / 65536 Hz, soit angle = 32768 x radians/symbole).
+; TOA : 23 + rang du debut de la suite depuis l'armement (le premier echantillon livre est le
+; debut de la trame qui suit la commande). PM : poids fort de la somme de Im(c), non calibre.
+; SNR : non mesure, 4000h.
+fb_armer:
+        ST      #1, *(V_FB)
+        ST      #0, *(V_FB_TR)
+        ST      #0, *(V_IDX)
+        ST      #0, *(V_RUN)
+        ST      #0, *(V_PI)
+        ST      #0, *(V_PQ)
+        ST      #0, *(V_PAGE_DMA)
+        ST      #0, *(NDB_FB_DET)
+        ; DMA2 (CAL207 11) et RIF (12), comme la ROM TI
+        ST      #4, *(V_TMP)
+        PORTW   *(V_TMP), 0F900h
+        ST      #7002h, *(V_TMP)
+        PORTW   *(V_TMP), 0FC20h        ; RAD : RIF RX
+        ST      #2, *(V_TMP)
+        PORTW   *(V_TMP), 0FC22h        ; RDPTH
+        ST      #099Ch, *(V_TMP)
+        PORTW   *(V_TMP), 0FC24h        ; AAD
+        ST      #00C0h, *(V_TMP)        ; ALGTH : 192 octets = 96 mots = une page de 48 echantillons ;
+                                        ; deux pages (DMA_BUF, DMA_BUF + 96), alternees
+        PORTW   *(V_TMP), 0FC26h
+        ST      #04A9h, *(V_TMP)        ; ENABLE, MAS, IRQ_MODE, DIRECTION (flux continu)
+        PORTW   *(V_TMP), 0FC28h
+        ST      #0, *(V_TMP)
+        PORTW   *(V_TMP), 0F900h
+        ST      #3CA0h, *(V_TMP)        ; SPCR : RRST a 0, le RIF se vide
+        PORTW   *(V_TMP), 0003h
+        ST      #5D22h, *(V_TMP)        ; SPCR : reception, DMA demasque
+        PORTW   *(V_TMP), 0003h
+        RET
+
+fb_arreter:
+        ST      #0, *(V_FB)
+        ST      #04A8h, *(V_TMP)        ; DMA2 sans ENABLE
+        PORTW   *(V_TMP), 0FC28h
+        RET
+
+; IT fin de DMA2 : 96 echantillons en DMA_BUF
+it_dma:
+        PSHM    ST0
+        PSHM    ST1
+        PSHM    AL
+        PSHM    AH
+        PSHM    AG
+        PSHM    BL
+        PSHM    BH
+        PSHM    BG
+        PSHM    T
+        PSHM    AR2
+        PSHM    AR3
+        SSBX    SXM
+        RSBX    OVM
+        RSBX    FRCT
+        PORTR   0FC28h, *(V_TMP)        ; lire DMA2_CTRL acquitte IRQ_STATE
+        LD      *(V_FB), A
+        BC      dma_fin, AEQ
+        ; une IT par page de 48 echantillons, les deux pages en alternance. Mesure sur le banc :
+        ; le CURRENT_PAGE relu dans DMA2_CTRL ne suit pas les pages livrees (lu a 0), on tient
+        ; donc la page soi-meme.
+fb_page:
+        LD      *(V_PAGE_DMA), A
+        STM     #DMA_BUF, AR2
+        XC      2, ANEQ
+        MAR     *+AR2(96)
+        NOP
+        STM     #FB_PAGE - 1, AR3
+fb_ech:
+        LD      *AR2+, A
+        SFTA    A, -4
+        STL     A, *(V_I)
+        LD      *AR2+, A
+        SFTA    A, -4
+        STL     A, *(V_Q)
+        LD      *(V_I), T
+        MPY     *(V_PI), A              ; I.pI
+        MPY     *(V_PQ), B              ; I.pQ
+        LD      *(V_Q), T
+        MAC     *(V_PQ), A              ; Re(c) = I.pI + Q.pQ
+        NEG     B
+        MAC     *(V_PI), B              ; Im(c) = Q.pI - I.pQ
+        DST     A, *(V_RE)
+        LD      *(V_I), A
+        STL     A, *(V_PI)
+        LD      *(V_Q), A
+        STL     A, *(V_PQ)
+        LD      *(V_IDX), A
+        ADD     #1, A
+        STL     A, *(V_IDX)
+        BC      fb_casse, BLEQ
+        LD      *(V_RUN), A
+        BC      fb_suite, ANEQ
+        LD      *(V_IDX), A
+        SUB     #1, A
+        STL     A, *(V_DEB)
+        LD      #0, A
+        DST     A, *(V_SRE)
+        DST     A, *(V_SIM)
+fb_suite:
+        LD      *(V_RUN), A
+        ADD     #1, A
+        STL     A, *(V_RUN)
+        SUB     #FB_SAUT, A
+        BC      fb_suivant, ALEQ        ; transitoire du debut : pas dans la somme
+        DADD    *(V_SIM), B
+        DST     B, *(V_SIM)
+        DLD     *(V_RE), A
+        DADD    *(V_SRE), A
+        DST     A, *(V_SRE)
+        LD      *(V_RUN), A
+        SUB     #FB_SUITE, A
+        BC      fb_trouve, AGEQ
+        B       fb_suivant
+; FCCH trouve : resultats dans a_sync_demod, d_fb_det = 1, DMA arrete
+fb_trouve:
+        ; angle = (-Sre << 15) / Sim, apres avoir ramene Sim sous 8000h
+        DLD     *(V_SRE), A
+        NEG     A
+        DST     A, *(V_NUM)
+        DLD     *(V_SIM), B
+fb_norm:
+        SUB     #1, 15, B               ; B - 8000h
+        BC      fb_norm_ok, BLT
+        ADD     #1, 15, B
+        SFTA    B, -1
+        DLD     *(V_NUM), A
+        SFTA    A, -1
+        DST     A, *(V_NUM)
+        B       fb_norm
+fb_norm_ok:
+        ADD     #1, 15, B
+        STL     B, *(V_DEN)
+        ST      #0, *(V_NEG)
+        DLD     *(V_NUM), A
+        BC      fb_pos, AGEQ
+        ST      #1, *(V_NEG)
+        NEG     A
+fb_pos:
+        SFTL    A, 15
+        STM     #V_DEN, AR2
+        RPT     #15
+        SUBC    *AR2, A
+        AND     #0FFFFh, A
+        LD      *(V_NEG), B
+        XC      1, BNEQ
+        NEG     A
+        STL     A, *(NDB_SYNC_DEMOD + 2)        ; ANGLE
+        LD      *(V_DEB), A
+        ADD     #23, A
+        STL     A, *(NDB_SYNC_DEMOD)            ; TOA
+        LD      *(V_SIM + 0), A                 ; poids fort de la somme de Im(c)
+        STL     A, *(NDB_SYNC_DEMOD + 1)        ; PM (non calibre)
+        ST      #4000h, *(NDB_SYNC_DEMOD + 3)   ; SNR (non mesure)
+        ST      #1, *(NDB_FB_DET)
+        CALL    fb_arreter
+        B       dma_fin
+fb_casse:
+        ST      #0, *(V_RUN)
+fb_suivant:
+        BANZ    fb_ech, *AR3-
+        LD      *(V_PAGE_DMA), A
+        XOR     #1, A
+        STL     A, *(V_PAGE_DMA)
+dma_fin:
+        POPM    AR3
+        POPM    AR2
+        POPM    T
+        POPM    BG
+        POPM    BH
+        POPM    BL
+        POPM    AG
+        POPM    AH
+        POPM    AL
+        POPM    ST1
+        POPM    ST0
+        RETE
+
 ; conv : A = u (0/1). Met a jour V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) et ecrit
 ; c(2k) = u(k)^u(k-3)^u(k-4), c(2k+1) = u(k)^u(k-1)^u(k-3)^u(k-4) en *AR4+.
 conv:
@@ -560,9 +792,14 @@ attente:
         B       it_trame                ; 28 : INT8, IT trame TPU
         NOP
         NOP
-        .loop   3                       ; 29 a 31
-        RETE
+        RETE                            ; 29
         NOP
         NOP
         NOP
-        .endloop
+        B       it_dma                  ; 30 : INT10n, fin de transfert DMA2
+        NOP
+        NOP
+        RETE                            ; 31
+        NOP
+        NOP
+        NOP
