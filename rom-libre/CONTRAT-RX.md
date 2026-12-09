@@ -61,7 +61,19 @@ La fin de transfert lève INT10n, vecteur 30, bit 14 de l'IMR. Les échantillons
     budget de 480 000 (380 906 avec 16 états et la métrique en sous-programme). Reste à
     gagner : adressage direct ou indirect au lieu des adresses absolues.
   - Non mesurés : ANGLE (0), SNR (4000h), PM (non calibré). TOA à 2 symboles près.
-- **NB** : à faire.
+- **NB** : fait (tâches descendantes 17 à 27, testé avec ALLC 24). Fenêtre de 151 échantillons,
+  corrélation sur les 16 symboles centraux de la séquence d'entraînement (TSC de `d_ctrl_system`),
+  canal de 4 coefficients, égaliseur de Viterbi à 8 états par demi-burst, 2 × 57 bits **décidés**
+  (pas de valeur souple), désentrelacement, Viterbi du code déroulé en papillons, FIRE, `a_cd`
+  (`[0]` 8000h ou 8040h, `[2]` bits codés corrigés, `[3..14]` les 23 octets).
+  - `nb` 8/8, `rx-xcch` 200/200, décalage de fenêtre 0 à 6 échantillons : 8/8.
+  - TOA = rang du canal + 3 : égal à celui de la ROM TI (début du burst + 2) pour un décalage de
+    1 à 6 ; à 0 la ROM libre rend 3, la TI 2.
+  - Sous bruit (`rx-bruit`, blocs justes sur 100) : 4,9 dB 88 contre 98 pour la TI, 3,0 dB 21
+    contre 57. C'est le prix de la décision dure ; les valeurs souples restent à faire.
+  - Coût : 285 179 cycles au plus (trame du 4e burst), budget 480 000.
+  - PM non calibré ; ANGLE 0 et SNR 4000h, non mesurés. Les bits de vol (stealing) ne sont pas lus.
+  - Non testé : les autres tâches (NP, DDL, ADL...), le TCH (FACCH, parole), le déchiffrement A5.
 
 Les tests `fb0`, `sb` et `nb` tournent sans bruit. `rx-bruit` mesurera la perte d'une
 démodulation dure par rapport au MLSE de la ROM TI.

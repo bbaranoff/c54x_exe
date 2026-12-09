@@ -97,11 +97,11 @@ SB_P            .set    31E0h           ; 48 energies, 32 bits
 SB_E            .set    3240h           ; 32 valeurs attendues (Re, Im)
 SB_PM           .set    3280h           ; 16 metriques de chemin, 32 bits
 SB_NPM          .set    32A0h
-SB_HIST         .set    32C0h           ; un mot de decisions par pas (50 au plus)
+SB_HIST         .set    3500h           ; un mot de decisions par pas (228 au plus)
 SB_CODE         .set    3300h           ; 78 bits codes
 SB_A            .set    3380h           ; sequence d'entrainement, 64 mots +1 / -1
 SB_CT           .set    3400h           ; sorties du codeur par v : 32 mots c(2k), 32 mots c(2k+1)
-SB_SEG          .set    33C0h           ; bits decides par un passage de Viterbi (50 au plus)
+SB_SEG          .set    3600h           ; bits decides par un passage de Viterbi (228 au plus)
 V_SB_RPAGE      .set    2070h           ; page R de la commande
 V_M0            .set    2071h
 V_BEST          .set    2072h           ; 32 bits
@@ -123,6 +123,17 @@ V_CRC           .set    2084h
 V_PMSRC         .set    2086h           ; metriques du pas precedent
 V_PMDST         .set    2087h           ; metriques du pas en cours
 V_NST           .set    2085h           ; etats du Viterbi : 8 (egaliseur) ou 16 (code)
+; Lecture d'un bloc xCCH (NB) : BCCH, CCCH, SDCCH, SACCH descendants
+NB_N            .set    151             ; echantillons complexes de la fenetre (ALGTH 025Ch octets)
+NB_BITS         .set    3800h           ; 4 bursts de 114 bits decides
+NB_C            .set    3A00h           ; 456 bits desentrelaces
+NB_D            .set    20A0h           ; distance de la paire recue aux 4 sorties du codeur
+NDB_A_CD        .set    NDB + 254       ; 3 mots d'en-tete puis 23 octets, deux par mot
+DB_CTRL_SYSTEM  .set    16              ; bits 0..2 : TSC
+V_NB_BURST      .set    2088h
+V_NB_TSC        .set    2089h
+V_NB_TACHE      .set    208Ah
+V_NB_DST        .set    208Bh
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
 debut:
@@ -192,6 +203,20 @@ fb_pas_actif:
         AND     #7FFFh, A
         SUB     #SB_DSP_TASK, A
         CC      sb_armer, AEQ
+; bloc xCCH descendant : d_task_d de 17 (NBN) a 27 (ADL), arme la fenetre NB
+        LD      *(V_PAGE), A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #7FFFh, A
+        STL     A, *(V_NB_TACHE)
+        SUB     #17, A
+        BC      pas_nb, ALT
+        SUB     #11, A
+        BC      pas_nb, AGEQ
+        CALL    nb_armer
+pas_nb:
         ; checksum : d_task_md == 33
         LD      *(V_PAGE), A
         ADD     #DB_TASK_MD, A
@@ -590,6 +615,8 @@ it_dma:
         BC      dma_fin, AEQ
         SUB     #2, A
         BC      sb_traiter, AEQ         ; V_FB = 2 : fenetre SB
+        SUB     #1, A
+        BC      nb_traiter, AEQ         ; V_FB = 3 : fenetre NB
         ; une IT par page de 48 echantillons, les deux pages en alternance. Mesure sur le banc :
         ; le CURRENT_PAGE relu dans DMA2_CTRL ne suit pas les pages livrees (lu a 0), on tient
         ; donc la page soi-meme.
@@ -734,6 +761,7 @@ dma_fin:
 ;     (a 2 symboles pres). PM : poids fort de l'energie du canal, non calibre. ANGLE : 0, non
 ;     mesure. SNR : 4000h, non mesure.
 sb_armer:
+        ST      #02FCh, *(V_XR)         ; ALGTH : 764 octets = 191 echantillons complexes
         ST      #2, *(V_FB)
         ST      #0, *(V_FB_TR)
         LD      *(V_RPAGE), A
@@ -743,6 +771,7 @@ sb_armer:
         NOP
         NOP
         ST      #0100h, *AR2
+fen_ports:
         ST      #4, *(V_TMP)
         PORTW   *(V_TMP), 0F900h
         ST      #7002h, *(V_TMP)
@@ -751,7 +780,8 @@ sb_armer:
         PORTW   *(V_TMP), 0FC22h        ; RDPTH
         ST      #099Ch, *(V_TMP)
         PORTW   *(V_TMP), 0FC24h        ; AAD
-        ST      #02FCh, *(V_TMP)        ; ALGTH : 764 octets = 191 echantillons complexes
+        LD      *(V_XR), A
+        STL     A, *(V_TMP)
         PORTW   *(V_TMP), 0FC26h
         ST      #04ADh, *(V_TMP)        ; ENABLE, ONE_SHOT, MAS, IRQ_MODE, DIRECTION
         PORTW   *(V_TMP), 0FC28h
@@ -776,52 +806,7 @@ sb_traiter:
 sb_page_ok:
         STM     #SB_R, AR3
         STM     #SB_N - 1, AR4
-        ST      #0, *(V_NS)
-sb_rot:
-        LD      *AR2+, A
-        SFTA    A, -6
-        STL     A, *(V_I)
-        LD      *AR2+, A
-        SFTA    A, -6
-        STL     A, *(V_Q)
-        LD      *(V_NS), A
-        AND     #3, A
-        BC      sb_r0, AEQ
-        SUB     #1, A
-        BC      sb_r1, AEQ
-        SUB     #1, A
-        BC      sb_r2, AEQ
-        LD      *(V_Q), A               ; n = 3 mod 4 : (-Q, I)
-        NEG     A
-        STL     A, *AR3+
-        LD      *(V_I), A
-        STL     A, *AR3+
-        B       sb_rn
-sb_r0:
-        LD      *(V_I), A               ; (I, Q)
-        STL     A, *AR3+
-        LD      *(V_Q), A
-        STL     A, *AR3+
-        B       sb_rn
-sb_r1:
-        LD      *(V_Q), A               ; (Q, -I)
-        STL     A, *AR3+
-        LD      *(V_I), A
-        NEG     A
-        STL     A, *AR3+
-        B       sb_rn
-sb_r2:
-        LD      *(V_I), A               ; (-I, -Q)
-        NEG     A
-        STL     A, *AR3+
-        LD      *(V_Q), A
-        NEG     A
-        STL     A, *AR3+
-sb_rn:
-        LD      *(V_NS), A
-        ADD     #1, A
-        STL     A, *(V_NS)
-        BANZ    sb_rot, *AR4-
+        CALL    derot
         ; 2. correlations
         STM     #SB_A, AR2
         RPT     #63
@@ -871,83 +856,8 @@ sb_p:
         MAR     *+AR3(2)
         BANZ    sb_p, *AR0-
         ; 3. fenetre de 5 coefficients de plus grande energie
-        LD      #0, A
-        DST     A, *(V_BEST)
-        ST      #0, *(V_M0)
-        ST      #0, *(V_NS)
-        ST      #SB_P, *(V_PTR)
-        STM     #43, AR0
-sb_f:
-        LD      *(V_PTR), A
-        STLM    A, AR2
-        NOP
-        NOP
-        DLD     *AR2, A
-        MAR     *+AR2(2)
-        DADD    *AR2, A
-        MAR     *+AR2(2)
-        DADD    *AR2, A
-        MAR     *+AR2(2)
-        DADD    *AR2, A
-        DLD     *(V_BEST), B
-        SUB     A, B                    ; meilleure - celle-ci
-        BC      sb_f_n, BGEQ
-        DST     A, *(V_BEST)
-        LD      *(V_NS), A
-        STL     A, *(V_M0)
-sb_f_n:
-        LD      *(V_PTR), A
-        ADD     #2, A
-        STL     A, *(V_PTR)
-        LD      *(V_NS), A
-        ADD     #1, A
-        STL     A, *(V_NS)
-        BANZ    sb_f, *AR0-
-        ; valeurs attendues : E[v] = somme h[i] a(i), a(i) = 1 - 2 bit i de v
-        LD      *(V_M0), A
-        SFTL    A, 1
-        ADD     #SB_C, A
-        STLM    A, AR2
-        STM     #3, AR0
-        LD      #0, A
-        LD      #0, B
-sb_e0:
-        ADD     *AR2+, A
-        ADD     *AR2+, B
-        BANZ    sb_e0, *AR0-
-        STL     A, *(SB_E)
-        STL     B, *(SB_E + 1)
-        MAR     *+AR2(-8)               ; retour sur h[0]
-        ST      #1, *(V_STEP)
-        STM     #3, AR5
-sb_ei:
-        STM     #SB_E, AR3
-        LD      *(V_STEP), A
-        SFTL    A, 1
-        ADD     #SB_E, A
-        STLM    A, AR4
-        LD      *(V_STEP), A
-        SUB     #1, A
-        STLM    A, AR0
-        NOP
-        NOP
-sb_ev:
-        LD      *AR2+, A                ; Re h[i]
-        SFTA    A, 1
-        NEG     A
-        ADD     *AR3+, A
-        STL     A, *AR4+
-        LD      *AR2-, A                ; Im h[i]
-        SFTA    A, 1
-        NEG     A
-        ADD     *AR3+, A
-        STL     A, *AR4+
-        BANZ    sb_ev, *AR0-
-        MAR     *+AR2(2)
-        LD      *(V_STEP), A
-        SFTL    A, 1
-        STL     A, *(V_STEP)
-        BANZ    sb_ei, *AR5-
+        ST      #43, *(V_CNT)
+        CALL    canal
         ; 4. premier demi-burst : depart a l'echantillon m0, 43 pas, bits 2..40
         LD      *(V_M0), A
         SFTL    A, 1
@@ -1061,6 +971,756 @@ sb_m4:
         BANZ    sb_m4, *AR0-
         STL     B, *AR4+
         B       dma_fin
+
+; ---------------------------------------------------------------------------------------------
+; NB : lecture d'un bloc xCCH (GSM 05.02 5.2.3, 05.03 4.1). Une fenetre de 151 echantillons par
+; burst, quatre bursts par bloc (d_burst_d 0..3).
+;  1. cadrage et derotation, comme pour le SB.
+;  2. correlation avec les 16 symboles centraux de la sequence d'entrainement (TSC de
+;     d_ctrl_system) : C[k] = (1/16) somme r[61 + k + n] a[n], n = 5..20, k = 0..10.
+;  3. les 4 coefficients consecutifs de plus grande energie : canal h[0..3], le symbole s du burst
+;     est vu a l'echantillon s + m0.
+;  4. egaliseur de Viterbi a 8 etats sur chaque demi-burst (depart libre) : symboles 0..64 puis
+;     84..147 ; 2 x 57 bits DECIDES (pas de valeur souple) ranges par burst.
+;  5. au 4e burst : desentrelacement (c(k) = burst k mod 4, rang 2 (49 k mod 57) + (k mod 8) / 4),
+;     Viterbi du code convolutif (456 -> 228, depart et arrivee a l'etat 0) deroule en 8 papillons,
+;     controle FIRE g(D) = D^40+D^26+D^23+D^17+D^3+1 (reste inverse), puis a_cd : [0] B_BLUD et
+;     FIRE1 en cas d'erreur, [2] nombre de bits codes corriges, [3..14] les 23 octets.
+;  6. dans la page R de la commande : d_task_d, d_burst_d, a_serv_demod (TOA : rang de la fenetre
+;     de canal + 3, soit le debut du burst + 2 comme la ROM TI ; PM non calibre ; ANGLE 0 et SNR 4000h, non mesures).
+nb_armer:
+        ST      #3, *(V_FB)
+        ST      #0, *(V_FB_TR)
+        LD      *(V_RPAGE), A
+        STL     A, *(V_SB_RPAGE)
+        LD      *(V_PAGE), A
+        ADD     #1, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #3, A
+        STL     A, *(V_NB_BURST)
+        MAR     *+AR2(DB_CTRL_SYSTEM - 1)
+        LD      *AR2, A
+        AND     #7, A
+        STL     A, *(V_NB_TSC)
+        ST      #025Ch, *(V_XR)         ; ALGTH : 604 octets = 151 echantillons complexes
+        B       fen_ports
+
+nb_traiter:
+        ST      #0, *(V_FB)
+        STM     #SB_R + 2 * NB_N, AR3   ; au-dela de la fenetre : zero (fin du second demi-burst)
+        RPTZ    A, #25
+        STL     A, *AR3+
+        STM     #DMA_BUF, AR2
+        LD      *(V_TMP), A
+        AND     #10h, A
+        BC      nb_page_ok, ANEQ
+        STM     #DMA_BUF + 2 * NB_N, AR2
+nb_page_ok:
+        STM     #SB_R, AR3
+        STM     #NB_N - 1, AR4
+        CALL    derot
+        ; 2. correlations
+        LD      *(V_NB_TSC), A
+        SFTL    A, 4
+        ADD     #tab_tsc, A
+        STM     #SB_A, AR3
+        RPT     #15
+        READA   *AR3+
+        ST      #SB_R + 2 * 66, *(V_PTR)
+        STM     #SB_C, AR4
+        STM     #10, AR5
+nb_cm:
+        LD      *(V_PTR), A
+        STLM    A, AR2
+        STM     #SB_A, AR3
+        STM     #15, AR0
+        LD      #0, A
+        LD      #0, B
+nb_cn:
+        LD      *AR3+, T
+        MAC     *AR2+, A
+        MAC     *AR2+, B
+        BANZ    nb_cn, *AR0-
+        SFTA    A, -4
+        STL     A, *AR4+
+        SFTA    B, -4
+        STL     B, *AR4+
+        LD      *(V_PTR), A
+        ADD     #2, A
+        STL     A, *(V_PTR)
+        BANZ    nb_cm, *AR5-
+        STM     #SB_C, AR2
+        STM     #SB_P, AR3
+        STM     #10, AR0
+nb_p:
+        LD      *AR2, T
+        MPY     *AR2+, A
+        LD      *AR2, T
+        MAC     *AR2+, A
+        DST     A, *AR3
+        MAR     *+AR3(2)
+        BANZ    nb_p, *AR0-
+        ; 3. canal
+        ST      #7, *(V_CNT)
+        CALL    canal
+        ; 4. premier demi-burst : echantillon m0, 65 pas, symboles 0..64 ; e[0..56] = s[3..59]
+        LD      *(V_NB_BURST), T
+        MPY     #114, A
+        ADD     #NB_BITS, A
+        STL     A, *(V_NB_DST)
+        LD      *(V_M0), A
+        SFTL    A, 1
+        ADD     #SB_R, A
+        STL     A, *(V_PTR)
+        ST      #65, *(V_NSTEP)
+        ST      #0, *(V_MODE)
+        ST      #8, *(V_NST)
+        CALL    sb_viterbi
+        LD      *(V_NB_DST), A
+        STLM    A, AR3
+        STM     #SB_SEG + 3, AR2
+        STM     #56, AR0
+nb_c1:
+        LD      *AR2+, A
+        STL     A, *AR3+
+        BANZ    nb_c1, *AR0-
+        ; second demi-burst : echantillon m0 + 84, 64 pas, symboles 84..147 ; e[57..113] = s[88..144]
+        LD      *(V_M0), A
+        ADD     #84, A
+        SFTL    A, 1
+        ADD     #SB_R, A
+        STL     A, *(V_PTR)
+        ST      #64, *(V_NSTEP)
+        CALL    sb_viterbi
+        LD      *(V_NB_DST), A
+        ADD     #57, A
+        STLM    A, AR3
+        STM     #SB_SEG + 4, AR2
+        STM     #56, AR0
+nb_c2:
+        LD      *AR2+, A
+        STL     A, *AR3+
+        BANZ    nb_c2, *AR0-
+        ; 6. page R de la commande
+        LD      *(V_SB_RPAGE), A
+        STLM    A, AR4
+        NOP
+        NOP
+        LD      *(V_NB_TACHE), A
+        STL     A, *AR4+                ; d_task_d
+        LD      *(V_NB_BURST), A
+        STL     A, *AR4+                ; d_burst_d
+        MAR     *+AR4(6)
+        LD      *(V_M0), A
+        ADD     #3, A                   ; convention de la ROM TI : debut du burst + 2
+        STL     A, *AR4+                ; a_serv_demod : TOA
+        LD      *(V_BEST), A
+        STL     A, *AR4+                ; PM (non calibre)
+        ST      #0, *AR4+               ; ANGLE (non mesure)
+        ST      #4000h, *AR4+           ; SNR (non mesure)
+        LD      *(V_NB_BURST), A
+        SUB     #3, A
+        BC      dma_fin, ANEQ
+        ; 5. desentrelacement
+        ST      #0, *(V_NS)             ; k
+        ST      #0, *(V_S)              ; 49 k mod 57
+        STM     #NB_C, AR3
+        STM     #455, AR4
+nb_des:
+        LD      *(V_NS), A
+        AND     #3, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        LD      *(V_S), B
+        SFTL    B, 1
+        ADD     B, A
+        LD      *(V_NS), B
+        AND     #4, B
+        SFTL    B, -2
+        ADD     B, A
+        ADD     #NB_BITS, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        STL     A, *AR3+
+        LD      *(V_NS), A
+        ADD     #1, A
+        STL     A, *(V_NS)
+        LD      *(V_S), A
+        ADD     #49, A
+        SUB     #57, A
+        BC      nb_des_p, AGEQ
+        ADD     #57, A
+nb_des_p:
+        STL     A, *(V_S)
+        BANZ    nb_des, *AR4-
+        ; Viterbi du code : metriques sur 16 bits, etat 0 a 0, les autres a 1000. Pour les etats
+        ; 2i et 2i+1 (predecesseurs i et i+8), avec d = distance de la paire recue a la sortie
+        ; c(2i) du codeur : m(2i) = min(m(i) + d, m(i+8) + 2 - d), m(2i+1) = min(m(i) + 2 - d,
+        ; m(i+8) + d). Le bit de l'etat dans le mot de decisions : 1 si le predecesseur est i+8.
+        STM     #SB_PM, AR2
+        ST      #0, *AR2+
+        STM     #14, AR0
+nb_vi:
+        ST      #1000, *AR2+
+        BANZ    nb_vi, *AR0-
+        STM     #NB_C, AR3
+        STM     #SB_HIST, AR5
+        STM     #113, AR4               ; 114 fois deux pas
+nb_vpas:
+        LD      *AR3+, A
+        STL     A, *(V_XR)
+        LD      *AR3+, B
+        ADD     B, A
+        STL     A, *(NB_D)
+        NEG     A
+        ADD     #2, A
+        STL     A, *(NB_D + 3)
+        LD      #1, A
+        SUB     B, A
+        ADD     *(V_XR), A
+        STL     A, *(NB_D + 1)
+        NEG     A
+        ADD     #2, A
+        STL     A, *(NB_D + 2)
+        ST      #0, *AR5
+        LD      *(SB_PM + 0), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_PM + 8), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_NPM + 0)
+        SUB     B, A
+        BC      nbv0_0, ALEQ
+        STL     B, *(SB_NPM + 0)
+        ORM     #1, *AR5
+nbv0_0:
+        LD      *(SB_PM + 0), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_PM + 8), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_NPM + 1)
+        SUB     B, A
+        BC      nbv0_1, ALEQ
+        STL     B, *(SB_NPM + 1)
+        ORM     #2, *AR5
+nbv0_1:
+        LD      *(SB_PM + 1), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_PM + 9), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_NPM + 2)
+        SUB     B, A
+        BC      nbv0_2, ALEQ
+        STL     B, *(SB_NPM + 2)
+        ORM     #4, *AR5
+nbv0_2:
+        LD      *(SB_PM + 1), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_PM + 9), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_NPM + 3)
+        SUB     B, A
+        BC      nbv0_3, ALEQ
+        STL     B, *(SB_NPM + 3)
+        ORM     #8, *AR5
+nbv0_3:
+        LD      *(SB_PM + 2), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_PM + 10), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_NPM + 4)
+        SUB     B, A
+        BC      nbv0_4, ALEQ
+        STL     B, *(SB_NPM + 4)
+        ORM     #16, *AR5
+nbv0_4:
+        LD      *(SB_PM + 2), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_PM + 10), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_NPM + 5)
+        SUB     B, A
+        BC      nbv0_5, ALEQ
+        STL     B, *(SB_NPM + 5)
+        ORM     #32, *AR5
+nbv0_5:
+        LD      *(SB_PM + 3), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_PM + 11), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_NPM + 6)
+        SUB     B, A
+        BC      nbv0_6, ALEQ
+        STL     B, *(SB_NPM + 6)
+        ORM     #64, *AR5
+nbv0_6:
+        LD      *(SB_PM + 3), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_PM + 11), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_NPM + 7)
+        SUB     B, A
+        BC      nbv0_7, ALEQ
+        STL     B, *(SB_NPM + 7)
+        ORM     #128, *AR5
+nbv0_7:
+        LD      *(SB_PM + 4), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_PM + 12), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_NPM + 8)
+        SUB     B, A
+        BC      nbv0_8, ALEQ
+        STL     B, *(SB_NPM + 8)
+        ORM     #256, *AR5
+nbv0_8:
+        LD      *(SB_PM + 4), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_PM + 12), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_NPM + 9)
+        SUB     B, A
+        BC      nbv0_9, ALEQ
+        STL     B, *(SB_NPM + 9)
+        ORM     #512, *AR5
+nbv0_9:
+        LD      *(SB_PM + 5), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_PM + 13), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_NPM + 10)
+        SUB     B, A
+        BC      nbv0_10, ALEQ
+        STL     B, *(SB_NPM + 10)
+        ORM     #1024, *AR5
+nbv0_10:
+        LD      *(SB_PM + 5), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_PM + 13), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_NPM + 11)
+        SUB     B, A
+        BC      nbv0_11, ALEQ
+        STL     B, *(SB_NPM + 11)
+        ORM     #2048, *AR5
+nbv0_11:
+        LD      *(SB_PM + 6), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_PM + 14), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_NPM + 12)
+        SUB     B, A
+        BC      nbv0_12, ALEQ
+        STL     B, *(SB_NPM + 12)
+        ORM     #4096, *AR5
+nbv0_12:
+        LD      *(SB_PM + 6), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_PM + 14), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_NPM + 13)
+        SUB     B, A
+        BC      nbv0_13, ALEQ
+        STL     B, *(SB_NPM + 13)
+        ORM     #8192, *AR5
+nbv0_13:
+        LD      *(SB_PM + 7), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_PM + 15), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_NPM + 14)
+        SUB     B, A
+        BC      nbv0_14, ALEQ
+        STL     B, *(SB_NPM + 14)
+        ORM     #16384, *AR5
+nbv0_14:
+        LD      *(SB_PM + 7), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_PM + 15), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_NPM + 15)
+        SUB     B, A
+        BC      nbv0_15, ALEQ
+        STL     B, *(SB_NPM + 15)
+        ORM     #32768, *AR5
+nbv0_15:
+        MAR     *AR5+
+        LD      *AR3+, A
+        STL     A, *(V_XR)
+        LD      *AR3+, B
+        ADD     B, A
+        STL     A, *(NB_D)
+        NEG     A
+        ADD     #2, A
+        STL     A, *(NB_D + 3)
+        LD      #1, A
+        SUB     B, A
+        ADD     *(V_XR), A
+        STL     A, *(NB_D + 1)
+        NEG     A
+        ADD     #2, A
+        STL     A, *(NB_D + 2)
+        ST      #0, *AR5
+        LD      *(SB_NPM + 0), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_NPM + 8), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_PM + 0)
+        SUB     B, A
+        BC      nbv1_0, ALEQ
+        STL     B, *(SB_PM + 0)
+        ORM     #1, *AR5
+nbv1_0:
+        LD      *(SB_NPM + 0), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_NPM + 8), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_PM + 1)
+        SUB     B, A
+        BC      nbv1_1, ALEQ
+        STL     B, *(SB_PM + 1)
+        ORM     #2, *AR5
+nbv1_1:
+        LD      *(SB_NPM + 1), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_NPM + 9), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_PM + 2)
+        SUB     B, A
+        BC      nbv1_2, ALEQ
+        STL     B, *(SB_PM + 2)
+        ORM     #4, *AR5
+nbv1_2:
+        LD      *(SB_NPM + 1), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_NPM + 9), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_PM + 3)
+        SUB     B, A
+        BC      nbv1_3, ALEQ
+        STL     B, *(SB_PM + 3)
+        ORM     #8, *AR5
+nbv1_3:
+        LD      *(SB_NPM + 2), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_NPM + 10), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_PM + 4)
+        SUB     B, A
+        BC      nbv1_4, ALEQ
+        STL     B, *(SB_PM + 4)
+        ORM     #16, *AR5
+nbv1_4:
+        LD      *(SB_NPM + 2), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_NPM + 10), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_PM + 5)
+        SUB     B, A
+        BC      nbv1_5, ALEQ
+        STL     B, *(SB_PM + 5)
+        ORM     #32, *AR5
+nbv1_5:
+        LD      *(SB_NPM + 3), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_NPM + 11), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_PM + 6)
+        SUB     B, A
+        BC      nbv1_6, ALEQ
+        STL     B, *(SB_PM + 6)
+        ORM     #64, *AR5
+nbv1_6:
+        LD      *(SB_NPM + 3), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_NPM + 11), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_PM + 7)
+        SUB     B, A
+        BC      nbv1_7, ALEQ
+        STL     B, *(SB_PM + 7)
+        ORM     #128, *AR5
+nbv1_7:
+        LD      *(SB_NPM + 4), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_NPM + 12), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_PM + 8)
+        SUB     B, A
+        BC      nbv1_8, ALEQ
+        STL     B, *(SB_PM + 8)
+        ORM     #256, *AR5
+nbv1_8:
+        LD      *(SB_NPM + 4), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_NPM + 12), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_PM + 9)
+        SUB     B, A
+        BC      nbv1_9, ALEQ
+        STL     B, *(SB_PM + 9)
+        ORM     #512, *AR5
+nbv1_9:
+        LD      *(SB_NPM + 5), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_NPM + 13), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_PM + 10)
+        SUB     B, A
+        BC      nbv1_10, ALEQ
+        STL     B, *(SB_PM + 10)
+        ORM     #1024, *AR5
+nbv1_10:
+        LD      *(SB_NPM + 5), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_NPM + 13), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_PM + 11)
+        SUB     B, A
+        BC      nbv1_11, ALEQ
+        STL     B, *(SB_PM + 11)
+        ORM     #2048, *AR5
+nbv1_11:
+        LD      *(SB_NPM + 6), A
+        ADD     *(NB_D + 3), A
+        LD      *(SB_NPM + 14), B
+        ADD     *(NB_D + 0), B
+        STL     A, *(SB_PM + 12)
+        SUB     B, A
+        BC      nbv1_12, ALEQ
+        STL     B, *(SB_PM + 12)
+        ORM     #4096, *AR5
+nbv1_12:
+        LD      *(SB_NPM + 6), A
+        ADD     *(NB_D + 0), A
+        LD      *(SB_NPM + 14), B
+        ADD     *(NB_D + 3), B
+        STL     A, *(SB_PM + 13)
+        SUB     B, A
+        BC      nbv1_13, ALEQ
+        STL     B, *(SB_PM + 13)
+        ORM     #8192, *AR5
+nbv1_13:
+        LD      *(SB_NPM + 7), A
+        ADD     *(NB_D + 2), A
+        LD      *(SB_NPM + 15), B
+        ADD     *(NB_D + 1), B
+        STL     A, *(SB_PM + 14)
+        SUB     B, A
+        BC      nbv1_14, ALEQ
+        STL     B, *(SB_PM + 14)
+        ORM     #16384, *AR5
+nbv1_14:
+        LD      *(SB_NPM + 7), A
+        ADD     *(NB_D + 1), A
+        LD      *(SB_NPM + 15), B
+        ADD     *(NB_D + 2), B
+        STL     A, *(SB_PM + 15)
+        SUB     B, A
+        BC      nbv1_15, ALEQ
+        STL     B, *(SB_PM + 15)
+        ORM     #32768, *AR5
+nbv1_15:
+        MAR     *AR5+
+        BANZ    nb_vpas, *AR4-
+        ST      #228, *(V_NSTEP)
+        ST      #1, *(V_MODE)
+        ST      #16, *(V_NST)
+        CALL    sbv_remontee
+        ; FIRE : division de u(0..223) par g ; le reste, ajoute a la parite recue, vaut 40 uns
+        STM     #SB_SEG, AR2
+        STM     #V_U, AR3
+        STM     #223, AR0
+nb_cp:
+        LD      *AR2+, A
+        STL     A, *AR3+
+        BANZ    nb_cp, *AR0-
+        STM     #V_U, AR2
+        STM     #183, AR3
+nb_div:
+        LD      *AR2, A
+        BC      nb_div_suite, AEQ
+        XORM    #1, *AR2(14)
+        XORM    #1, *AR2(17)
+        XORM    #1, *AR2(23)
+        XORM    #1, *AR2(37)
+        XORM    #1, *AR2(40)
+nb_div_suite:
+        MAR     *AR2+
+        BANZ    nb_div, *AR3-
+        STM     #V_U + 184, AR2
+        LD      #0, A
+        STM     #39, AR0
+nb_fs:
+        ADD     *AR2+, A
+        BANZ    nb_fs, *AR0-
+        SUB     #40, A
+        ST      #8000h, *(V_CRC)        ; B_BLUD
+        BC      nb_fire_ok, AEQ
+        ST      #8040h, *(V_CRC)        ; B_FIRE1 : erreur
+nb_fire_ok:
+        STM     #SB_SEG + 184, AR2      ; le 24e octet n'existe pas
+        RPTZ    A, #7
+        STL     A, *AR2+
+        STM     #NDB_A_CD, AR4
+        LD      *(V_CRC), A
+        STL     A, *AR4+
+        ST      #0, *AR4+
+        LD      *(SB_PM), A
+        STL     A, *AR4+                ; bits codes corriges
+        STM     #SB_SEG + 15, AR2       ; u(16 w + b) en bit b du mot w
+        STM     #11, AR3
+nb_w:
+        LD      #0, B
+        STM     #15, AR0
+nb_wb:
+        SFTL    B, 1
+        OR      *AR2-, B
+        BANZ    nb_wb, *AR0-
+        STL     B, *AR4+
+        MAR     *+AR2(32)
+        BANZ    nb_w, *AR3-
+        B       dma_fin
+
+; derot : AR2 fenetre (I, Q), AR3 sortie, AR4 nombre d'echantillons - 1. r[n] = (z[n] >> 6) (-j)^n
+derot:
+        ST      #0, *(V_NS)
+sb_rot:
+        LD      *AR2+, A
+        SFTA    A, -6
+        STL     A, *(V_I)
+        LD      *AR2+, A
+        SFTA    A, -6
+        STL     A, *(V_Q)
+        LD      *(V_NS), A
+        AND     #3, A
+        BC      sb_r0, AEQ
+        SUB     #1, A
+        BC      sb_r1, AEQ
+        SUB     #1, A
+        BC      sb_r2, AEQ
+        LD      *(V_Q), A               ; n = 3 mod 4 : (-Q, I)
+        NEG     A
+        STL     A, *AR3+
+        LD      *(V_I), A
+        STL     A, *AR3+
+        B       sb_rn
+sb_r0:
+        LD      *(V_I), A               ; (I, Q)
+        STL     A, *AR3+
+        LD      *(V_Q), A
+        STL     A, *AR3+
+        B       sb_rn
+sb_r1:
+        LD      *(V_Q), A               ; (Q, -I)
+        STL     A, *AR3+
+        LD      *(V_I), A
+        NEG     A
+        STL     A, *AR3+
+        B       sb_rn
+sb_r2:
+        LD      *(V_I), A               ; (-I, -Q)
+        NEG     A
+        STL     A, *AR3+
+        LD      *(V_Q), A
+        NEG     A
+        STL     A, *AR3+
+sb_rn:
+        LD      *(V_NS), A
+        ADD     #1, A
+        STL     A, *(V_NS)
+        BANZ    sb_rot, *AR4-
+        RET
+
+; canal : V_CNT + 1 fenetres de 4 coefficients parmi les energies SB_P ; rend V_M0, V_BEST et la table
+; SB_E des valeurs attendues : E[v] = somme h[i] a(i), a(i) = 1 - 2 bit i de v
+canal:
+        LD      #0, A
+        DST     A, *(V_BEST)
+        ST      #0, *(V_M0)
+        ST      #0, *(V_NS)
+        ST      #SB_P, *(V_PTR)
+        LD      *(V_CNT), A
+        STLM    A, AR0
+        NOP
+        NOP
+sb_f:
+        LD      *(V_PTR), A
+        STLM    A, AR2
+        NOP
+        NOP
+        DLD     *AR2, A
+        MAR     *+AR2(2)
+        DADD    *AR2, A
+        MAR     *+AR2(2)
+        DADD    *AR2, A
+        MAR     *+AR2(2)
+        DADD    *AR2, A
+        DLD     *(V_BEST), B
+        SUB     A, B                    ; meilleure - celle-ci
+        BC      sb_f_n, BGEQ
+        DST     A, *(V_BEST)
+        LD      *(V_NS), A
+        STL     A, *(V_M0)
+sb_f_n:
+        LD      *(V_PTR), A
+        ADD     #2, A
+        STL     A, *(V_PTR)
+        LD      *(V_NS), A
+        ADD     #1, A
+        STL     A, *(V_NS)
+        BANZ    sb_f, *AR0-
+        ; valeurs attendues : E[v] = somme h[i] a(i), a(i) = 1 - 2 bit i de v
+        LD      *(V_M0), A
+        SFTL    A, 1
+        ADD     #SB_C, A
+        STLM    A, AR2
+        STM     #3, AR0
+        LD      #0, A
+        LD      #0, B
+sb_e0:
+        ADD     *AR2+, A
+        ADD     *AR2+, B
+        BANZ    sb_e0, *AR0-
+        STL     A, *(SB_E)
+        STL     B, *(SB_E + 1)
+        MAR     *+AR2(-8)               ; retour sur h[0]
+        ST      #1, *(V_STEP)
+        STM     #3, AR5
+sb_ei:
+        STM     #SB_E, AR3
+        LD      *(V_STEP), A
+        SFTL    A, 1
+        ADD     #SB_E, A
+        STLM    A, AR4
+        LD      *(V_STEP), A
+        SUB     #1, A
+        STLM    A, AR0
+        NOP
+        NOP
+sb_ev:
+        LD      *AR2+, A                ; Re h[i]
+        SFTA    A, 1
+        NEG     A
+        ADD     *AR3+, A
+        STL     A, *AR4+
+        LD      *AR2-, A                ; Im h[i]
+        SFTA    A, 1
+        NEG     A
+        ADD     *AR3+, A
+        STL     A, *AR4+
+        BANZ    sb_ev, *AR0-
+        MAR     *+AR2(2)
+        LD      *(V_STEP), A
+        SFTL    A, 1
+        STL     A, *(V_STEP)
+        BANZ    sb_ei, *AR5-
+        RET
 
 ; Metrique d'une branche, en ligne dans la boucle : A = v (0..2 V_NST - 1) ; rend en A
 ; pm[v >> 1] + metrique de branche.
@@ -1223,6 +1883,7 @@ sbv_suiv:
         STL     A, *(V_CNT)
         BC      sbv_pas, AGT
         ; remontee
+sbv_remontee:
         ST      #0, *(V_S)
         LD      *(V_MODE), A
         BC      sbv_tb, ANEQ
@@ -1401,6 +2062,16 @@ tab_sb:
         .word   1,1,1,1,1,0FFFFh,1,1,1,1,1,1,0FFFFh,0FFFFh,0FFFFh,0FFFFh
         .word   1,1,0FFFFh,1,0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
         .word   1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh
+; sequences d'entrainement des NB (05.02 5.2.3), bits 5..20 des 26, en +1 (bit 0) / -1 (bit 1)
+tab_tsc:
+        .word   0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,1,1,1,0FFFFh,1,1
+        .word   0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
+        .word   1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,1,1,0FFFFh,1,1,1
+        .word   0FFFFh,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,0FFFFh,1,1,1,0FFFFh,1,1,1
+        .word   1,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,1,0FFFFh,1,1,1,1,1,0FFFFh,0FFFFh
+        .word   0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,1,0FFFFh,1,1,0FFFFh
+        .word   0FFFFh,0FFFFh,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,0FFFFh,1,1
+        .word   0FFFFh,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,1,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh
 ; sorties du codeur convolutif pour v = (etat << 1) | bit : c(2k), puis c(2k+1)
 tab_conv:
         .word   0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0
