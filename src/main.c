@@ -95,9 +95,12 @@ static void usage(const char *prog)
         "  --sortie DIR      with --plan: DIR/NNNNN.log (stdout), DIR/NNNNN.err\n"
         "                    (stderr), DIR/bilan.tsv (default c54x_multi)\n"
         "  --delai S         with --plan: kill a task after S seconds\n"
-        "  --cycles TABLE    count the core's cycles per SPRU172C (tests/cycles/c54x_cycles.bin);\n"
-        "                    the [chrono] line then gives cycles per frame against the budget\n"
-        "  --dsp-mhz F       DSP clock for that budget (default 104, not confirmed for Calypso)\n"
+        "  cycles            counted by default (SPRU172C tables built into the core); the [cycles]\n"
+        "                    line gives cycles per frame against the budget\n"
+        "  --cycles TABLE    use another table (format of tests/cycles/c54x_cycles.bin)\n"
+        "  --sans-cycles     no cycle count\n"
+        "  --dsp-mhz F       DSP clock for that budget (default 104: DPLL 13 MHz x 8, osmocom-bb\n"
+        "                    CALYPSO_PLL13_104_MHZ; ARM = DPLL / 2 = 52 MHz)\n"
         "  -v .. -vvvvvv     C54x core traces (stderr), by level:\n"
         "                    (none)  errors only\n"
         "                    -v      + warnings\n"
@@ -122,7 +125,8 @@ int main(int argc, char **argv)
     int niveau = 0;
     const char *plan = NULL, *sortie = "c54x_multi";
     int coeurs = 0, delai = 0;
-    const char *cyc_table = NULL;     /* --cycles: cycle count of the core, off by default */
+    const char *cyc_table = NULL;     /* --cycles TABLE: other table than the core's (c54x_cycles_tab.c) */
+    bool sans_cycles = false;         /* --sans-cycles: no cycle count */
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -139,6 +143,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--sortie") && i + 1 < argc)  sortie = argv[++i];
         else if (!strcmp(a, "--delai") && i + 1 < argc)   delai = atoi(argv[++i]);
         else if (!strcmp(a, "--cycles") && i + 1 < argc)  cyc_table = argv[++i];
+        else if (!strcmp(a, "--sans-cycles"))             sans_cycles = true;
         else if (!strcmp(a, "--dsp-mhz") && i + 1 < argc) pont_dsp_mhz = atof(argv[++i]);
         else if (!strcmp(a, "--arm")) {
             arm_sock = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : CALYPSO_PONT_SOCK;
@@ -218,6 +223,7 @@ int main(int argc, char **argv)
         fclose(t);
         c54x_cycles_table(dsp, tab);
     }
+    if (sans_cycles) c54x_cycles_table(dsp, NULL);
 
     int charges = 0;
     for (unsigned i = 0; i < sizeof(ROMS) / sizeof(ROMS[0]); i++) {

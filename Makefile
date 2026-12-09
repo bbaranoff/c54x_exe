@@ -22,6 +22,7 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(L1DSP)/calypso_c54x.c \
        $(L1DSP)/c54x_exec.c \
        $(L1DSP)/c54x_decode.c \
+       $(L1DSP)/c54x_cycles_tab.c \
        $(L1DSP)/c54x_mem.c \
        $(L1DSP)/c54x_irq.c \
        $(L1DSP)/calypso_bsp.c \
