@@ -1511,15 +1511,17 @@ static int g_reste_b;
 static double chrono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 /* + WORST FRAME: the average cannot exceed 4.62 (the frame is paced by the
  * QEMU TICK, the wait fills the rest); only the max and the number of frames
- * over budget say whether the margin holds. dt = end of frame to end of
- * frame; trop = dt > 5.54 ms (+20 %: the frame is paced at 4.615, half the
- * frames exceed it by plain jitter); dsp_trop = TICK -> end of frame > 4.615 ms
- * (the DSP alone does not keep up with a frame). */
-static struct { double t_fin, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
+ * over budget say whether the margin holds. The cadence is TICK to TICK (what
+ * the air sees): trop = gap > 5.54 ms (+20 %). End of frame to end of frame
+ * is NOT the cadence: it jitters by the difference between two frames' work
+ * (an idle frame then a speech frame) while the TICKs stay on time; measured
+ * during a call: 250/1000 end-to-end gaps over 5.54 ms, 0 TICK gaps.
+ * dsp_trop = TICK -> end of frame > 4.615 ms (the DSP alone does not keep up). */
+static struct { double t_fin, t_tick, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
 static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_done, double t_fin, uint32_t fn)
 {
     if (g_chrono.t_fin > 0) {
-        double dt = t_fin - g_chrono.t_fin;
+        double dt = t_tick - g_chrono.t_tick;
         g_chrono.qemu += t_tick - g_chrono.t_fin;
         if (dt > g_chrono.dt_max) g_chrono.dt_max = dt;
         if (dt > 5.538) g_chrono.trop++;
@@ -1528,17 +1530,17 @@ static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_d
     if (t_fin - t_tick > 4.615) g_chrono.dsp_trop++;
     g_chrono.a += t_done_a - t_tick; g_chrono.go += t_go - t_done_a;
     g_chrono.b += t_done - t_go; g_chrono.apres += t_fin - t_done;
-    g_chrono.t_fin = t_fin;
+    g_chrono.t_fin = t_fin; g_chrono.t_tick = t_tick;
     if (++g_chrono.n == 1000) {
         double k = 1.0 / g_chrono.n;
         printf("  [chrono] fn=%u over 1000 frames (ms): qemu %.2f | A %.2f | go %.2f | B %.2f | after DONE %.2f "
-               "| frame %.2f (real time 4.62) | worst frame %.2f, worst DSP %.2f, frames >5.54 ms %u/1000, DSP >4.62 ms %u/1000\n",
+               "| frame %.2f (real time 4.62) | worst TICK gap %.2f, worst DSP %.2f, TICK gaps >5.54 ms %u/1000, DSP >4.62 ms %u/1000\n",
                fn, g_chrono.qemu * k, g_chrono.a * k, g_chrono.go * k,
                g_chrono.b * k, g_chrono.apres * k,
                (g_chrono.qemu + g_chrono.a + g_chrono.go + g_chrono.b + g_chrono.apres) * k,
                g_chrono.dt_max, g_chrono.travail_max, g_chrono.trop, g_chrono.dsp_trop);
         fflush(stdout);
-        double tf = g_chrono.t_fin; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf;
+        double tf = g_chrono.t_fin, tt = g_chrono.t_tick; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf; g_chrono.t_tick = tt;
     }
 }
 
