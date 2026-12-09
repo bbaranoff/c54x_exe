@@ -238,14 +238,13 @@ static int interface_file(const char *path)
 
 /* c54x_exe runs in lockstep against osmo-bts-trx on the wall clock: 4.615 ms a frame, every frame.
  * dspcon puts itself in SCHED_FIFO on a dedicated cpu before the fork, so c54x_exe inherits both from
- * its first frame. Without it the measured worst frames (28-43 ms, one per run, never the same frame,
- * with an ordinary instruction count) are the scheduler's, not the DSP's; with it the replay has no
- * frame above 6 ms.
- * The cpu is the one banc-rt (osmo-banc-perf) gives the DSP: BANC_RT_CPU_DSP, otherwise the first
- * thread of the third physical core, its SMT sibling left empty (a busy sibling costs the DSP 20-40 %).
- * Settings: /etc/default/osmo-banc-perf, then the environment. BANC_RT=0: nothing. BANC_RT_PRIO (2):
- * SCHED_FIFO priority, kept under osmo-bts-trx (banc-rt puts it at PRIO + 1). BANC_RT_NICE (-10):
- * fallback when real time is refused (no root, no rtprio). */
+ * its first frame. The cpu follows the rule of banc-rt (osmo-dsp's osmo-banc-perf service), which
+ * then keeps the rest of the machine and the IRQs off it: the first thread of the third physical
+ * core, its SMT sibling left empty (a busy sibling costs the DSP 20-40 %).
+ *   DSPCON_RT=0         nothing
+ *   DSPCON_RT_PRIO=2    SCHED_FIFO priority (osmo-bts-trx stays above: banc-rt puts it at 3)
+ *   DSPCON_RT_CPU=N     the cpu; -1: no pinning
+ * When real time is refused (no root, no rtprio): nice -10. */
 static int cpu_dsp_defaut(void)
 {
 	int vus[1024] = { 0 }, n = 0, premier[3];
@@ -296,25 +295,13 @@ static void relais_ordinaire(void)
 
 static void perf_rt(void)
 {
-	int actif = 1, prio = 2, nice_v = -10, cpu = -2, pol;
-	char l[256];
+	int actif = 1, prio = 2, cpu = -2, pol;
 	const char *e;
 	struct sched_param sp;
-	FILE *f = fopen("/etc/default/osmo-banc-perf", "r");
 
-	if (f) {
-		while (fgets(l, sizeof(l), f)) {
-			if (!strncmp(l, "BANC_RT=", 8)) actif = atoi(l + 8) != 0;
-			else if (!strncmp(l, "BANC_RT_PRIO=", 13)) prio = atoi(l + 13);
-			else if (!strncmp(l, "BANC_RT_NICE=", 13)) nice_v = atoi(l + 13);
-			else if (!strncmp(l, "BANC_RT_CPU_DSP=", 16) && l[16] >= '0' && l[16] <= '9') cpu = atoi(l + 16);
-		}
-		fclose(f);
-	}
-	if ((e = getenv("BANC_RT")) && *e) actif = atoi(e) != 0;
-	if ((e = getenv("BANC_RT_PRIO")) && *e) prio = atoi(e);
-	if ((e = getenv("BANC_RT_NICE")) && *e) nice_v = atoi(e);
-	if ((e = getenv("BANC_RT_CPU_DSP")) && *e) cpu = atoi(e);
+	if ((e = getenv("DSPCON_RT")) && *e) actif = atoi(e) != 0;
+	if ((e = getenv("DSPCON_RT_PRIO")) && *e) prio = atoi(e);
+	if ((e = getenv("DSPCON_RT_CPU")) && *e) cpu = atoi(e);
 	if (!actif)
 		return;
 	if (cpu == -2)
@@ -338,8 +325,8 @@ static void perf_rt(void)
 		fprintf(stderr, "dspcon: perf: SCHED_FIFO %d\n", prio);
 		return;
 	}
-	if (nice_v < 0 && setpriority(PRIO_PROCESS, 0, nice_v) == 0) {
-		fprintf(stderr, "dspcon: perf: nice %d (real time refused: root or rtprio)\n", nice_v);
+	if (setpriority(PRIO_PROCESS, 0, -10) == 0) {
+		fprintf(stderr, "dspcon: perf: nice -10 (real time refused: root or rtprio)\n");
 		return;
 	}
 	fprintf(stderr, "dspcon: perf: no priority (root or rtprio needed): frames may be late under load\n");
