@@ -29,6 +29,10 @@
 #endif
 #include <sched.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1366,21 +1370,35 @@ static void usage(const char *p)
 static const char *g_cyc_table, *g_cyc_sortie;
 static uint16_t g_cyc_tab[65536];
 
-/* THE TESTER MUST NOT TOUCH A LIVE BENCH. The BSP model it links publishes the frame it wants in
- * /dev/shm/calypso_horloge, and the bridge of a running bench slaves the BTS clock to that file: a test
- * run made the BTS follow the frames of the tests, and the phone lost its cell for the whole run
- * (seen 2026-12-09, 4 min 20 s without a single FCCH). So: no clock publication, and where the
- * system allows it a private, empty /dev/shm (own mount namespace) for every other side file --
- * which also keeps the tests independent of whatever a bench left there. */
+/* THE TESTER MUST NOT TOUCH A LIVE BENCH (seen 2026-12-09: the phone lost its cell for the whole
+ * duration of every test run, 4 min 20 s without a single FCCH). The BSP model it links
+ *   - sends every uplink burst of the tests to 127.0.0.1:5702, the TRXD port of the bridge of a
+ *     running bench, which hands them to the BTS and takes their sender for the DSP;
+ *   - publishes the frame it wants in /dev/shm/calypso_horloge, to which that bridge slaves the BTS
+ *     clock.
+ * So the tester runs in its own network namespace (loopback only, nobody listening) and its own
+ * mount namespace with an empty /dev/shm, which also keeps the tests independent of whatever a
+ * bench left there. Without the right to do so (not root), it says so and at least keeps the
+ * clock to itself. */
 static void isoler_du_banc(void)
 {
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);
-    if (unshare(CLONE_NEWNS) == 0
-        && mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0
-        && mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL) == 0) {
-        return;
+    int reseau = unshare(CLONE_NEWNET) == 0;
+    if (reseau) {                                   /* loopback up: the BSP binds its own port */
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        struct ifreq r; memset(&r, 0, sizeof r); strcpy(r.ifr_name, "lo");
+        if (fd >= 0) {
+            if (ioctl(fd, SIOCGIFFLAGS, &r) == 0) { r.ifr_flags |= IFF_UP; ioctl(fd, SIOCSIFFLAGS, &r); }
+            close(fd);
+        }
     }
-    fprintf(stderr, "dsp_tester : /dev/shm prive impossible (pas root ?), horloge du banc non publiee quand meme\n");
+    int shm = unshare(CLONE_NEWNS) == 0
+              && mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0
+              && mount("tmpfs", "/dev/shm", "tmpfs", 0, NULL) == 0;
+    if (!reseau || !shm) {
+        fprintf(stderr, "dsp_tester : ATTENTION, pas isole d'un banc en marche (%s%s) : le lancer en root, "
+                        "ou banc arrete\n", reseau ? "" : "reseau ", shm ? "" : "/dev/shm");
+    }
 }
 
 int main(int argc, char **argv)
