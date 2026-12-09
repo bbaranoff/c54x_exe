@@ -27,13 +27,11 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       essai 5 : recherche des fn=163 -> FB0 att=1 TOA=48 (residu +25 symb.) PM=690 angle=-379 (-498 Hz) SNR=16384 ; FCCH deduite 163
                                       FB mode 0, VCXO +60 LSB (d_afc -640) : 6/6 detections justes (FCCH reelle, TOA a +-64 symboles, frequence -498 Hz +-124) ; 0 fois la 1re FCCH sautee
 [PASS    ] sb         6 SB           20 SCH vises : 20 decodes justes, 0 CRC KO, 0 CRC ok au contenu faux ; 20 livres dans une fenetre SB
-[FAIL    ] fbsb       5,5,6          FB0 : TOA=2544 -1 Hz -> FCCH 10
+[PASS    ] fbsb       5,5,6          FB0 : TOA=2544 -1 Hz -> FCCH 10
                                       FB1 : TOA=8755 -1 Hz -> FCCH 20
-                                      SB essai 1 : CRC ok BSIC=7 fn=31 (vise 30) TOA=23
-                                      SB essai 2 : CRC KO
-                                      SB non decode apres FB1 (SCH vise 30)
-[FAIL    ] nb         24 ALLC        BCCH norm. (ALLC, comme osmocom-bb) (tache 24) : 0/8 blocs decodes justes, 0 FIRE KO, 8 contenu faux, 0 erreurs canal au total ; R vide 0, d_burst_d faux 0 ; TOA dernier bloc 5/5/5/5
-                                      1er echec : bloc fn0=1 : a_cd0=8000 FIRE=0 err=0 L2 00 02 fe 34 fd 47 e4 eb.. attendu 00 01 fa 00 3a da b5 f6..
+                                      SB essai 1 : CRC ok BSIC=7 fn=31 (vise 30, SCH de la cellule 31) TOA=23
+                                      acquisition complete FB0/FB1/SB : BSIC 7, horloge 31
+[PASS    ] nb         24 ALLC        BCCH norm. (ALLC, comme osmocom-bb) (tache 24) : 8/8 blocs decodes justes, 0 FIRE KO, 0 contenu faux, 0 erreurs canal au total ; R vide 0, d_burst_d faux 0 ; TOA dernier bloc 5/5/5/5
 [PASS    ] rach       10 RACH        essai 0 : ra=d4 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
                                                 flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000000110111100001010110011110101100110001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
                                       essai 1 : ra=41 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
@@ -82,4 +80,4 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
-bilan : 18 PASS, 3 FAIL, 0 NON-IMPL
+bilan : 20 PASS, 1 FAIL, 0 NON-IMPL

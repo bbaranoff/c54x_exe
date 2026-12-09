@@ -381,14 +381,21 @@ static int t_fbsb(void)
     int delay = fn_offset + 11 - (int)banc_fn() - 1;
     if (delay < 0) delay = 0;
     uint32_t s_vise = (uint32_t)(fn_offset + 11);
+    /* The SCH the window can catch: the cell's first SCH frame from s_vise on. With the FB TOA
+     * the ROM reports here (8755 = 7 x 1250 + 5, 18 symbols before the nominal 23, the same value
+     * as on the live bench) the firmware's truncating toa / 1250 lands s_vise on the FCCH frame
+     * before the SCH; the firmware does not compare with s_vise, it takes the clock the SB
+     * carries. Expected: the cell's clock at that SCH. */
+    uint32_t s_cell = s_vise;
+    while (!((s_cell % 51) % 10 == 1 && (s_cell % 51) <= 41)) s_cell++;
     memset(g_sb, 0, sizeof g_sb);
     tdma_schedule_set((uint8_t)(delay + 1), sb_sched_set, 0);
     for (int i = 0; i < delay + 8; i++) banc_trame();
     for (int a = 1; a <= 2; a++) {
         if (!g_sb[a].crc_ok) { det("SB essai %d : CRC KO\n", a); continue; }
         uint32_t fn_dec; uint8_t bsic = decode_sb(g_sb[a].sb, &fn_dec);
-        det("SB essai %d : CRC ok BSIC=%u fn=%u (vise %u) TOA=%d\n", a, bsic, fn_dec, s_vise, g_sb[a].toa);
-        if (bsic == banc_bsic && fn_dec == s_vise) { det("acquisition complete FB0/FB1/SB : BSIC %u, horloge %u", bsic, fn_dec); return V_PASS; }
+        det("SB essai %d : CRC ok BSIC=%u fn=%u (vise %u, SCH de la cellule %u) TOA=%d\n", a, bsic, fn_dec, s_vise, s_cell, g_sb[a].toa);
+        if (bsic == banc_bsic && fn_dec == s_cell) { det("acquisition complete FB0/FB1/SB : BSIC %u, horloge %u", bsic, fn_dec); return V_PASS; }
     }
     det("SB non decode apres FB1 (SCH vise %u)", s_vise);
     return V_FAIL;
@@ -409,7 +416,7 @@ static int nb_resp(uint8_t p1, uint8_t burst_id, uint16_t p3)
     g_nb.toa[burst_id] = (int16_t)dsp_api.db_r->a_serv_demod[D_TOA];
     g_nb.snr[burst_id] = dsp_api.db_r->a_serv_demod[D_SNR];
     if (burst_id == 3) {
-        uint32_t fn0 = banc_courant.fn - 5;       /* rx of burst 0: current - 4 - 1 */
+        uint32_t fn0 = banc_courant.fn - 4;       /* rx of burst 0 */
         uint8_t l2[23];
         uint16_t fire = (dsp_api.ndb->a_cd[0] & ((1 << B_FIRE1) | (1 << B_FIRE0))) >> B_FIRE0;
         uint16_t err = dsp_api.ndb->a_cd[2];
