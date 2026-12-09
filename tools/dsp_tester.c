@@ -778,6 +778,223 @@ static int t_tx_sdcch_vecteurs(void) { return ul_vecteurs(0, "SDCCH/4 montant, 2
 static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc"); }
 
 /* ===================================================================== */
+/*  uplink TCH/F: speech FR, FACCH/F, SACCH/TF (layer1/prim_tch.c)         */
+/* ===================================================================== */
+/* The firmware's schedule (mframe_sched.c mf_tch_f_even: TCH on 0..11 mod 13, TCH_A on 12 mod
+ * 26) and commands (l1s_tch_cmd, l1s_tch_a_cmd), TS0, A5 off. Blocks are loaded on the command
+ * whose next frame is (fn % 13) % 4 == 3 (FACCH in a_fu, speech in a_du_1 with B_PLAY_UL), SACCH
+ * in a_cu at fn % 104 == 12. Reference, as osmo-bts builds it: an 8-burst buffer shifted by 4
+ * bursts per block, gsm0503_tch_fr_encode(buf, data, len, net_order = 1); the 4 bursts sent
+ * until the next block are buf[0..3]. Speech goes in a_du in TI order (the firmware copies what
+ * gapk produced, io-tch-format ti); the reference gets it converted to TS 101 318 FR as montant.c
+ * does (ti_fr_to_canon then gsm_from_canon). Every ROM burst is compared at the end of its frame
+ * (banc_crochet_fin), the first block of a run is not counted (its first half carries what came
+ * before the run). */
+#include <osmocom/codec/codec.h>
+#define TCH_ATT_MAX 512
+static struct {
+    int mode, facch, parole, efr;
+    uint32_t n_sacch;
+    uint32_t k, base, n_blocs, sacch_k;
+    bool sync;
+    ubit_t buf[8 * 116];
+    struct { uint32_t fn; uint8_t bits[116]; uint32_t bloc; char quoi; } att[TCH_ATT_MAX];
+    unsigned n_att;
+    unsigned n, ok, non_emis, ok_s, n_s, non_emis_s;
+    char premier[400];
+    FILE *vf;
+} g_tch;
+static int bit_msb_t(const uint8_t *b, int i) { return (b[i >> 3] >> (7 - (i & 7))) & 1; }
+static void ti_vers_fr(const uint8_t ti[33], uint8_t fr[33])
+{
+    uint8_t canon[33];
+    memset(canon, 0, sizeof canon);
+    for (int i = 0; i < 260; i++) {
+        int si = i >= 182 ? i + 4 : i;
+        if (bit_msb_t(ti, si)) canon[gsm610_bitorder[i] >> 3] |= (uint8_t)(0x80 >> (gsm610_bitorder[i] & 7));
+    }
+    fr[0] = (uint8_t)(0xd0 | (canon[0] >> 4));
+    for (int i = 1; i < 33; i++) fr[i] = (uint8_t)((canon[i - 1] << 4) | (canon[i] >> 4));
+}
+/* gapk fmt_ti.c ti_efr_to_canon then fmt_rtp_efr.c (0xc + 244 bits): the TI buffer holds the
+ * 244 EFR bits in gsm660_bitorder, without the repeated bits and the CRC */
+static void ti_vers_efr(const uint8_t ti[33], uint8_t efr[31])
+{
+    uint8_t canon[31];
+    memset(canon, 0, sizeof canon);
+    for (int i = 0; i < 244; i++) {
+        int si = i >= 182 ? i + 4 : i, di, t = gsm660_bitorder[i];
+        if (t < 71) di = t;
+        else if (t < 73) continue;
+        else if (t < 123) di = t - 2;
+        else if (t < 125) continue;
+        else if (t < 178) di = t - 4;
+        else if (t < 180) continue;
+        else if (t < 230) di = t - 6;
+        else if (t < 232) continue;
+        else if (t < 252) di = t - 8;
+        else continue;
+        if (bit_msb_t(ti, si)) canon[di >> 3] |= (uint8_t)(0x80 >> (di & 7));
+    }
+    efr[0] = (uint8_t)(0xc0 | (canon[0] >> 4));
+    for (int i = 1; i < 31; i++) efr[i] = (uint8_t)((canon[i - 1] << 4) | (canon[i] >> 4));
+}
+static void tch_attendre(uint32_t fn, const uint8_t *bits, uint32_t bloc, char quoi)
+{
+    unsigned i = g_tch.n_att++ % TCH_ATT_MAX;
+    g_tch.att[i].fn = fn % 2715648u; memcpy(g_tch.att[i].bits, bits, 116);
+    g_tch.att[i].bloc = bloc; g_tch.att[i].quoi = quoi;
+}
+static int tch_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
+{
+    (void)p1; (void)p2; (void)p3;
+    uint32_t fn = banc_suivant.fn;
+    if ((fn % 13) % 4 == 3 && (g_tch.k < g_tch.n_blocs || g_tch.sacch_k < g_tch.n_sacch)) {
+        uint8_t data[33]; int len;
+        uint8_t v[33]; vecteur(g_tch.base + g_tch.k, v, 33);
+        if (g_tch.facch) {
+            uint16_t *info = dsp_api.ndb->a_fu;
+            info[0] = (1 << B_BLUD); info[1] = 0; info[2] = 0;
+            dsp_memcpy_to_api(&info[3], v, 23, 0);
+            memcpy(data, v, 23); len = 23;
+        } else {
+            v[22] &= (uint8_t)~0x03; v[23] &= (uint8_t)~0xc0;   /* TI bits 182..185: the gap, not speech */
+            if (g_tch.efr) { v[31] = 0; v[32] = 0; }   /* EFR: 244 bits + the gap = 248 bits, 31 bytes */
+            volatile uint16_t *tb = dsp_api.ndb->a_du_1;
+            dsp_memcpy_to_api(&tb[3], v, 33, 1);
+            tb[0] = (1 << B_BLUD); tb[1] = 0; tb[2] = 0;
+            dsp_api.ndb->d_tch_mode |= B_PLAY_UL;
+            if (g_tch.efr) { ti_vers_efr(v, data); len = 31; }
+            else { ti_vers_fr(v, data); len = 33; }
+        }
+        memmove(g_tch.buf, g_tch.buf + 464, 464);
+        memset(g_tch.buf + 464, 0, 464);
+        gsm0503_tch_fr_encode(g_tch.buf, data, len, 1);
+        /* the 4 next TCH frames (12 mod 13 is the SACCH/idle frame) */
+        uint32_t f = fn + 1;
+        for (int b = 0; b < 4; f++) {
+            if (f % 13 == 12) continue;
+            tch_attendre(f, g_tch.buf + 116 * b, g_tch.k, g_tch.facch ? 'F' : 'P');
+            b++;
+        }
+        if (g_tch.vf && !g_tch.n_sacch) {
+            fprintf(g_tch.vf, "%s %u %u ", g_tch.facch ? "facch" : "parole", g_tch.k, fn);
+            for (int i = 0; i < (g_tch.facch ? 23 : 33); i++) fprintf(g_tch.vf, "%02x", v[i]);
+            fputc('\n', g_tch.vf);
+        }
+        g_tch.k++;
+    }
+    dsp_load_tch_param(&banc_suivant, (uint8_t)g_tch.mode, TCH_F, 0, 0, g_tch.sync, 0);
+    g_tch.sync = false;
+    dsp_load_rx_task(TCHT_DSP_TASK, 0, banc_bsic & 7);
+    dsp_load_tx_task(TCHT_DSP_TASK, 0, banc_bsic & 7);
+    return 0;
+}
+static void sacch_entree(FILE *f, uint32_t k, const uint8_t l2[23]);
+static uint8_t g_sacch_l2[23];
+static int tch_a_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
+{
+    (void)p1; (void)p2; (void)p3;
+    uint32_t fn = banc_suivant.fn;
+    if (fn % 104 == 12) {
+        vecteur(9000u + g_tch.sacch_k, g_sacch_l2, 23);
+        sacch_entree(g_tch.vf, g_tch.sacch_k, g_sacch_l2);
+        uint16_t *info = dsp_api.ndb->a_cu;
+        info[0] = (1 << B_BLUD); info[1] = 0; info[2] = 0;
+        dsp_memcpy_to_api(&info[3], g_sacch_l2, 23, 0);
+        ubit_t e[4 * 116];
+        gsm0503_xcch_encode(e, g_sacch_l2);
+        for (int b = 0; b < 4; b++) tch_attendre(fn + 26u * (uint32_t)b, e + 116 * b, g_tch.sacch_k, 'S');
+        g_tch.sacch_k++;
+    }
+    dsp_load_tch_param(&banc_suivant, (uint8_t)g_tch.mode, TCH_F, 0, 0, 0, 0);
+    dsp_load_rx_task(TCHA_DSP_TASK, 0, banc_bsic & 7);
+    dsp_load_tx_task(TCHA_DSP_TASK, 0, banc_bsic & 7);
+    return 0;
+}
+static int tch_resp(uint8_t p1, uint8_t p2, uint16_t p3) { (void)p1; (void)p2; (void)p3; dsp_api.r_page_used = 1; return 0; }
+static const struct tdma_sched_item tch_set[] = {
+    SCHED_ITEM_DT(tch_cmd, 0, 0, 0), SCHED_END_FRAME(), SCHED_END_FRAME(),
+    SCHED_ITEM(tch_resp, 0, 0, -4), SCHED_END_FRAME(), SCHED_END_SET()
+};
+static const struct tdma_sched_item tch_a_set[] = {
+    SCHED_ITEM_DT(tch_a_cmd, 0, 0, 0), SCHED_END_FRAME(), SCHED_END_FRAME(),
+    SCHED_ITEM(tch_resp, 0, 0, -4), SCHED_END_FRAME(), SCHED_END_SET()
+};
+static uint32_t g_tch_dernier_ul;
+static void tch_fin(uint32_t fn)
+{
+    const struct banc_ul_burst *u = NULL;
+    if (banc_n_ul && (uint32_t)banc_n_ul != g_tch_dernier_ul) {
+        const struct banc_ul_burst *d = &banc_ul[(banc_n_ul - 1) % BANC_UL_MAX];
+        if (d->fn == fn) u = d;
+    }
+    g_tch_dernier_ul = (uint32_t)banc_n_ul;
+    for (unsigned i = 0; i < TCH_ATT_MAX && i < g_tch.n_att; i++) {
+        if (g_tch.att[i].fn != fn % 2715648u) continue;
+        char q = g_tch.att[i].quoi;
+        if (q != 'S' && g_tch.att[i].bloc == 0) continue;     /* first block: not counted */
+        unsigned d = u ? popdiff(u->bits, g_tch.att[i].bits, 116) : 116;
+        if (q == 'S') { g_tch.n_s++; g_tch.ok_s += u && !d; g_tch.non_emis_s += !u; }
+        else { g_tch.n++; g_tch.ok += u && !d; g_tch.non_emis += !u; }
+        if (g_tch.vf && (!g_tch.n_sacch || q == 'S')) {   /* SACCH test: its bursts only */
+            fprintf(g_tch.vf, "burst %c %u %u ", q, g_tch.att[i].bloc, fn);
+            if (u) bits_ecrire(g_tch.vf, u->bits, 116); else fputs("absent", g_tch.vf);
+            fputc(' ', g_tch.vf); bits_ecrire(g_tch.vf, g_tch.att[i].bits, 116); fputc('\n', g_tch.vf);
+        }
+        if ((!u || d) && !g_tch.premier[0]) {
+            unsigned dh = u ? (u->bits[57] != g_tch.att[i].bits[57]) + (u->bits[58] != g_tch.att[i].bits[58]) : 0;
+            snprintf(g_tch.premier, sizeof g_tch.premier, "%s bloc %u, fn %u (fn%%13=%u) : %s",
+                     q == 'S' ? "SACCH" : q == 'F' ? "FACCH" : "parole", g_tch.att[i].bloc, fn, fn % 13,
+                     u ? "" : "aucun burst emis");
+            if (u) { size_t l = strlen(g_tch.premier); snprintf(g_tch.premier + l, sizeof g_tch.premier - l, "%u bits faux sur 116 (dont %u bits de vol)", d, dh); }
+        }
+        g_tch.att[i].fn = 0xffffffffu;
+    }
+}
+static void sacch_entree(FILE *f, uint32_t k, const uint8_t l2[23])
+{
+    if (!f) return;
+    fprintf(f, "sacch %u ", k);
+    for (int i = 0; i < 23; i++) fprintf(f, "%02x", l2[i]);
+    fputc('\n', f);
+}
+static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch, const char *nom, const char *quoi)
+{
+    memset(&g_tch, 0, sizeof g_tch);
+    g_tch.mode = mode; g_tch.facch = facch; g_tch.parole = !facch; g_tch.n_blocs = n_blocs;
+    g_tch.efr = mode == TCH_EFR_MODE; g_tch.n_sacch = n_sacch;
+    g_tch.base = facch ? 3000u : 0u; g_tch.sync = true;
+    g_tch.vf = vec_fichier(nom);
+    if (g_tch.vf) fprintf(g_tch.vf, "# entrees : <facch|parole> bloc fn_commande donnees (parole : ordre TI) ; sacch : vecteur(9000+k)\n"
+                                    "# burst <F|P|S> bloc fn rom_116bits ref_116bits (tch_fr_encode net_order=1 | xcch_encode)\n");
+    banc_source = banc_cellule;
+    banc_sur_tch = true;
+    for (int i = 0; i < 12; i++) banc_mframe_ajouter(tch_set, 13, (uint16_t)i, 0);
+    banc_mframe_ajouter(tch_a_set, 26, 12, 0);
+    banc_crochet_fin = tch_fin;
+    g_tch_dernier_ul = (uint32_t)banc_n_ul;
+    uint32_t lim = banc_fn() + n_blocs * 5u + n_sacch * 105u + 120u;
+    while (banc_fn() < lim && (g_tch.k < n_blocs || g_tch.sacch_k < n_sacch)) banc_trame();
+    banc_courir(110);
+    banc_mframe_vider();
+    banc_crochet_fin = NULL;
+    banc_sur_tch = false;
+    dsp_api.ndb->d_tch_mode &= ~B_PLAY_UL;
+    banc_courir(8);
+    if (g_tch.vf) fclose(g_tch.vf);
+    det("%s : %u blocs charges ; bursts %s identiques : %u/%u (%u non emis) ; SACCH/TF : %u/%u bursts identiques a gsm0503_xcch_encode (%u non emis)",
+        quoi, g_tch.k, facch ? "FACCH" : "parole", g_tch.ok, g_tch.n, g_tch.non_emis, g_tch.ok_s, g_tch.n_s, g_tch.non_emis_s);
+    if (g_tch.premier[0]) det("\n1er ecart : %s", g_tch.premier);
+    return (g_tch.n && g_tch.ok == g_tch.n && g_tch.n_s && g_tch.ok_s == g_tch.n_s) ? V_PASS : V_FAIL;
+}
+static int t_tx_facch(void) { return tch_vecteurs(SIG_ONLY_MODE, 1, 209, 0, "tx-facch", "TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF"); }
+static int t_tx_tch_fr(void) { return tch_vecteurs(TCH_FS_MODE, 0, 209, 0, "tx-tch-fr", "TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF"); }
+static int t_tx_tch_efr(void) { return tch_vecteurs(TCH_EFR_MODE, 0, 209, 0, "tx-tch-efr", "TCH/F parole EFR, 208 trames (ordre TI) + SACCH/TF"); }
+/* SACCH/TF: 200 blocks (one per 104 frames) while the TCH carries FR speech */
+static int t_tx_sacch_tch(void) { return tch_vecteurs(TCH_FS_MODE, 0, 0, 201, "tx-sacch-tch", "SACCH/TF 200 blocs (TCH/F en parole FR)"); }
+
+/* ===================================================================== */
 /*  l1rom (free rewrite of the ROM tasks) against the ROM, RACH            */
 /* ===================================================================== */
 /* The ARM posts the RACH; l1rom_frame() (shadow) reads the same W page and NDB and builds its
@@ -888,6 +1105,10 @@ static const Test TESTS[] = {
     { "tx-sdcch-a5","12 DUL + A5", "SDCCH montant chiffre : bursts 0x3f8a == xcch_encode XOR osmo_a5(kc, fn de la commande)", t_tx_sdcch_a5 },
     { "rach-v",    "10 RACH",      "RACH : 64 BSIC x RA 00/ff/55/aa + 64 aleatoires (320 vecteurs) == gsm0503_rach_ext_encode", t_rach_vecteurs },
     { "tx-sdcch-v","12 DUL",       "SDCCH montant : 208 blocs (zero, un, damiers, aleatoires, fin d'hypertrame) == gsm0503_xcch_encode", t_tx_sdcch_vecteurs },
+    { "tx-facch",  "13+14 TCHT/A", "FACCH/F montant (TCH en signalisation), 208 blocs == gsm0503_tch_fr_encode ; SACCH/TF == xcch_encode", t_tx_facch },
+    { "tx-tch-fr", "13+14 TCHT/A", "parole FR montante, 208 trames TI == gsm0503_tch_fr_encode (net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_fr },
+    { "tx-tch-efr","13+14 TCHT/A", "parole EFR montante, 208 trames TI == gsm0503_tch_fr_encode (EFR, net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_efr },
+    { "tx-sacch-tch","14 TCHA",    "SACCH/TF montant, 200 blocs == gsm0503_xcch_encode (TCH/F en parole FR)", t_tx_sacch_tch },
     { "rach-c",    "10 RACH",      "l1rom (C libre) contre la ROM : 320 RACH, 36 bits codes et burst complet de 88 bits", t_rach_c },
     { "tx-a5-v",   "12 DUL + A5",  "SDCCH montant A5/1 : 208 blocs, 13 Kc == xcch_encode XOR osmo_a5", t_tx_a5_vecteurs },
 };

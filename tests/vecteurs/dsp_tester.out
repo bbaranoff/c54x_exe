@@ -62,6 +62,12 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       SDCCH/4 montant, 208 vecteurs, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant, 208 vecteurs, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant, 208 vecteurs : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
+[PASS    ] tx-facch   13+14 TCHT/A   TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF : 209 blocs charges ; bursts FACCH identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis)
+[PASS    ] tx-tch-fr  13+14 TCHT/A   TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis)
+[FAIL    ] tx-tch-efr 13+14 TCHT/A   TCH/F parole EFR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 5/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis)
+                                      1er ecart : parole bloc 1, fn 8 (fn%13=8) : 3 bits faux sur 116 (dont 0 bits de vol)
+[PASS    ] tx-sacch-tch 14 TCHA        SACCH/TF 200 blocs (TCH/F en parole FR) : 4803 blocs charges ; bursts parole identiques : 19208/19208 (0 non emis) ; SACCH/TF : 805/805 bursts identiques a gsm0503_xcch_encode (0 non emis)
+[PASS    ] rach-c     10 RACH        l1rom RACH contre la ROM : 320 vecteurs ; 36 bits = 0x3f8a : 320 ; burst de 88 bits dans le script TSP : 320 ; tache non vue : 0
 [PASS    ] tx-a5-v    12 DUL + A5    SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
@@ -76,4 +82,4 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
-bilan : 14 PASS, 2 FAIL, 0 NON-IMPL
+bilan : 18 PASS, 3 FAIL, 0 NON-IMPL
