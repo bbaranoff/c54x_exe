@@ -29,3 +29,4 @@ __pycache__/
 .avant-*/
 # run artefacts of tools/toa23/reproduce.sh
 /tools/toa23/work/
+l1rom/test-rach

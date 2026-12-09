@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <unistd.h>
 #include <signal.h>
@@ -777,6 +778,73 @@ static int t_tx_sdcch_vecteurs(void) { return ul_vecteurs(0, "SDCCH/4 montant, 2
 static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc"); }
 
 /* ===================================================================== */
+/*  l1rom (free rewrite of the ROM tasks) against the ROM, RACH            */
+/* ===================================================================== */
+/* The ARM posts the RACH; l1rom_frame() (shadow) reads the same W page and NDB and builds its
+ * 88-bit access burst; the ROM then runs. Compared: the C's 36 coded bits with 0x3f8a, and the
+ * C's whole burst [extended tail][sync][36][tail] with the ROM's final TSP stream. */
+#include "l1-rom.h"
+_Static_assert(offsetof(T_NDB_MCU_DSP, d_rach) / 2 == L1_NDB_D_RACH, "l1-rom.h: d_rach");
+_Static_assert(offsetof(T_DB_MCU_TO_DSP, d_task_ra) / 2 == L1_DB_D_TASK_RA, "l1-rom.h: d_task_ra");
+_Static_assert((BASE_API_NDB - BASE_API_W_PAGE_0) / 2 == L1_API_NDB, "l1-rom.h: NDB");
+_Static_assert((BASE_API_W_PAGE_1 - BASE_API_W_PAGE_0) / 2 == L1_API_W_PAGE_1, "l1-rom.h: W page 1");
+static uint8_t g_c_burst[L1_RACH_BURST_BITS]; static int g_c_n;
+static void c_tx(void *priv, enum l1_task t, const uint8_t *bits, int n)
+{
+    (void)priv; (void)t;
+    memcpy(g_c_burst, bits, (size_t)n); g_c_n = n;
+}
+static int t_rach_c(void)
+{
+    banc_source = banc_cellule;
+    l1rom_set_impl(L1_TASK_RACH, L1_IMPL_SHADOW);
+    struct l1rom l1 = { .api = banc_api, .tx_burst = c_tx };
+    static const uint8_t bornes[4] = { 0x00, 0xff, 0x55, 0xaa };
+    int n = 0, ok36 = 0, ok88 = 0, absent = 0; char premier[300] = "";
+    for (int v = 0; v < 64 * 4 + 64; v++) {
+        uint8_t ra, bsic;
+        if (v < 256) { bsic = (uint8_t)(v / 4); ra = bornes[v % 4]; }
+        else { uint8_t b[2]; vecteur(1000u + (uint32_t)v, b, 2); ra = b[0]; bsic = b[1] & 63; }
+        banc_courir(4);
+        g_rach.ra = ra; g_rach.bsic = bsic;
+        int n0 = banc_n_tsp;
+        tdma_schedule_set(0, rach_sched_set, 0);
+        g_c_n = 0;
+        /* run frame by frame: l1rom reads the W page the ARM has just written */
+        for (int f = 0; f < 6; f++) {
+            banc_courir(1);
+            if (!g_c_n) {
+                int page = ((const uint16_t *)dsp_api.db_w - banc_api) == L1_API_W_PAGE_1;
+                l1rom_frame(&l1, page);
+            }
+        }
+        n++;
+        if (g_c_n != L1_RACH_BURST_BITS) { absent++; if (!premier[0]) snprintf(premier, sizeof premier, "vecteur %d : l1rom n'a vu aucune tache RACH", v); continue; }
+        const uint16_t *m = banc_dsp->data;
+        int d = 0;
+        for (int k = 0; k < 36; k++) d += ((m[0x3f8a + k / 16] >> (15 - k % 16)) & 1) != g_c_burst[49 + k];
+        char att[L1_RACH_BURST_BITS + 1];
+        for (int k = 0; k < L1_RACH_BURST_BITS; k++) att[k] = '0' + g_c_burst[k];
+        att[L1_RACH_BURST_BITS] = 0;
+        int trouve = 0; char flux[161];
+        for (int i = n0; i < banc_n_tsp && !trouve; i++) {
+            const struct banc_tsp_burst *t = &banc_tsp[i % BANC_UL_MAX];
+            for (int w = 0; w < 16; w++) for (int b = 0; b < 10; b++) flux[10 * w + b] = '0' + ((t->mots[w] >> (15 - b)) & 1);
+            flux[160] = 0;
+            trouve = strstr(flux, att) != NULL;
+        }
+        ok36 += d == 0; ok88 += trouve;
+        if ((d || !trouve) && !premier[0])
+            snprintf(premier, sizeof premier, "vecteur %d : ra=%02x bsic=%u : %d bits faux sur 36 dans 0x3f8a, burst de 88 bits %s dans le script TSP",
+                     v, ra, bsic, d, trouve ? "trouve" : "ABSENT");
+    }
+    l1rom_set_impl(L1_TASK_RACH, L1_IMPL_ROM);
+    det("l1rom RACH contre la ROM : %d vecteurs ; 36 bits = 0x3f8a : %d ; burst de 88 bits dans le script TSP : %d ; tache non vue : %d", n, ok36, ok88, absent);
+    if (premier[0]) det("\n1er ecart : %s", premier);
+    return (ok36 == n && ok88 == n) ? V_PASS : V_FAIL;
+}
+
+/* ===================================================================== */
 /*  test table                                                             */
 /* ===================================================================== */
 /* TOA of the FB when the FCCH is in the VERY FIRST search frame (command at
@@ -820,6 +888,7 @@ static const Test TESTS[] = {
     { "tx-sdcch-a5","12 DUL + A5", "SDCCH montant chiffre : bursts 0x3f8a == xcch_encode XOR osmo_a5(kc, fn de la commande)", t_tx_sdcch_a5 },
     { "rach-v",    "10 RACH",      "RACH : 64 BSIC x RA 00/ff/55/aa + 64 aleatoires (320 vecteurs) == gsm0503_rach_ext_encode", t_rach_vecteurs },
     { "tx-sdcch-v","12 DUL",       "SDCCH montant : 208 blocs (zero, un, damiers, aleatoires, fin d'hypertrame) == gsm0503_xcch_encode", t_tx_sdcch_vecteurs },
+    { "rach-c",    "10 RACH",      "l1rom (C libre) contre la ROM : 320 RACH, 36 bits codes et burst complet de 88 bits", t_rach_c },
     { "tx-a5-v",   "12 DUL + A5",  "SDCCH montant A5/1 : 208 blocs, 13 Kc == xcch_encode XOR osmo_a5", t_tx_a5_vecteurs },
 };
 #define N_TESTS (int)(sizeof TESTS / sizeof TESTS[0])
