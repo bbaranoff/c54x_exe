@@ -1,0 +1,48 @@
+# Réception : ce que la ROM doit programmer et écrire
+
+Relevé le 2026-12-09 en traçant les PORTW et PORTR de la ROM TI (3606) pendant les tests
+`fb0`, `sb` et `nb` de `dsp_tester`. Les registres sont ceux de CAL207, ch. 11 et 12.
+
+## Entrées : RIF et DMA2 (canal RX), côté DSP
+
+| Port | Valeur | PC (ROM TI) | Rôle |
+|---|---|---|---|
+| F800 | 6666 | b369 | initialisation |
+| FA00 | 0380 | b375 | INTH du DSP |
+| F801 | 01FF | b398 | initialisation |
+| FC20 | 7002 | b3ba | DMA2_RAD : adresse RHEA du RIF RX |
+| FC22 | 0002 | b3c0 | DMA2_RDPTH (octets) |
+| 0003 | 3920 / 3922, 3CA0 / 3CA2 | a67b, a681 | SPCR du RIF : RRST en deux écritures (§12.6) |
+| FC24 | 099C | a5e8 | DMA2_AAD (octets dans l'API) : données en DSP 0x0CCE |
+| FC26 | FB 00C0, SB 02FC, NB 025C | a5ef | DMA2_ALGTH (octets) : FB 96 mots par page, SB 191 échantillons complexes, NB 151 |
+| FC28 | FB 04A9 ; SB et NB 04AD, puis 05BE | a5f6, a646 | DMA2_CTRL : ENABLE, MAS, IRQ_MODE, DIRECTION ; +ONE_SHOT (bit 2) pour SB et NB |
+| 0003 | 5922 / 7922 / 5D22 | a626, a634, b59d | SPCR : ouverture de la réception |
+| 0002 | 0179, 017B | b572, b579 | registre 2 du RIF |
+| F900 | 0 / 2 / 4 | partout | API control (calypso_xio.c) |
+
+La fin de transfert lève INT10n, vecteur 30, bit 14 de l'IMR. Les échantillons I/Q
+(entiers 16 bits, I puis Q) sont alors en 0x0CCE.
+
+## Sorties (API, mots de données DSP)
+
+| Mot | Adresse | Écrit par |
+|---|---|---|
+| d_fb_det | 0x08F8 | FB : 1 si FCCH trouvé |
+| a_sync_demod : TOA, PM, ANGLE, SNR | 0x08FA..0x08FD | FB et SB |
+| a_sch[5] | page R + 15..19 | SB : a_sch[0] bit CRC, a_sch[3..4] SCH décodé |
+| a_cd[15] | NDB | NB (ALLC 24) : en-tête, puis 23 octets avec contrôle FIRE |
+| a_serv_demod[4], a_pm[3] | page R + 8..14 | NB, PM |
+
+## Ordre de travail prévu
+
+1. **FB.** Programmer DMA2 et le RIF comme ci-dessus. Détecter la tonalité FCCH, une
+   rotation de +π/2 par symbole, avec la corrélation z[n]·conj(z[n−1]). Écrire d_fb_det, le
+   TOA et l'angle.
+2. **SB.** Démodulation différentielle (GMSK ≈ MSK), recherche de la séquence d'entraînement
+   étendue de 64 bits, Viterbi en décision dure sur le code (78 → 39 bits), CRC de 10 bits,
+   puis a_sch.
+3. **NB.** Démodulation, 2 × 57 bits, désentrelacement sur 4 bursts, Viterbi (456 → 228),
+   FIRE, puis a_cd.
+
+Les tests `fb0`, `sb` et `nb` tournent sans bruit. `rx-bruit` mesurera la perte d'une
+démodulation dure par rapport au MLSE de la ROM TI.
