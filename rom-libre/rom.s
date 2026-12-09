@@ -52,6 +52,12 @@ V_U             .set    2100h           ; 228 bits : 184 donnees, 40 parite, 4 q
 V_C             .set    2200h           ; 456 bits codes
 V_E             .set    2400h           ; 114 bits du burst entrelace
 V_BURST         .set    2007h
+R_PAGE0         .set    0828h           ; pages DSP -> MCU
+R_PAGE1         .set    083Ch
+DB_TASK_MD      .set    4
+R_A_PM          .set    12
+CHECKSUM_DSP_TASK .set  33
+V_RPAGE         .set    2009h
 V_M             .set    2008h
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
@@ -87,10 +93,23 @@ it_trame:
         LD      *(NDB_DSP_PAGE), A      ; B_GSM_PAGE (bit 0) : page a lire, B_GSM_TASK (bit 1)
         AND     #1, A
         ST      #W_PAGE0, *(V_PAGE)
+        ST      #R_PAGE0, *(V_RPAGE)
         XC      2, ANEQ
         ST      #W_PAGE1, *(V_PAGE)
+        XC      2, ANEQ
+        ST      #R_PAGE1, *(V_RPAGE)
         NOP
         NOP
+        ; checksum : d_task_md == 33
+        LD      *(V_PAGE), A
+        ADD     #DB_TASK_MD, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #7FFFh, A
+        SUB     #CHECKSUM_DSP_TASK, A
+        CC      checksum, AEQ
         ; RACH : d_task_ra (sans le bit 15 de dsp_task_iq_swap) == 10
         LD      *(V_PAGE), A
         ADD     #DB_TASK_RA, A
@@ -379,6 +398,35 @@ dc_conv:
         BANZ    dc_conv, *AR3-
         RET
 
+; ---------------------------------------------------------------------------------------------
+; Checksum (calypso/dsp.c dsp_checksum_task) : dans la page R, d_task_md = 33, a_pm[0] = version
+; du code (F001h), a_pm[1] = somme sur 16 bits des mots de programme de 7000h a fin_code.
+checksum:
+        LD      *(V_RPAGE), A
+        ADD     #R_A_PM, A
+        STLM    A, AR4
+        NOP
+        NOP
+        ST      #VERSION2, *AR4+
+        LD      #0, B
+        LD      #debut, A
+        AND     #0FFFFh, A
+        STM     #fin_code - debut - 1, AR3
+cs_mot:
+        READA   *(V_MOT)
+        ADD     *(V_MOT), B
+        ADD     #1, A
+        BANZ    cs_mot, *AR3-
+        STL     B, *AR4+
+        ST      #0, *AR4
+        LD      *(V_RPAGE), A
+        ADD     #DB_TASK_MD, A
+        STLM    A, AR4
+        NOP
+        NOP
+        ST      #CHECKSUM_DSP_TASK, *AR4
+        RET
+
 ; conv : A = u (0/1). Met a jour V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) et ecrit
 ; c(2k) = u(k)^u(k-3)^u(k-4), c(2k+1) = u(k)^u(k-1)^u(k-3)^u(k-4) en *AR4+.
 conv:
@@ -484,6 +532,7 @@ tab_rach:
         .word   0,0,1,1,1,0,1,0
         .word   0,1,0,0,1,0,1,1, 0,1,1,1,1,1,1,1, 1,0,0,1,1,0,0,1
         .word   1,0,1,0,1,0,1,0, 0,0,1,1,1,1,0,0, 0
+fin_code:
 
         .sect   ".boot"                 ; PDROM, E000h : chargeur, atteint par le vecteur RESET
 chargeur:
