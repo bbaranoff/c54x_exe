@@ -40,6 +40,19 @@ V_H             .set    2004h           ; historique du codeur convolutif
 V_N             .set    2005h           ; compteur
 V_MOT           .set    2006h
 BITS            .set    2010h           ; burst d'acces : 88 mots de 0/1
+DB_TASK_U       .set    2
+DB_BURST_U      .set    3
+NDB_A_CU        .set    NDB + 306       ; 3 mots d'en-tete puis 23 octets, deux par mot (poids faible d'abord)
+NDB_A5MODE      .set    NDB + 231
+AUL_DSP_TASK    .set    11
+DUL_DSP_TASK    .set    12
+UL_MODE         .set    3FACh           ; 3 : bloc xCCH
+UL_PTR          .set    3D9Bh           ; 4280h + 8 * ((burst + 1) mod 4)
+V_U             .set    2100h           ; 228 bits : 184 donnees, 40 parite, 4 queue
+V_C             .set    2200h           ; 456 bits codes
+V_E             .set    2400h           ; 114 bits du burst entrelace
+V_BURST         .set    2007h
+V_M             .set    2008h
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
 debut:
@@ -90,6 +103,24 @@ it_trame:
         BC      pas_rach, ANEQ
         CALL    rach
 pas_rach:
+        ; SDCCH / SACCH montant : d_task_u == 11 ou 12
+        LD      *(V_PAGE), A
+        ADD     #DB_TASK_U, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2+, A
+        AND     #7FFFh, A
+        SUB     #AUL_DSP_TASK, A
+        BC      dcch_oui, AEQ
+        SUB     #1, A
+        BC      pas_dcch, ANEQ
+dcch_oui:
+        LD      *AR2, A
+        AND     #3, A
+        STL     A, *(V_BURST)
+        CALL    dcch_ul
+pas_dcch:
         POPM    ST0
         POPM    AR4
         POPM    AR3
@@ -193,6 +224,159 @@ conv_q:
         ST      #1C0Ah, *(TSP_SCRIPT)
         ST      #0, *(TSP_SCRIPT + 1)
         CALL    tsp_rach
+        RET
+
+; ---------------------------------------------------------------------------------------------
+; SDCCH / SACCH montant (GSM 05.03 4.1) : au burst 0, le bloc de 23 octets de a_cu est code
+; (Fire 40 bits g(D) = D^40+D^26+D^23+D^17+D^3+1 reste inverse, 4 bits de queue, convolutif 1/2) ;
+; a chaque burst b, entrelacement c(k) -> burst k mod 4, position 2((49k) mod 57) + ((k mod 8) div 4),
+; bits de vol a 1. Chiffrement A5 : pas encore (d_a5mode != 0 : rien n'est emis).
+dcch_ul:
+        LD      *(NDB_A5MODE), A
+        RC      ANEQ
+        LD      *(V_BURST), A
+        CC      dcch_coder, AEQ
+        ; entrelacement du burst b
+        LD      *(V_BURST), A
+        STLM    A, AR0
+        NOP
+        NOP
+        LD      #49, B                  ; m = 49 b mod 57
+        STLM    B, T
+        NOP
+        MPY     *(V_BURST), A           ; A = 49 b (T * Smem)
+        CALL    mod57
+        STL     A, *(V_M)
+        LD      #V_C, A
+        ADD     *(V_BURST), A
+        STLM    A, AR2                  ; c(b), puis pas de 4
+        STM     #113, AR3
+        ST      #0, *(V_N)              ; parite de i
+dcch_ent:
+        LD      *(V_M), A
+        SFTL    A, 1
+        ADD     *(V_N), A
+        ADD     #V_E, A
+        STLM    A, AR4
+        NOP
+        NOP
+        LD      *AR2, B
+        STL     B, *AR4
+        MAR     *+AR2(4)
+        LD      *(V_N), A
+        XOR     #1, A
+        STL     A, *(V_N)
+        LD      *(V_M), A
+        ADD     #25, A                  ; 49 x 4 mod 57
+        CALL    mod57
+        STL     A, *(V_M)
+        BANZ    dcch_ent, *AR3-
+        ; 114 bits, poids fort d'abord, puis hl = hu = 1 dans les bits bas du mot 7
+        STM     #V_E, AR2
+        STM     #UL_CODE, AR4
+        LD      #114, A
+        CALL    paquets16
+        LD      *(UL_CODE + 7), A
+        OR      #3, A
+        STL     A, *(UL_CODE + 7)
+        ST      #3, *(UL_MODE)
+        LD      *(V_BURST), A
+        ADD     #1, A
+        AND     #3, A
+        SFTL    A, 3
+        ADD     #4280h, A
+        STL     A, *(UL_PTR)
+        RET
+
+; mod57 : A = A mod 57 pour 0 <= A < 57 x 64
+mod57:
+        SUB     #57, A
+        BC      mod57, AGEQ
+        ADD     #57, A
+        RET
+
+dcch_coder:
+        ; u(0..183) : octet k/8 de a_cu, bit k mod 8 (poids faible d'abord)
+        STM     #NDB_A_CU + 3, AR2
+        STM     #V_U, AR4
+        STM     #11, AR3                ; 12 mots, 24 octets dont 23 utiles
+dc_mot:
+        LD      *AR2+, A
+        AND     #0FFFFh, A
+        STL     A, *(V_MOT)
+        STM     #15, AR0
+dc_bit:
+        LD      *(V_MOT), A
+        AND     #1, A
+        STL     A, *AR4+
+        LD      *(V_MOT), A
+        SFTL    A, -1
+        STL     A, *(V_MOT)
+        BANZ    dc_bit, *AR0-
+        BANZ    dc_mot, *AR3-
+        ; (les 8 bits en trop du 24e octet, u(184..191), sont recouverts ci-dessous)
+        ; division par g(D) sur u(0..223), u(184..223) = 0 au depart
+        STM     #V_U + 184, AR4
+        RPTZ    A, #39
+        STL     A, *AR4+
+        STM     #V_U, AR2
+        STM     #183, AR3
+dc_div:
+        LD      *AR2, A
+        BC      dc_div_suite, AEQ
+        ; XOR de g aux rangs i+14, i+17, i+23, i+37, i+40 (le terme D^40 tombe sur u(i))
+        XORM    #1, *AR2(14)
+        XORM    #1, *AR2(17)
+        XORM    #1, *AR2(23)
+        XORM    #1, *AR2(37)
+        XORM    #1, *AR2(40)
+dc_div_suite:
+        MAR     *AR2+
+        BANZ    dc_div, *AR3-
+        ; u(184..223) = reste inverse ; mais u(0..183) a ete modifie par la division : on relit a_cu
+        STM     #V_U + 184, AR2
+        STM     #39, AR3
+dc_inv:
+        XORM    #1, *AR2+
+        BANZ    dc_inv, *AR3-
+        ; on sauve la parite (deja en place) et on recopie les donnees
+        STM     #NDB_A_CU + 3, AR2
+        STM     #V_U, AR4
+        STM     #11, AR3
+dc_mot2:
+        LD      *AR2+, A
+        AND     #0FFFFh, A
+        STL     A, *(V_MOT)
+        STM     #15, AR0
+dc_bit2:
+        LD      *AR4, B                 ; ne pas ecraser la parite au-dela de 183
+        LDM     AR4, B
+        SUB     #V_U + 184, B
+        BC      dc_fin2, BGEQ
+        LD      *(V_MOT), A
+        AND     #1, A
+        STL     A, *AR4+
+        LD      *(V_MOT), A
+        SFTL    A, -1
+        STL     A, *(V_MOT)
+        BANZ    dc_bit2, *AR0-
+        BANZ    dc_mot2, *AR3-
+dc_fin2:
+        ; 4 bits de queue
+        STM     #V_U + 224, AR4
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ; convolutif : 228 entrees -> 456 en V_C
+        ST      #0, *(V_H)
+        STM     #V_U, AR2
+        STM     #V_C, AR4
+        STM     #227, AR3
+dc_conv:
+        LD      *AR2+, A
+        CALL    conv
+        BANZ    dc_conv, *AR3-
         RET
 
 ; conv : A = u (0/1). Met a jour V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) et ecrit
