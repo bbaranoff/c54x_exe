@@ -32,7 +32,13 @@
 /* NDB : offsetof(T_NDB_MCU_DSP, d_rach) / 2 */
 #define L1_NDB_D_RACH		358
 
+/* NDB : en-tete (3 mots) + 23 octets du bloc montant SDCCH/SACCH ; mode A5 */
+#define L1_NDB_A_CU		306	/* offsetof(T_NDB_MCU_DSP, a_cu) / 2 */
+#define L1_NDB_D_A5MODE		231	/* offsetof(T_NDB_MCU_DSP, d_a5mode) / 2 */
+
 #define L1_RACH_DSP_TASK	10	/* RACH_DSP_TASK, l1_environment.h */
+#define L1_AUL_DSP_TASK		11	/* SACCH montant */
+#define L1_DUL_DSP_TASK		12	/* SDCCH montant */
 /* dsp_task_iq_swap() (calypso/dsp.c) peut poser le bit 15 d'une tache : il ne fait pas partie
  * du numero de tache */
 #define L1_TASK_MASK		0x7fff
@@ -42,6 +48,7 @@
 
 enum l1_task {
 	L1_TASK_RACH,
+	L1_TASK_DCCH_UL,	/* SDCCH et SACCH montants (DUL, AUL) */
 	L1_TASK__COUNT
 };
 
@@ -56,6 +63,9 @@ struct l1rom {
 	void *priv;
 	/* bits de burst a emettre (un bit par octet), avant modulation */
 	void (*tx_burst)(void *priv, enum l1_task task, const uint8_t *bits, int n);
+	/* bloc montant SDCCH/SACCH en cours : code au burst 0, emis en 4 bursts */
+	uint8_t xcch[456];
+	int xcch_pret;
 };
 
 void l1rom_set_impl(enum l1_task t, enum l1_impl i);
@@ -65,6 +75,11 @@ uint32_t l1rom_frame(struct l1rom *l1, int w_page);
 
 void l1_rach_encode(uint8_t coded[L1_RACH_CODED_BITS], uint8_t ra, uint8_t bsic);
 void l1_rach_burst(uint8_t burst[L1_RACH_BURST_BITS], uint8_t ra, uint8_t bsic);
+
+#define L1_XCCH_CODED_BITS	456
+#define L1_NB_BITS		116	/* 57 donnees, 2 vol, 57 donnees */
+void l1_xcch_encode(uint8_t coded[L1_XCCH_CODED_BITS], const uint8_t l2[23]);
+void l1_xcch_burst(uint8_t burst[L1_NB_BITS], const uint8_t coded[L1_XCCH_CODED_BITS], int b);
 
 int16_t q_add(int16_t a, int16_t b);
 int16_t q_sub(int16_t a, int16_t b);

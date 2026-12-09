@@ -1107,6 +1107,10 @@ _Static_assert(offsetof(T_NDB_MCU_DSP, d_rach) / 2 == L1_NDB_D_RACH, "l1-rom.h: 
 _Static_assert(offsetof(T_DB_MCU_TO_DSP, d_task_ra) / 2 == L1_DB_D_TASK_RA, "l1-rom.h: d_task_ra");
 _Static_assert((BASE_API_NDB - BASE_API_W_PAGE_0) / 2 == L1_API_NDB, "l1-rom.h: NDB");
 _Static_assert((BASE_API_W_PAGE_1 - BASE_API_W_PAGE_0) / 2 == L1_API_W_PAGE_1, "l1-rom.h: W page 1");
+_Static_assert(offsetof(T_NDB_MCU_DSP, a_cu) / 2 == L1_NDB_A_CU, "l1-rom.h: a_cu");
+_Static_assert(offsetof(T_NDB_MCU_DSP, d_a5mode) / 2 == L1_NDB_D_A5MODE, "l1-rom.h: d_a5mode");
+_Static_assert(offsetof(T_DB_MCU_TO_DSP, d_task_u) / 2 == L1_DB_D_TASK_U, "l1-rom.h: d_task_u");
+_Static_assert(offsetof(T_DB_MCU_TO_DSP, d_burst_u) / 2 == L1_DB_D_BURST_U, "l1-rom.h: d_burst_u");
 static uint8_t g_c_burst[L1_RACH_BURST_BITS]; static int g_c_n;
 static void c_tx(void *priv, enum l1_task t, const uint8_t *bits, int n)
 {
@@ -1163,6 +1167,73 @@ static int t_rach_c(void)
     return (ok36 == n && ok88 == n) ? V_PASS : V_FAIL;
 }
 
+/* l1rom SDCCH/SACCH uplink against the ROM: the 208 blocks of tx-sdcch-v (13 series of 16, the
+ * last one across the fn wrap), DUL. Each frame, l1rom_frame() (shadow) reads the W page the ARM
+ * has just written; its 116-bit burst is compared with the one the ROM sends for the same command
+ * (banc_ul at the command's fn) and with gsm0503_xcch_encode. */
+static struct { uint8_t bits[16][4][116]; int vu[16][4]; int bloc; } g_cd;
+static void cd_tx(void *priv, enum l1_task t, const uint8_t *bits, int n)
+{
+    (void)priv;
+    if (t != L1_TASK_DCCH_UL || n != 116) return;
+    int b = (int)(dsp_api.db_w->d_burst_u & 3);
+    if (b == 0) g_cd.bloc++;
+    int k = g_cd.bloc - 1;
+    if (k < 0 || k >= 16) return;
+    memcpy(g_cd.bits[k][b], bits, 116); g_cd.vu[k][b] = 1;
+}
+static int t_dcch_c(void)
+{
+    l1rom_set_impl(L1_TASK_DCCH_UL, L1_IMPL_SHADOW);
+    struct l1rom l1 = { .api = banc_api, .tx_burst = cd_tx };
+    int n = 0, ok_rom = 0, ok_ref = 0, absent = 0; char premier[300] = "";
+    for (int r = 0; r < 13; r++) {
+        if (r == 12) banc_set_fn(2715648u - 51u * 8u);
+        memset(&g_tx, 0, sizeof g_tx); memset(&g_cd, 0, sizeof g_cd);
+        g_tx.tache = DUL_DSP_TASK;
+        banc_source = banc_cellule;
+        g_vec_base = 16u * (uint32_t)r;
+        g_tx_motif = motif_vecteur;
+        banc_mframe_ajouter(nb_sched_set_ul, 51, 22 + 15, 0);
+        uint32_t lim = banc_fn() + 51u * 17u + 10u;
+        uint16_t prec[4] = { 0xffff, 0xffff, 0xffff, 0xffff };
+        while (banc_fn() < lim && g_tx.n_blocs <= 16) {
+            banc_trame();
+            const uint16_t *db = (const uint16_t *)dsp_api.db_w;
+            uint16_t cle[4] = { db[L1_DB_D_TASK_U], db[L1_DB_D_BURST_U], db[L1_DB_D_FN], (uint16_t)g_tx.n_blocs };
+            if ((db[L1_DB_D_TASK_U] & L1_TASK_MASK) && memcmp(cle, prec, sizeof cle)) {
+                memcpy(prec, cle, sizeof cle);
+                l1rom_frame(&l1, (db - banc_api) == L1_API_W_PAGE_1);
+            }
+            if (g_tx.n_blocs >= 16 && g_cd.vu[15][3]) break;
+        }
+        banc_mframe_vider();
+        banc_courir(8);
+        g_tx_motif = NULL;
+        for (int b = 0; b < 16 && b < g_tx.n_blocs; b++) {
+            ubit_t e[4 * 116];
+            gsm0503_xcch_encode(e, g_tx.l2[b]);
+            for (int k = 0; k < 4; k++) {
+                n++;
+                const struct banc_ul_burst *u = NULL;
+                for (int i = 0; i < banc_n_ul && i < BANC_UL_MAX; i++) if (banc_ul[i].fn == g_tx.fn_cmd[b][k]) u = &banc_ul[i];
+                if (!g_cd.vu[b][k]) { absent++; if (!premier[0]) snprintf(premier, sizeof premier, "serie %d bloc %d burst %d : l1rom n'a rien emis", r, b, k); continue; }
+                int dr = u ? (int)popdiff(u->bits, g_cd.bits[b][k], 116) : -1;
+                int de = (int)popdiff(e + 116 * k, g_cd.bits[b][k], 116);
+                ok_rom += dr == 0; ok_ref += de == 0;
+                if ((dr || de) && !premier[0])
+                    snprintf(premier, sizeof premier, "serie %d bloc %d burst %d (fn %u) : %d bits faux contre la ROM%s, %d contre gsm0503_xcch_encode",
+                             r, b, k, g_tx.fn_cmd[b][k], dr, u ? "" : " (ROM : aucun burst)", de);
+            }
+        }
+    }
+    l1rom_set_impl(L1_TASK_DCCH_UL, L1_IMPL_ROM);
+    det("l1rom SDCCH montant contre la ROM : %d bursts (208 blocs) ; = ROM : %d ; = gsm0503_xcch_encode : %d ; non emis par l1rom : %d",
+        n, ok_rom, ok_ref, absent);
+    if (premier[0]) det("\n1er ecart : %s", premier);
+    return (n == 832 && ok_rom == n && ok_ref == n) ? V_PASS : V_FAIL;
+}
+
 /* ===================================================================== */
 /*  test table                                                             */
 /* ===================================================================== */
@@ -1214,6 +1285,7 @@ static const Test TESTS[] = {
     { "tx-tch-efr","13+14 TCHT/A", "parole EFR montante, 208 trames TI == gsm0503_tch_fr_encode (EFR, net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_efr },
     { "tx-sacch-tch","14 TCHA",    "SACCH/TF montant, 200 blocs == gsm0503_xcch_encode (TCH/F en parole FR)", t_tx_sacch_tch },
     { "rach-c",    "10 RACH",      "l1rom (C libre) contre la ROM : 320 RACH, 36 bits codes et burst complet de 88 bits", t_rach_c },
+    { "dcch-c",    "12 DUL",       "l1rom SDCCH montant contre la ROM : 208 blocs, burst par burst, et contre gsm0503_xcch_encode", t_dcch_c },
     { "tx-a5-v",   "12 DUL + A5",  "SDCCH montant A5/1 : 208 blocs, 13 Kc == xcch_encode XOR osmo_a5", t_tx_a5_vecteurs },
 };
 #define N_TESTS (int)(sizeof TESTS / sizeof TESTS[0])

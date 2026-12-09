@@ -60,6 +60,7 @@ static enum l1_impl impl[L1_TASK__COUNT];	/* tout a L1_IMPL_ROM par defaut */
 
 static const char *const task_names[L1_TASK__COUNT] = {
 	[L1_TASK_RACH] = "rach",
+	[L1_TASK_DCCH_UL] = "dcch",
 	/* a venir : "fb", "sb", "nb", "pm", "tch", ... */
 };
 
@@ -173,6 +174,93 @@ static void task_rach(struct l1rom *l1)
 }
 
 /* ------------------------------------------------------------------ */
+/* 3 bis. SDCCH et SACCH montants (GSM 05.03 par. 4.1, GSM 05.02 5.2.3) */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Codage canal d'un bloc de 184 bits -> 456 bits :
+ *  - code de Fire, g(D) = (D^23 + 1)(D^17 + D^3 + 1) = D^40 + D^26 + D^23 + D^17 + D^3 + 1,
+ *    40 bits de parite, reste inverse (par. 4.1.2)
+ *  - 4 bits de queue a zero
+ *  - convolutif 1/2 : G0 = 1 + D^3 + D^4, G1 = 1 + D + D^3 + D^4 (par. 4.1.3)
+ * Les bits du bloc L2 sont pris octet par octet, poids faible d'abord : d(k) = bit k%8 de l'octet
+ * k/8.
+ */
+void l1_xcch_encode(uint8_t coded[L1_XCCH_CODED_BITS], const uint8_t l2[23])
+{
+	uint8_t u[228];
+	uint64_t reg = 0;
+	const uint64_t g = 0x0004820009ULL;	/* g sans le terme D^40 */
+	int k;
+
+	for (k = 0; k < 184; k++)
+		u[k] = (l2[k / 8] >> (k % 8)) & 1;
+	for (k = 0; k < 184; k++) {
+		unsigned int fb = (unsigned int)((reg >> 39) & 1) ^ u[k];
+		reg = (reg << 1) & 0xffffffffffULL;
+		if (fb)
+			reg ^= g;
+	}
+	for (k = 0; k < 40; k++)
+		u[184 + k] = !((reg >> (39 - k)) & 1);
+	for (k = 224; k < 228; k++)
+		u[k] = 0;
+
+#define U(i) ((i) < 0 ? 0 : u[i])
+	for (k = 0; k < 228; k++) {
+		coded[2 * k]     = U(k) ^ U(k - 3) ^ U(k - 4);
+		coded[2 * k + 1] = U(k) ^ U(k - 1) ^ U(k - 3) ^ U(k - 4);
+	}
+#undef U
+}
+
+/*
+ * Burst b (0..3) du bloc : entrelacement diagonal par blocs (par. 4.1.4),
+ * c(k) va au burst k mod 4, position j = 2((49k) mod 57) + ((k mod 8) div 4) ;
+ * puis 57 bits, les deux bits de vol a 1 (par. 4.1.5), 57 bits.
+ */
+void l1_xcch_burst(uint8_t burst[L1_NB_BITS], const uint8_t coded[L1_XCCH_CODED_BITS], int b)
+{
+	uint8_t e[114];
+	int k;
+
+	for (k = 0; k < L1_XCCH_CODED_BITS; k++)
+		if ((k & 3) == b)
+			e[2 * ((49 * k) % 57) + ((k & 7) >> 2)] = coded[k];
+	memcpy(burst, e, 57);
+	burst[57] = 1;
+	burst[58] = 1;
+	memcpy(burst + 59, e + 57, 57);
+}
+
+/* Retour : 1 si la tache est faite ici, 0 si elle reste a la ROM (chiffrement, pas encore ecrit). */
+static int task_dcch_ul(struct l1rom *l1, int burst_id)
+{
+	uint8_t burst[L1_NB_BITS];
+
+	if (l1->api[L1_API_NDB + L1_NDB_D_A5MODE] != 0)
+		return 0;			/* A5 : pas encore dans l1rom */
+	if (burst_id == 0) {
+		/* contrat cote ARM (prim_tx_nb.c) : a_cu = 3 mots d'en-tete puis les 23 octets,
+		 * deux par mot, le premier en poids faible (dsp_memcpy_to_api, be = 0) */
+		const uint16_t *cu = &l1->api[L1_API_NDB + L1_NDB_A_CU + 3];
+		uint8_t l2[23];
+		int i;
+
+		for (i = 0; i < 23; i++)
+			l2[i] = (uint8_t)(cu[i / 2] >> (8 * (i & 1)));
+		l1_xcch_encode(l1->xcch, l2);
+		l1->xcch_pret = 1;
+	}
+	if (!l1->xcch_pret || burst_id < 0 || burst_id > 3)
+		return 0;
+	l1_xcch_burst(burst, l1->xcch, burst_id);
+	if (l1->tx_burst)
+		l1->tx_burst(l1->priv, L1_TASK_DCCH_UL, burst, L1_NB_BITS);
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
 /* 4. Repartiteur : appele a chaque interruption de trame              */
 /* ------------------------------------------------------------------ */
 
@@ -195,7 +283,15 @@ uint32_t l1rom_frame(struct l1rom *l1, int w_page)
 			taken |= 1u << L1_TASK_RACH;
 	}
 
-	/* a venir, meme forme : d_task_md (PM/FB/SB), d_task_d, d_task_u */
+	{
+		uint16_t tu = db[L1_DB_D_TASK_U] & L1_TASK_MASK;
+
+		if ((tu == L1_DUL_DSP_TASK || tu == L1_AUL_DSP_TASK) && impl[L1_TASK_DCCH_UL] != L1_IMPL_ROM &&
+		    task_dcch_ul(l1, db[L1_DB_D_BURST_U]) && impl[L1_TASK_DCCH_UL] == L1_IMPL_C)
+			taken |= 1u << L1_TASK_DCCH_UL;
+	}
+
+	/* a venir, meme forme : d_task_md (PM/FB/SB), d_task_d */
 
 	return taken;
 }
