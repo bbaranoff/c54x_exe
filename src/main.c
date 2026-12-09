@@ -36,7 +36,6 @@
 
 /* ── what the platform would otherwise provide ─────────────────────────── */
 extern int c54x_rapide;      /* calypso_c54x.h : fast path of the core */
-extern int c54x_sondes;      /* c54x_internal.h: pure probes, off by default */
 uint32_t g_c54x_exe_fn;      /* non-static: pont.c updates it on every TICK */
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 
@@ -171,7 +170,6 @@ int main(int argc, char **argv)
      * above turn them on, since that is the level at which they are read.
      * Otherwise the core resolves CALYPSO_SONDES / CALYPSO_DEBUG at the first
      * c54x_init. */
-    if (niveau >= 4) c54x_sondes = 1;
 
     qemu_mutex_init(&calypso_pcb_daram_lock);
 
