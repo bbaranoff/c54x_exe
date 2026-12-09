@@ -2183,7 +2183,9 @@ static const char *hacks_actifs(void)
         {"CALYPSO_BSP_RX_LEAD","RX_LEAD",3}, {"CALYPSO_BSP_TPU_TRACK","TPU_TRACK",1},
         {"CALYPSO_BSP_TOA_LOCK","TOA_LOCK",1},
         {"CALYPSO_BSP_IQ_PASSTHROUGH","IQ_SYNTH",2},
-        {"CALYPSO_RHEA_DMA_XFER","RHEA_DMA",1}, {"CALYPSO_BSP_RX_VEC","RX_VEC",0},
+        /* CALYPSO_RHEA_DMA_XFER is not listed: it selects the DMA2 channel of the RIF
+         * (CAL207 ch. 11), the path the hardware takes, not a departure from it. */
+        {"CALYPSO_BSP_RX_VEC","RX_VEC",0},
         {"CELLULE_SCH_ONLY","SCH_ONLY",1}, {"CELLULE_SCH_AMPDIV","SCH_AMPDIV",3},
         {"CALYPSO_FIXES","FIXES",0},
     };

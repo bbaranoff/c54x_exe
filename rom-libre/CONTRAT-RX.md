@@ -51,14 +51,15 @@ La fin de transfert lève INT10n, vecteur 30, bit 14 de l'IMR. Les échantillons
   division tronquée (`prim_fbsb.c`) ; avec la position nominale il vise une trame trop tard.
 - **SB** : fait. `sb` 20/20, `fbsb` (FB0, FB1, SB) passe. La démodulation différentielle ne
   suffit pas sur la forme d'onde du banc (24 % d'erreurs binaires avec son filtre à trois
-  coefficients) : la ROM estime le canal sur la séquence d'entraînement (5 coefficients) et
-  égalise par Viterbi à 16 états, puis décode le code convolutif et contrôle le CRC.
+  coefficients) : la ROM estime le canal sur la séquence d'entraînement (4 coefficients) et
+  égalise par Viterbi à 8 états, puis décode le code convolutif et contrôle le CRC.
   - SPCR : 3920h puis 5922h. 7922h masque le DMA (bit 13) : écrit avant le transfert, la
     fenêtre arrive vide.
   - Page : DMA2_CTRL bascule CURRENT_PAGE (bit 4) à la fin du transfert ; relu à 1 dans l'IT,
     la fenêtre est en page 0.
-  - Coût : 380 906 cycles au plus dans une trame, contre 27 650 pour la ROM TI, soit 79 % du
-    budget de 480 000. À réduire (adressage indirect, 8 états, moins de pas).
+  - Coût : 208 800 cycles au plus dans une trame, contre 27 650 pour la ROM TI, soit 43 % du
+    budget de 480 000 (380 906 avec 16 états et la métrique en sous-programme). Reste à
+    gagner : adressage direct ou indirect au lieu des adresses absolues.
   - Non mesurés : ANGLE (0), SNR (4000h), PM (non calibré). TOA à 2 symboles près.
 - **NB** : à faire.
 

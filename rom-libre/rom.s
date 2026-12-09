@@ -120,6 +120,9 @@ V_STEP          .set    2081h
 V_K1365         .set    2082h
 V_NSTEP         .set    2083h
 V_CRC           .set    2084h
+V_PMSRC         .set    2086h           ; metriques du pas precedent
+V_PMDST         .set    2087h           ; metriques du pas en cours
+V_NST           .set    2085h           ; etats du Viterbi : 8 (egaliseur) ou 16 (code)
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
 debut:
@@ -721,9 +724,9 @@ dma_fin:
 ;  2. correlation avec les 48 symboles centraux de la sequence d'entrainement de 64 bits :
 ;     C[m] = (1/48) somme r[m + n] a[n], n = 8..55, pour m = 41..88. C[m] est le coefficient du
 ;     canal de retard m - T0 (T0 : rang du premier symbole d'entrainement).
-;  3. les 5 coefficients consecutifs de plus grande energie : canal h[0..4], T0 = 42 + rang.
-;  4. egaliseur de Viterbi a 16 etats (metrique |r - somme h a|^2) sur chaque demi-burst, depart
-;     libre : l'un commence 2 symboles avant les donnees, l'autre 8 symboles avant la fin de
+;  3. les 4 coefficients consecutifs de plus grande energie : canal h[0..3], T0 = 42 + rang.
+;  4. egaliseur de Viterbi a 8 etats (metrique |r - somme h a|^2) sur chaque demi-burst, depart
+;     libre : l'un commence 2 symboles avant les donnees, l'autre 4 symboles avant la fin de
 ;     l'entrainement.
 ;  5. Viterbi du code convolutif (78 -> 39 bits, depart et arrivee a l'etat 0), CRC de 10 bits
 ;     g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, reste inverse.
@@ -886,8 +889,6 @@ sb_f:
         DADD    *AR2, A
         MAR     *+AR2(2)
         DADD    *AR2, A
-        MAR     *+AR2(2)
-        DADD    *AR2, A
         DLD     *(V_BEST), B
         SUB     A, B                    ; meilleure - celle-ci
         BC      sb_f_n, BGEQ
@@ -907,7 +908,7 @@ sb_f_n:
         SFTL    A, 1
         ADD     #SB_C, A
         STLM    A, AR2
-        STM     #4, AR0
+        STM     #3, AR0
         LD      #0, A
         LD      #0, B
 sb_e0:
@@ -916,9 +917,9 @@ sb_e0:
         BANZ    sb_e0, *AR0-
         STL     A, *(SB_E)
         STL     B, *(SB_E + 1)
-        MAR     *+AR2(-10)              ; retour sur h[0]
+        MAR     *+AR2(-8)               ; retour sur h[0]
         ST      #1, *(V_STEP)
-        STM     #4, AR5
+        STM     #3, AR5
 sb_ei:
         STM     #SB_E, AR3
         LD      *(V_STEP), A
@@ -947,13 +948,14 @@ sb_ev:
         SFTL    A, 1
         STL     A, *(V_STEP)
         BANZ    sb_ei, *AR5-
-        ; 4. premier demi-burst : depart a l'echantillon m0, 45 pas, bits 2..40
+        ; 4. premier demi-burst : depart a l'echantillon m0, 43 pas, bits 2..40
         LD      *(V_M0), A
         SFTL    A, 1
         ADD     #SB_R, A
         STL     A, *(V_PTR)
-        ST      #45, *(V_NSTEP)
+        ST      #43, *(V_NSTEP)
         ST      #0, *(V_MODE)
+        ST      #8, *(V_NST)
         CALL    sb_viterbi
         STM     #SB_SEG + 2, AR2
         STM     #SB_CODE, AR3
@@ -962,15 +964,15 @@ sb_c1:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    sb_c1, *AR0-
-        ; second demi-burst : depart a l'echantillon m0 + 97, 50 pas, bits 8..46
+        ; second demi-burst : depart a l'echantillon m0 + 101, 45 pas, bits 4..42
         LD      *(V_M0), A
-        ADD     #97, A
+        ADD     #101, A
         SFTL    A, 1
         ADD     #SB_R, A
         STL     A, *(V_PTR)
-        ST      #50, *(V_NSTEP)
+        ST      #45, *(V_NSTEP)
         CALL    sb_viterbi
-        STM     #SB_SEG + 8, AR2
+        STM     #SB_SEG + 4, AR2
         STM     #SB_CODE + 39, AR3
         STM     #38, AR0
 sb_c2:
@@ -984,6 +986,7 @@ sb_c2:
         ST      #SB_CODE, *(V_PTR)
         ST      #39, *(V_NSTEP)
         ST      #1, *(V_MODE)
+        ST      #16, *(V_NST)
         CALL    sb_viterbi
         ; CRC : division de u[0..24] suivi de 10 zeros
         ST      #0, *(V_REG)
@@ -1059,9 +1062,11 @@ sb_m4:
         STL     B, *AR4+
         B       dma_fin
 
-; sb_viterbi : 16 etats, deux branches par etat. V_PTR : adresse des paires d'entree (une par
+; Metrique d'une branche, en ligne dans la boucle : A = v (0..2 V_NST - 1) ; rend en A
+; pm[v >> 1] + metrique de branche.
+; sb_viterbi : V_NST etats (8 ou 16), deux branches par etat. V_PTR : adresse des paires d'entree (une par
 ; pas), V_NSTEP : nombre de pas, V_MODE : 0 egaliseur (depart libre, arrivee au meilleur etat),
-; 1 code convolutif (depart et arrivee a l'etat 0). Etat : les 4 derniers bits, le plus recent
+; 1 code convolutif (depart et arrivee a l'etat 0). Etat : les 3 ou 4 derniers bits, le plus recent
 ; en bit 0 ; v = (etat << 1) | bit entrant. Bits decides en SB_SEG[0..V_NSTEP - 1].
 sb_viterbi:
         STM     #SB_PM, AR2
@@ -1077,6 +1082,8 @@ sbv_init:
         MAR     *+AR2(2)
         BANZ    sbv_init, *AR0-
 sbv_init_ok:
+        ST      #SB_PM, *(V_PMSRC)
+        ST      #SB_NPM, *(V_PMDST)
         STM     #SB_HIST, AR5
         LD      *(V_NSTEP), A
         STL     A, *(V_CNT)
@@ -1095,15 +1102,96 @@ sbv_pas:
         ST      #0, *(V_W)
         ST      #0, *(V_NS)
         ST      #1, *(V_BIT)
-        STM     #SB_NPM, AR4
-        STM     #15, AR0
+        LD      *(V_PMDST), A
+        STLM    A, AR4
+        LD      *(V_NST), A
+        SUB     #1, A
+        STLM    A, AR0
+        NOP
+        NOP
 sbv_etat:
-        LD      *(V_NS), A
-        CALL    sb_branche
+        LD      *(V_NS), A              ; branche 0 : v = ns
+        STL     A, *(V_D)
+        LD      *(V_MODE), B
+        BC      sbb_conv0, BNEQ
+        SFTL    A, 1
+        ADD     #SB_E, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *(V_XR), A
+        SUB     *AR2+, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     *(V_TMP), A
+        LD      *(V_XI), B
+        SUB     *AR2, B
+        STL     B, *(V_TMP)
+        LD      *(V_TMP), T
+        MAC     *(V_TMP), A
+        B       sbb_pm0
+sbb_conv0:
+        ADD     #SB_CT, A               ; c(2k) = parite(v & 19h), c(2k+1) = parite(v & 1Bh) : tables
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        XOR     *(V_XR), A
+        STL     A, *(V_TMP)
+        MAR     *+AR2(32)
+        LD      *AR2, A
+        XOR     *(V_XI), A
+        ADD     *(V_TMP), A
+sbb_pm0:
+        LD      *(V_D), B
+        AND     #1Eh, B
+        ADD     *(V_PMSRC), B
+        STLM    B, AR2
+        NOP
+        NOP
+        DADD    *AR2, A
         DST     A, *(V_MET)
-        LD      *(V_NS), A
-        ADD     #16, A
-        CALL    sb_branche
+        LD      *(V_NS), A              ; branche 1 : v = ns + V_NST
+        ADD     *(V_NST), A
+        STL     A, *(V_D)
+        LD      *(V_MODE), B
+        BC      sbb_conv1, BNEQ
+        SFTL    A, 1
+        ADD     #SB_E, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *(V_XR), A
+        SUB     *AR2+, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     *(V_TMP), A
+        LD      *(V_XI), B
+        SUB     *AR2, B
+        STL     B, *(V_TMP)
+        LD      *(V_TMP), T
+        MAC     *(V_TMP), A
+        B       sbb_pm1
+sbb_conv1:
+        ADD     #SB_CT, A               ; c(2k) = parite(v & 19h), c(2k+1) = parite(v & 1Bh) : tables
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        XOR     *(V_XR), A
+        STL     A, *(V_TMP)
+        MAR     *+AR2(32)
+        LD      *AR2, A
+        XOR     *(V_XI), A
+        ADD     *(V_TMP), A
+sbb_pm1:
+        LD      *(V_D), B
+        AND     #1Eh, B
+        ADD     *(V_PMSRC), B
+        STLM    B, AR2
+        NOP
+        NOP
+        DADD    *AR2, A
         DLD     *(V_MET), B
         SUB     A, B                    ; branche 0 - branche 1
         BC      sbv_x0, BLEQ
@@ -1124,13 +1212,10 @@ sbv_suiv:
         ADD     #1, A
         STL     A, *(V_NS)
         BANZ    sbv_etat, *AR0-
-        STM     #SB_NPM, AR2
-        STM     #SB_PM, AR3
-        STM     #31, AR0
-sbv_cop:
-        LD      *AR2+, A
-        STL     A, *AR3+
-        BANZ    sbv_cop, *AR0-
+        LD      *(V_PMSRC), A           ; les deux tableaux de metriques changent de role
+        LD      *(V_PMDST), B
+        STL     B, *(V_PMSRC)
+        STL     A, *(V_PMDST)
         LD      *(V_W), A
         STL     A, *AR5+
         LD      *(V_CNT), A
@@ -1141,11 +1226,18 @@ sbv_cop:
         ST      #0, *(V_S)
         LD      *(V_MODE), A
         BC      sbv_tb, ANEQ
-        STM     #SB_PM, AR2
+        LD      *(V_PMSRC), A
+        STLM    A, AR2
+        NOP
+        NOP
         DLD     *AR2, A
         DST     A, *(V_MET)
         ST      #0, *(V_NS)
-        STM     #14, AR0
+        LD      *(V_NST), A
+        SUB     #2, A
+        STLM    A, AR0
+        NOP
+        NOP
 sbv_min:
         MAR     *+AR2(2)
         LD      *(V_NS), A
@@ -1183,7 +1275,11 @@ sbv_dec:
         B       sbv_dec
 sbv_dec_fin:
         AND     #1, B
-        SFTL    B, 3
+        SFTL    B, 2                    ; bit le plus ancien de l'etat : 2 (8 etats) ou 3 (16)
+        LD      *(V_NST), A
+        SUB     #16, A
+        XC      1, AEQ
+        SFTL    B, 1
         LD      *(V_S), A
         SFTL    A, -1
         OR      B, A
@@ -1192,49 +1288,6 @@ sbv_dec_fin:
         SUB     #1, A
         STL     A, *(V_CNT)
         BC      sbv_tb_pas, AGT
-        RET
-
-; sb_branche : A = v (0..31). Rend en A la metrique du chemin : pm[v >> 1] + metrique de branche.
-sb_branche:
-        STL     A, *(V_D)
-        LD      *(V_MODE), B
-        BC      sbb_conv, BNEQ
-        SFTL    A, 1
-        ADD     #SB_E, A
-        STLM    A, AR2
-        NOP
-        NOP
-        LD      *(V_XR), A
-        SUB     *AR2+, A
-        STL     A, *(V_TMP)
-        LD      *(V_TMP), T
-        MPY     *(V_TMP), A
-        LD      *(V_XI), B
-        SUB     *AR2, B
-        STL     B, *(V_TMP)
-        LD      *(V_TMP), T
-        MAC     *(V_TMP), A
-        B       sbb_pm
-sbb_conv:
-        ADD     #SB_CT, A               ; c(2k) = parite(v & 19h), c(2k+1) = parite(v & 1Bh) : tables
-        STLM    A, AR2
-        NOP
-        NOP
-        LD      *AR2, A
-        XOR     *(V_XR), A
-        STL     A, *(V_TMP)
-        MAR     *+AR2(32)
-        LD      *AR2, A
-        XOR     *(V_XI), A
-        ADD     *(V_TMP), A
-sbb_pm:
-        LD      *(V_D), B
-        AND     #1Eh, B
-        ADD     #SB_PM, B
-        STLM    B, AR2
-        NOP
-        NOP
-        DADD    *AR2, A
         RET
 
 ; conv : A = u (0/1). Met a jour V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) et ecrit
