@@ -1,15 +1,16 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 ; Copyright (C) 2026 Bastien Baranoff
 ;
-; rom.s - ROM libre du DSP Calypso (C54x), ecrite de zero. Version 0 : demarrage, chargeur,
-; boucle IDLE, interruption trame. Aucune tache GSM encore (voir l1rom/ pour leur ecriture en C).
+; rom.s - free ROM of the Calypso DSP (C54x), written from scratch: boot, loader, IDLE loop,
+; frame interrupt, FB / SB / NB reception, RACH, SDCCH / SACCH, TCH/F (FACCH, FR speech), A5,
+; checksum. The FR vocoder and the voice port are in vocodeur.s; l1rom/ has the tasks in C.
 ;
-; Contrat, d'apres osmocom-bb calypso/dsp.c et dsp_api.h (API RAM vue du DSP en 0800h) :
-;   chargeur : BL_STATUS = API 07FFh (0FFFh), BL_ADDR_LO = API 07FEh (0FFEh) ;
-;              le DSP pose BL_STATUS_IDLE (1), l'ARM ecrit BL_CMD_COPY_BLOCK (2) avec
-;              l'adresse de depart (DSP_START = 7000h, taille 0) : on y saute.
-;   NDB en API 00D4h (08D4h) : d_dsp_page +0, d_error_status +1, d_version_number1/2 +6/+7.
-;   IT trame TPU : INT8, vecteur 28 (IPTR*80h + 70h), bit 12 de IMR/IFR.
+; Contract, from osmocom-bb calypso/dsp.c and dsp_api.h (API RAM seen by the DSP at 0800h):
+;   loader: BL_STATUS = API 07FFh (0FFFh), BL_ADDR_LO = API 07FEh (0FFEh);
+;              the DSP sets BL_STATUS_IDLE (1), the ARM writes BL_CMD_COPY_BLOCK (2) with
+;              the start address (DSP_START = 7000h, size 0): we jump there.
+;   NDB at API 00D4h (08D4h): d_dsp_page +0, d_error_status +1, d_version_number1/2 +6/+7.
+;   TPU frame IT: INT8, vector 28 (IPTR*80h + 70h), bit 12 of IMR/IFR.
 
         .mmregs
 API_BL_STATUS   .set    0FFFh
@@ -19,63 +20,63 @@ NDB_DSP_PAGE    .set    NDB + 0
 NDB_ERROR       .set    NDB + 1
 NDB_VERSION1    .set    NDB + 6
 NDB_VERSION2    .set    NDB + 7
-VERSION1        .set    3606h           ; version du contrat d'API (calypso_api.h API_VERSION_VALUE)
-VERSION2        .set    0F001h          ; identite : ROM libre "F0", version 1 (la ROM TI met 0000h)
+VERSION1        .set    3606h           ; API contract version (calypso_api.h API_VERSION_VALUE)
+VERSION2        .set    0F001h          ; identity: free ROM "F0", version 1 (the TI ROM sets 0000h)
 IMR_TRAME       .set    1000h           ; bit 12
-W_PAGE0         .set    0800h           ; pages MCU -> DSP, 20 mots chacune
+W_PAGE0         .set    0800h           ; MCU -> DSP pages, 20 words each
 W_PAGE1         .set    0814h
 DB_TASK_RA      .set    7
 D_RACH          .set    NDB + 358       ; (ra << 8) | (bsic << 2), prim_rach.c
 RACH_DSP_TASK   .set    10
-; Sorties montantes lues par le banc (c54x_exe pont.c, tools/dsp_banc_commun.c) : ce sont les
-; tampons de la ROM TI, gardes tels quels pour que le banc les trouve.
-UL_CODE         .set    3F8Ah           ; bits codes, poids fort d'abord
-TSP_SCRIPT      .set    3CC1h           ; 1C0Ah, 0, puis 16 mots de 10 bits (bits 15..6) | 06h
+; Uplink outputs read by the bench (c54x_exe pont.c, tools/dsp_banc_commun.c): these are the
+; buffers of the TI ROM, kept as they are so that the bench finds them.
+UL_CODE         .set    3F8Ah           ; coded bits, MSB first
+TSP_SCRIPT      .set    3CC1h           ; 1C0Ah, 0, then 16 words of 10 bits (bits 15..6) | 06h
 ; Variables (DARAM)
-V_PAGE          .set    2000h           ; base de la page W courante
+V_PAGE          .set    2000h           ; base of the current W page
 V_RA            .set    2001h
 V_BSIC          .set    2002h
 V_REG           .set    2003h
-V_H             .set    2004h           ; historique du codeur convolutif
-V_N             .set    2005h           ; compteur
+V_H             .set    2004h           ; convolutional encoder history
+V_N             .set    2005h           ; counter
 V_MOT           .set    2006h
-BITS            .set    2010h           ; burst d'acces : 88 mots de 0/1
+BITS            .set    2010h           ; access burst: 88 words of 0/1
 DB_TASK_U       .set    2
 DB_BURST_U      .set    3
-NDB_A_CU        .set    NDB + 306       ; 3 mots d'en-tete puis 23 octets, deux par mot (poids faible d'abord)
+NDB_A_CU        .set    NDB + 306       ; 3 header words then 23 bytes, two per word (low byte first)
 NDB_A5MODE      .set    NDB + 231
 AUL_DSP_TASK    .set    11
 DUL_DSP_TASK    .set    12
-UL_MODE         .set    3FACh           ; 3 : bloc xCCH
+UL_MODE         .set    3FACh           ; 3: xCCH block
 UL_PTR          .set    3D9Bh           ; 4280h + 8 * ((burst + 1) mod 4)
-V_U             .set    2100h           ; 228 bits : 184 donnees, 40 parite, 4 queue
-V_C             .set    2200h           ; 456 bits codes
-V_E             .set    2400h           ; 114 bits du burst entrelace
+V_U             .set    2100h           ; 228 bits: 184 data, 40 parity, 4 tail
+V_C             .set    2200h           ; 456 coded bits
+V_E             .set    2400h           ; 114 bits of the interleaved burst
 V_BURST         .set    2007h
-R_PAGE0         .set    0828h           ; pages DSP -> MCU
+R_PAGE0         .set    0828h           ; DSP -> MCU pages
 R_PAGE1         .set    083Ch
 DB_TASK_MD      .set    4
 R_A_PM          .set    12
 CHECKSUM_DSP_TASK .set  33
 V_RPAGE         .set    2009h
 V_M             .set    2008h
-; Recherche FB (FCCH)
+; FB search (FCCH)
 FB_DSP_TASK     .set    5
 NDB_FB_DET      .set    NDB + 36        ; d_fb_det (0x08F8)
-NDB_SYNC_DEMOD  .set    NDB + 38        ; a_sync_demod : TOA, PM, ANGLE, SNR (0x08FA..)
-IMR_DMA         .set    4000h           ; INT10n, fin de transfert DMA2 (vecteur 30, bit 14)
-DMA_BUF         .set    0CCEh           ; AAD 099Ch octets dans l'API -> donnees 0800h + 04CEh
-FB_ECH_IT       .set    96              ; deux pages de 48 echantillons complexes par IT
-FB_SUITE        .set    100             ; echantillons consecutifs a Im(z[n] conj(z[n-1])) > 0
-FB_TRAMES       .set    14              ; trames de recherche au plus (le firmware lit 12 essais)
-V_SRE           .set    2030h           ; somme de Re(c) sur la suite (32 bits, adresse paire)
-V_SIM           .set    2032h           ; somme de Im(c)
+NDB_SYNC_DEMOD  .set    NDB + 38        ; a_sync_demod: TOA, PM, ANGLE, SNR (0x08FA..)
+IMR_DMA         .set    4000h           ; INT10n, end of DMA2 transfer (vector 30, bit 14)
+DMA_BUF         .set    0CCEh           ; AAD 099Ch bytes in the API -> data 0800h + 04CEh
+FB_ECH_IT       .set    96              ; two pages of 48 complex samples per IT
+FB_SUITE        .set    100             ; consecutive samples with Im(z[n] conj(z[n-1])) > 0
+FB_TRAMES       .set    14              ; search frames at most (the firmware reads 12 attempts)
+V_SRE           .set    2030h           ; sum of Re(c) over the run (32 bits, even address)
+V_SIM           .set    2032h           ; sum of Im(c)
 V_NUM           .set    2034h
-V_FB            .set    2036h           ; 1 : recherche en cours
-V_FB_TR         .set    2037h           ; trames depuis l'armement
-V_IDX           .set    2038h           ; rang de l'echantillon depuis l'armement
+V_FB            .set    2036h           ; 1: search in progress
+V_FB_TR         .set    2037h           ; frames since arming
+V_IDX           .set    2038h           ; sample index since arming
 V_RUN           .set    2039h
-V_DEB           .set    203Ah           ; rang du debut de la suite
+V_DEB           .set    203Ah           ; index of the start of the run
 V_I             .set    203Bh
 V_Q             .set    203Ch
 V_PI            .set    203Dh
@@ -83,26 +84,26 @@ V_PQ            .set    203Eh
 V_DEN           .set    203Fh
 V_TMP           .set    2040h
 V_NEG           .set    2041h
-V_RE            .set    2042h           ; Re(c) de l'echantillon (32 bits)
-V_PAGE_DMA      .set    2044h           ; prochaine page a lire (0 ou 1)
-FB_PAGE         .set    48              ; echantillons complexes par page
-FB_SAUT         .set    16              ; echantillons du debut de la suite hors de la somme (transitoire)
+V_RE            .set    2042h           ; Re(c) of the sample (32 bits)
+V_PAGE_DMA      .set    2044h           ; next page to read (0 or 1)
+FB_PAGE         .set    48              ; complex samples per page
+FB_SAUT         .set    16              ; samples at the start of the run left out of the sum (transient)
 
-; Lecture du SB (SCH)
+; SB (SCH) reading
 SB_DSP_TASK     .set    6
-SB_N            .set    191             ; echantillons complexes de la fenetre (ALGTH 02FCh octets)
-SB_R            .set    3000h           ; 191 echantillons (Re, Im) cadres et derotes
-SB_C            .set    3180h           ; 48 correlations (Re, Im) avec la sequence d'entrainement
+SB_N            .set    191             ; complex samples in the window (ALGTH 02FCh bytes)
+SB_R            .set    3000h           ; 191 samples (Re, Im), scaled and derotated
+SB_C            .set    3180h           ; 48 correlations (Re, Im) with the training sequence
 SB_P            .set    31E0h           ; 48 energies, 32 bits
-SB_E            .set    3240h           ; 32 valeurs attendues (Re, Im)
-SB_PM           .set    3280h           ; 16 metriques de chemin, 32 bits
+SB_E            .set    3240h           ; 32 expected values (Re, Im)
+SB_PM           .set    3280h           ; 16 path metrics, 32 bits
 SB_NPM          .set    32A0h
-SB_HIST         .set    3500h           ; un mot de decisions par pas (228 au plus)
-SB_CODE         .set    3300h           ; 78 bits codes
-SB_A            .set    3380h           ; sequence d'entrainement, 64 mots +1 / -1
-SB_CT           .set    3400h           ; sorties du codeur par v : 32 mots c(2k), 32 mots c(2k+1)
-SB_SEG          .set    3600h           ; bits decides par un passage de Viterbi (228 au plus)
-V_SB_RPAGE      .set    2070h           ; page R de la commande
+SB_HIST         .set    3500h           ; one decision word per step (228 at most)
+SB_CODE         .set    3300h           ; 78 coded bits
+SB_A            .set    3380h           ; training sequence, 64 words +1 / -1
+SB_CT           .set    3400h           ; encoder outputs per v: 32 words c(2k), 32 words c(2k+1)
+SB_SEG          .set    3600h           ; bits decided by one Viterbi pass (228 at most)
+V_SB_RPAGE      .set    2070h           ; R page of the command
 V_M0            .set    2071h
 V_BEST          .set    2072h           ; 32 bits
 V_MET           .set    2074h           ; 32 bits
@@ -120,85 +121,85 @@ V_STEP          .set    2081h
 V_K1365         .set    2082h
 V_NSTEP         .set    2083h
 V_CRC           .set    2084h
-V_PMSRC         .set    2086h           ; metriques du pas precedent
-V_PMDST         .set    2087h           ; metriques du pas en cours
-V_NST           .set    2085h           ; etats du Viterbi : 8 (egaliseur) ou 16 (code)
-; Lecture d'un bloc xCCH (NB) : BCCH, CCCH, SDCCH, SACCH descendants
-NB_N            .set    151             ; echantillons complexes de la fenetre (ALGTH 025Ch octets)
-NB_BITS         .set    3800h           ; 4 bursts de 114 bits decides
-NB_C            .set    3A00h           ; 456 bits desentrelaces
-NB_D            .set    20A0h           ; distance de la paire recue aux 4 sorties du codeur
-NDB_A_CD        .set    NDB + 254       ; 3 mots d'en-tete puis 23 octets, deux par mot
-DB_CTRL_SYSTEM  .set    16              ; bits 0..2 : TSC
+V_PMSRC         .set    2086h           ; metrics of the previous step
+V_PMDST         .set    2087h           ; metrics of the current step
+V_NST           .set    2085h           ; Viterbi states: 8 (equalizer) or 16 (code)
+; xCCH block reading (NB): downlink BCCH, CCCH, SDCCH, SACCH
+NB_N            .set    151             ; complex samples in the window (ALGTH 025Ch bytes)
+NB_BITS         .set    3800h           ; 4 bursts of 114 decided bits
+NB_C            .set    3A00h           ; 456 deinterleaved bits
+NB_D            .set    20A0h           ; distance of the received pair to the 4 encoder outputs
+NDB_A_CD        .set    NDB + 254       ; 3 header words then 23 bytes, two per word
+DB_CTRL_SYSTEM  .set    16              ; bits 0..2: TSC
 V_NB_BURST      .set    2088h
 V_NB_TSC        .set    2089h
 V_NB_TACHE      .set    208Ah
 V_NB_DST        .set    208Bh
-NDB_A_FD        .set    NDB + 269       ; FACCH descendant : en-tete + 23 octets
-NDB_A_FU        .set    NDB + 321       ; FACCH montant
-DB_FN           .set    8               ; d_fn : bits 0..7 fn_report, bits 8..15 fn % 104
+NDB_A_FD        .set    NDB + 269       ; downlink FACCH: header + 23 bytes
+NDB_A_FU        .set    NDB + 321       ; uplink FACCH
+DB_FN           .set    8               ; d_fn: bits 0..7 fn_report, bits 8..15 fn % 104
 TCHT_DSP_TASK   .set    13
 TCHA_DSP_TASK   .set    14
-TCH_RX          .set    4400h           ; TCH/F descendant : 12 bursts de 114 bits, rang fn % 13
-TX_IB_A         .set    4A00h           ; TCH/F montant : 8 x 114 bits entrelaces, bloc courant
-TX_IB_B         .set    4E00h           ;   et bloc precedent (echange a chaque bloc)
-V_TBASE         .set    20C0h           ; 8 adresses : burst B (0..7) du bloc a desentrelacer
+TCH_RX          .set    4400h           ; downlink TCH/F: 12 bursts of 114 bits, index fn % 13
+TX_IB_A         .set    4A00h           ; uplink TCH/F: 8 x 114 interleaved bits, current block
+TX_IB_B         .set    4E00h           ;   and previous block (swapped at each block)
+V_TBASE         .set    20C0h           ; 8 addresses: burst B (0..7) of the block to deinterleave
 V_TX_CUR        .set    20C8h
 V_TX_PREV       .set    20C9h
-V_H_CUR         .set    20CAh           ; bit de vol des blocs courant et precedent
+V_H_CUR         .set    20CAh           ; stealing flag of the current and previous blocks
 V_H_PREV        .set    20CBh
-V_HL            .set    20CCh           ; hl, hu du burst final (tsp_nb)
+V_HL            .set    20CCh           ; hl, hu of the final burst (tsp_nb)
 V_HU            .set    20CDh
-V_SRC           .set    20CEh           ; source du bloc a coder (dcch_coder) : a_cu + 3 ou a_fu + 3
+V_SRC           .set    20CEh           ; source of the block to encode (dcch_coder): a_cu + 3 or a_fu + 3
 V_T             .set    20CFh
-V_CDST          .set    20D0h           ; destination des 456 bits codes (dcch_coder) : V_C ou TCH_C
-TCH_C           .set    5200h           ; FACCH/F montant : 456 bits codes (le SACCH/T garde V_C
-                                        ; entre ses bursts, 26 trames d'ecart)
-NDB_A_DD0       .set    NDB + 284       ; parole descendante TCH/F : en-tete + 33 octets ordre TI
-NDB_A_DU1       .set    NDB + 154       ; parole montante TCH/F (sous-canal 0)
-TCH_HL          .set    4960h           ; hl et hu de chaque burst de l'anneau TCH_RX (12 + 12)
+V_CDST          .set    20D0h           ; destination of the 456 coded bits (dcch_coder): V_C or TCH_C
+TCH_C           .set    5200h           ; uplink FACCH/F: 456 coded bits (the SACCH/T keeps V_C
+                                        ; between its bursts, 26 frames apart)
+NDB_A_DD0       .set    NDB + 284       ; downlink TCH/F speech: header + 33 bytes, TI order
+NDB_A_DU1       .set    NDB + 154       ; uplink TCH/F speech (subchannel 0)
+TCH_HL          .set    4960h           ; hl and hu of each burst of the TCH_RX ring (12 + 12)
 TCH_HU          .set    4970h
-TCH_D_UL        .set    5400h           ; parole montante : 272 bits de a_du (TI), puis d(0..259)
-TCH_U_UL        .set    5600h           ; u(0..188) : classe 1 reordonnee + parite + queue
-CRC_UL          .set    5700h           ; 53 bits : d(0..49) et le reste du CRC3
-TCH_D_DL        .set    5800h           ; parole descendante : d(0..259)
-TCH_S_DL        .set    5A00h           ; 272 bits ordre TI (182, 4 nuls, 78, 8 nuls)
+TCH_D_UL        .set    5400h           ; uplink speech: 272 bits of a_du (TI), then d(0..259)
+TCH_U_UL        .set    5600h           ; u(0..188): reordered class 1 + parity + tail
+CRC_UL          .set    5700h           ; 53 bits: d(0..49) and the CRC3 remainder
+TCH_D_DL        .set    5800h           ; downlink speech: d(0..259)
+TCH_S_DL        .set    5A00h           ; 272 bits, TI order (182, 4 zeros, 78, 8 zeros)
 CRC_DL          .set    5B80h
-TCH_SIL         .set    5C00h           ; trame de silence FR (17 mots, ordre TI), copiee de tab_sil
-V_VN            .set    20D1h           ; Viterbi du code : paires de pas - 1, pas
+TCH_SIL         .set    5C00h           ; FR silence frame (17 words, TI order), copied from tab_sil
+V_VN            .set    20D1h           ; code Viterbi: step pairs - 1, step
 V_VSTEP         .set    20D2h
 V_PAROLE        .set    20D3h
-V_VOL           .set    20D4h           ; bits de vol a 1 du bloc TCH/F (0..8)
+V_VOL           .set    20D4h           ; stealing flags set to 1 in the TCH/F block (0..8)
 V_HLB           .set    20D5h
 V_HUB           .set    20D6h
-V_A5C           .set    20D7h           ; mot de controle du coprocesseur A5
-NDB_A_KC        .set    NDB + 359       ; Kc, 4 mots (dsp_load_ciph_param)
+V_A5C           .set    20D7h           ; control word of the A5 coprocessor
+NDB_A_KC        .set    NDB + 359       ; Kc, 4 words (dsp_load_ciph_param)
 DB_A5FN         .set    12              ; a_a5fn[0] = T3 << 5 | T2, a_a5fn[1] = T1
-A5_FLUX         .set    3F93h           ; flux A5 : 8 mots descendants, 8 montants (comme la ROM TI,
-                                        ; le pont relit le montant en 3F9Bh)
-UL_CNT          .set    3D91h           ; compte des bursts montants (le banc voit chaque burst)
-TSP_BUF         .set    2500h           ; 160 bits du burst final, un par mot (tsp_nb)
+A5_FLUX         .set    3F93h           ; A5 stream: 8 downlink words, 8 uplink (as the TI ROM;
+                                        ; the bridge reads the uplink back at 3F9Bh)
+UL_CNT          .set    3D91h           ; count of uplink bursts (the bench sees each burst)
+TSP_BUF         .set    2500h           ; 160 bits of the final burst, one per word (tsp_nb)
 
-        .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
+        .sect   ".text"                 ; PROM0, 7000h: DSP_START entry point
 debut:
         SSBX    INTM
         ST      #VERSION1, *(NDB_VERSION1)
         ST      #VERSION2, *(NDB_VERSION2)
         ST      #0, *(NDB_ERROR)
-        STM     #0FFFFh, IFR            ; rien en attente
+        STM     #0FFFFh, IFR            ; nothing pending
         ST      #0, *(V_FB)
         ST      #TX_IB_A, *(V_TX_CUR)
         ST      #TX_IB_B, *(V_TX_PREV)
         ST      #0, *(V_H_CUR)
         ST      #0, *(V_H_PREV)
-        CALL    voc_init                ; vocodeur FR (vocodeur.s)
-        STM     #IMR_TRAME | IMR_DMA | IMR_VSP, IMR ; IT trame, fin de DMA2, port voix (vocodeur.s)
+        CALL    voc_init                ; FR vocoder (vocodeur.s)
+        STM     #IMR_TRAME | IMR_DMA | IMR_VSP, IMR ; frame IT, end of DMA2, voice port (vocodeur.s)
         RSBX    INTM
 boucle:
         IDLE    1
         B       boucle
 
-; IT trame : lit la page de l'ARM. Version 0 : aucune tache executee.
+; Frame IT: reads the ARM's page and runs the tasks it asks for.
 it_trame:
         PSHM    ST0
         PSHM    ST1
@@ -215,16 +216,16 @@ it_trame:
         SSBX    SXM
         RSBX    OVM
         RSBX    FRCT
-        LD      *(NDB_DSP_PAGE), A      ; B_GSM_PAGE (bit 0) : page a lire, B_GSM_TASK (bit 1)
+        LD      *(NDB_DSP_PAGE), A      ; B_GSM_PAGE (bit 0): page to read, B_GSM_TASK (bit 1)
         AND     #1, A
         ST      #W_PAGE0, *(V_PAGE)
         ST      #R_PAGE0, *(V_RPAGE)
-        BC      page0, AEQ              ; (pas de XC : ST #k, *(adr) fait 3 mots)
+        BC      page0, AEQ              ; (no XC: ST #k, *(adr) is 3 words)
         ST      #W_PAGE1, *(V_PAGE)
         ST      #R_PAGE1, *(V_RPAGE)
 page0:
         CALL    a5_prog
-        ; recherche FB en cours : arret apres FB_TRAMES trames
+        ; FB search in progress: stop after FB_TRAMES frames
         LD      *(V_FB), A
         BC      fb_pas_actif, AEQ
         LD      *(V_FB_TR), A
@@ -233,7 +234,7 @@ page0:
         SUB     #FB_TRAMES, A
         CC      fb_arreter, AGEQ
 fb_pas_actif:
-        ; FB : d_task_md == 5, (re)arme la recherche
+        ; FB: d_task_md == 5, (re)arms the search
         LD      *(V_PAGE), A
         ADD     #DB_TASK_MD, A
         STLM    A, AR2
@@ -243,7 +244,7 @@ fb_pas_actif:
         AND     #7FFFh, A
         SUB     #FB_DSP_TASK, A
         CC      fb_armer, AEQ
-        ; SB : d_task_md == 6, arme la fenetre
+        ; SB: d_task_md == 6, arms the window
         LD      *(V_PAGE), A
         ADD     #DB_TASK_MD, A
         STLM    A, AR2
@@ -253,7 +254,7 @@ fb_pas_actif:
         AND     #7FFFh, A
         SUB     #SB_DSP_TASK, A
         CC      sb_armer, AEQ
-; bloc xCCH descendant : d_task_d de 17 (NBN) a 27 (ADL), arme la fenetre NB
+; downlink xCCH block: d_task_d from 17 (NBN) to 27 (ADL), arms the NB window
         LD      *(V_PAGE), A
         STLM    A, AR2
         NOP
@@ -272,7 +273,7 @@ fb_pas_actif:
         BC      pas_nb, AGEQ
         CALL    nb_armer
         B       pas_nb
-        ; TCH/F : TCHT (13) a chaque trame TCH, rang t = fn % 13 ; TCHA (14), burst b du SACCH/T
+        ; TCH/F: TCHT (13) at each TCH frame, index t = fn % 13; TCHA (14), burst b of the SACCH/T
 dl_tch:
         CALL    nb_armer
         CALL    tch_t
@@ -284,7 +285,7 @@ dl_tcht:
         LD      *(V_T), A
         STL     A, *(V_NB_BURST)
 pas_nb:
-        ; checksum : d_task_md == 33
+        ; checksum: d_task_md == 33
         LD      *(V_PAGE), A
         ADD     #DB_TASK_MD, A
         STLM    A, AR2
@@ -294,7 +295,7 @@ pas_nb:
         AND     #7FFFh, A
         SUB     #CHECKSUM_DSP_TASK, A
         CC      checksum, AEQ
-        ; RACH : d_task_ra (sans le bit 15 de dsp_task_iq_swap) == 10
+        ; RACH: d_task_ra (without bit 15 of dsp_task_iq_swap) == 10
         LD      *(V_PAGE), A
         ADD     #DB_TASK_RA, A
         STLM    A, AR2
@@ -306,7 +307,7 @@ pas_nb:
         BC      pas_rach, ANEQ
         CALL    rach
 pas_rach:
-        ; SDCCH / SACCH montant : d_task_u == 11 ou 12
+        ; uplink SDCCH / SACCH: d_task_u == 11 or 12
         LD      *(V_PAGE), A
         ADD     #DB_TASK_U, A
         STLM    A, AR2
@@ -322,7 +323,7 @@ pas_rach:
         BC      ul_tcht, AEQ
         SUB     #1, A
         BC      pas_dcch, ANEQ
-        ; SACCH/T montant : le bloc de a_cu, burst b = (fn_report - 12) / 26
+        ; uplink SACCH/T: the a_cu block, burst b = (fn_report - 12) / 26
         CALL    tcha_b
         LD      *(V_T), A
         STL     A, *(V_BURST)
@@ -353,9 +354,9 @@ pas_dcch:
 
 
 ; ---------------------------------------------------------------------------------------------
-; RACH (GSM 05.03 4.6, 05.02 5.2.7) : 8 bits d'info -> 6 bits de parite g(D) = D^6+D^5+D^3+D^2+D+1
-; (reste inverse) XOR BSIC -> 4 bits de queue -> convolutif 1/2 (G0 = 1+D^3+D^4,
-; G1 = 1+D+D^3+D^4) -> 36 bits. Burst : 8 queue etendue, 41 synchro, 36, 3 queue.
+; RACH (GSM 05.03 4.6, 05.02 5.2.7): 8 info bits -> 6 parity bits g(D) = D^6+D^5+D^3+D^2+D+1
+; (inverted remainder) XOR BSIC -> 4 tail bits -> rate 1/2 convolutional (G0 = 1+D^3+D^4,
+; G1 = 1+D+D^3+D^4) -> 36 bits. Burst: 8 extended tail, 41 sync, 36, 3 tail.
 rach:
         LD      *(D_RACH), A
         AND     #0FFFFh, A
@@ -365,11 +366,11 @@ rach:
         AND     #00FCh, A
         SFTL    A, -2
         STL     A, *(V_BSIC)
-        ; queue etendue et synchro, depuis la table en memoire programme
+        ; extended tail and sync, from the table in program memory
         STM     #BITS, AR2
         RPT     #48
         MVPD    tab_rach, *AR2+
-        ; parite : 8 bits de ra, poids faible d'abord
+        ; parity: 8 bits of ra, LSB first
         ST      #0, *(V_REG)
         LD      *(V_RA), A
         STL     A, *(V_MOT)
@@ -379,7 +380,7 @@ parite:
         SFTL    A, -5
         XOR     *(V_MOT), A
         AND     #1, A
-        LD      A, B                    ; B = bit de retour
+        LD      A, B                    ; B = feedback bit
         LD      *(V_REG), A
         SFTL    A, 1
         AND     #3Fh, A
@@ -391,7 +392,7 @@ parite:
         SFTL    A, -1
         STL     A, *(V_MOT)
         BANZ    parite, *AR3-
-        ; codeur convolutif : u = ra (poids faible d'abord), P = ~reste ^ bsic (poids fort d'abord), 0000
+        ; convolutional encoder: u = ra (LSB first), P = ~remainder ^ bsic (MSB first), 0000
         ST      #0, *(V_H)
         STM     #BITS + 49, AR4
         LD      *(V_RA), A
@@ -409,7 +410,7 @@ conv_ra:
         XOR     #3Fh, A
         XOR     *(V_BSIC), A
         AND     #3Fh, A
-        SFTL    A, 10                   ; bit 5 de P en bit 15
+        SFTL    A, 10                   ; bit 5 of P into bit 15
         STL     A, *(V_MOT)
         STM     #5, AR3
 conv_p:
@@ -427,26 +428,26 @@ conv_q:
         LD      #0, A
         CALL    conv
         BANZ    conv_q, *AR3-
-        ; 3 bits de queue
+        ; 3 tail bits
         ST      #0, *AR4+
         ST      #0, *AR4+
         ST      #0, *AR4+
-        ; 36 bits codes en UL_CODE, poids fort d'abord
+        ; 36 coded bits in UL_CODE, MSB first
         STM     #BITS + 49, AR2
         STM     #UL_CODE, AR4
         LD      #36, A
         CALL    paquets16
-        ; script TSP : 8 uns, les 88 bits, des uns jusqu'a 160
+        ; TSP script: 8 ones, the 88 bits, ones up to 160
         ST      #1C0Ah, *(TSP_SCRIPT)
         ST      #0, *(TSP_SCRIPT + 1)
         CALL    tsp_rach
         RET
 
 ; ---------------------------------------------------------------------------------------------
-; SDCCH / SACCH montant (GSM 05.03 4.1) : au burst 0, le bloc de 23 octets de a_cu est code
-; (Fire 40 bits g(D) = D^40+D^26+D^23+D^17+D^3+1 reste inverse, 4 bits de queue, convolutif 1/2) ;
-; a chaque burst b, entrelacement c(k) -> burst k mod 4, position 2((49k) mod 57) + ((k mod 8) div 4),
-; bits de vol a 1. Chiffrement A5 : pas encore (d_a5mode != 0 : rien n'est emis).
+; Uplink SDCCH / SACCH (GSM 05.03 4.1): at burst 0, the 23-byte block of a_cu is encoded
+; (Fire 40 bits g(D) = D^40+D^26+D^23+D^17+D^3+1 inverted remainder, 4 tail bits, rate 1/2);
+; at each burst b, interleaving c(k) -> burst k mod 4, position 2((49k) mod 57) + ((k mod 8) div 4),
+; stealing flags set to 1. A5 ciphering: see a5_ul.
 dcch_ul:
         ST      #NDB_A_CU + 3, *(V_SRC)
         ST      #V_C, *(V_CDST)
@@ -454,7 +455,7 @@ dcch_ul:
         ST      #1, *(V_HU)
         LD      *(V_BURST), A
         CC      dcch_coder, AEQ
-        ; entrelacement du burst b
+        ; interleaving of burst b
         LD      *(V_BURST), A
         STLM    A, AR0
         NOP
@@ -467,9 +468,9 @@ dcch_ul:
         STL     A, *(V_M)
         LD      #V_C, A
         ADD     *(V_BURST), A
-        STLM    A, AR2                  ; c(b), puis pas de 4
+        STLM    A, AR2                  ; c(b), then step of 4
         STM     #113, AR3
-        ST      #0, *(V_N)              ; parite de i
+        ST      #0, *(V_N)              ; parity of i
 dcch_ent:
         LD      *(V_M), A
         SFTL    A, 1
@@ -489,7 +490,7 @@ dcch_ent:
         CALL    mod57
         STL     A, *(V_M)
         BANZ    dcch_ent, *AR3-
-        ; 114 bits, poids fort d'abord, puis hl = hu = 1 dans les bits bas du mot 7
+        ; 114 bits, MSB first, then hl = hu = 1 in the low bits of word 7
         CALL    a5_ul
         STM     #V_E, AR2
         STM     #UL_CODE, AR4
@@ -508,9 +509,9 @@ dcch_ent:
         CALL    tsp_nb
         RET
 
-; tsp_nb : burst normal final dans le script TSP (comme tsp_rach pour l'acces). 160 bits en TSP_BUF,
-; un par mot : 8 uns, 3 queue, e(0..56), hl (V_HL), TSC (26, d_ctrl_system bits 0..2), hu (V_HU),
-; e(57..113), 3 queue, 4 uns. Le pont (PONT_UL_RAW=1) n'envoie a l'air que ce script.
+; tsp_nb: final normal burst in the TSP script (as tsp_rach for access). 160 bits in TSP_BUF,
+; one per word: 8 ones, 3 tail, e(0..56), hl (V_HL), TSC (26, d_ctrl_system bits 0..2), hu (V_HU),
+; e(57..113), 3 tail, 4 ones. The bridge (PONT_UL_RAW=1) only sends this script on the air.
 tsp_nb:
         LD      *(UL_CNT), A
         ADD     #1, A
@@ -558,7 +559,7 @@ tn_e2:
         BANZ    tn_e2, *AR3-
         STM     #6, AR3
 tn_g2:
-        ST      #0, *AR4+               ; 3 queue, puis 4 uns ci-dessous
+        ST      #0, *AR4+               ; 3 tail, then 4 ones below
         BANZ    tn_g2, *AR3-
         STM     #TSP_BUF + 156, AR4
         ST      #1, *AR4+
@@ -587,11 +588,11 @@ tn_bit:
         RET
 
 ; ---------------------------------------------------------------------------------------------
-; TCH/F (GSM 05.02 7 table 1, 05.03 4.2 et 4.3 ; firmware prim_tch.c). Le firmware pose TCHT (13)
-; a chaque trame TCH (fn % 13 = 0..11) et TCHA (14) aux trames SACCH ; d_fn porte fn % 104 (bits
-; 8..15) et fn_report = (fn - 13 tn) mod 104 (bits 0..7). Blocs FACCH/F : 8 bursts en diagonale,
-; un nouveau bloc tous les 4 bursts (t mod 4 = 0), le precedent fini au burst t mod 4 = 3.
-; tch_t : V_T = t = (fn % 104) % 13
+; TCH/F (GSM 05.02 7 table 1, 05.03 4.2 and 4.3; firmware prim_tch.c). The firmware sets TCHT (13)
+; at each TCH frame (fn % 13 = 0..11) and TCHA (14) at SACCH frames; d_fn carries fn % 104 (bits
+; 8..15) and fn_report = (fn - 13 tn) mod 104 (bits 0..7). FACCH/F blocks: 8 bursts diagonal,
+; a new block every 4 bursts (t mod 4 = 0), the previous one finished at burst t mod 4 = 3.
+; tch_t: V_T = t = (fn % 104) % 13
 tch_t:
         LD      *(V_PAGE), A
         ADD     #DB_FN, A
@@ -608,7 +609,7 @@ tt_mod:
         STL     A, *(V_T)
         RET
 
-; tcha_b : V_T = burst du SACCH/T = (fn_report - 12) / 26
+; tcha_b: V_T = burst of the SACCH/T = (fn_report - 12) / 26
 tcha_b:
         LD      *(V_PAGE), A
         ADD     #DB_FN, A
@@ -632,8 +633,8 @@ tb_fin:
         STL     A, *(V_T)
         RET
 
-; nb_bases : V_TBASE[B], B = 0..7, adresse du burst B du bloc a desentrelacer. xCCH et SACCH/T :
-; NB_BITS + 114 (B mod 4). FACCH/F, bloc fini au rang t : TCH_RX + 114 ((t - 7 + B) mod 12).
+; nb_bases: V_TBASE[B], B = 0..7, address of burst B of the block to deinterleave. xCCH and SACCH/T:
+; NB_BITS + 114 (B mod 4). FACCH/F, block finished at index t: TCH_RX + 114 ((t - 7 + B) mod 12).
 nb_bases:
         STM     #V_TBASE, AR4
         STM     #7, AR3
@@ -666,7 +667,7 @@ nbb_m:
         BC      nbb_m, AGEQ
         ADD     #12, A
         STL     A, *(V_NS)
-        ; bit de vol du bloc : hu des bursts B = 0..3 (AR3 = 7 - B >= 4), hl des bursts 4..7
+        ; stealing flag of the block: hu of bursts B = 0..3 (AR3 = 7 - B >= 4), hl of bursts 4..7
         ADD     #TCH_HU, A
         LDM     AR3, B
         SUB     #4, B
@@ -691,12 +692,12 @@ nbb_hu:
         BANZ    nbb_t, *AR3-
         RET
 
-; tch_ul : TCH/F montant, signalisation. Au rang t mod 4 = 0, nouveau bloc : le courant devient le
-; precedent ; si a_fu porte B_BLUD, il est code (FIRE, convolutif : dcch_coder) et entrelace sur
-; 8 bursts, c(k) -> iB[(k mod 8) 114 + 2 ((49 k) mod 57) + ((k mod 8) div 4)], bit de vol 1, et
-; B_BLUD est efface ; sinon bloc nul, bit de vol 0 (la parole n'est pas encore ecrite). Burst
-; b = t mod 4 : rangs pairs du bloc courant (son burst b), impairs du precedent (son burst b + 4) ;
-; hl = bit de vol du precedent, hu = celui du courant (05.03 4.2.5, gsm0503_tch_burst_map).
+; tch_ul: uplink TCH/F, signalling. At index t mod 4 = 0, new block: the current one becomes the
+; previous one; if a_fu carries B_BLUD, it is encoded (FIRE, convolutional: dcch_coder) and interleaved over
+; 8 bursts, c(k) -> iB[(k mod 8) 114 + 2 ((49 k) mod 57) + ((k mod 8) div 4)], stealing flag 1, and
+; B_BLUD is cleared; otherwise speech (parole_ul), stealing flag 0. Burst
+; b = t mod 4: even positions from the current block (its burst b), odd from the previous one (its burst b + 4);
+; hl = stealing flag of the previous block, hu = that of the current one (05.03 4.2.5, gsm0503_tch_burst_map).
 tch_ul:
         CALL    tch_t
         LD      *(V_T), A
@@ -715,7 +716,7 @@ tch_ul:
         ST      #NDB_A_FU + 3, *(V_SRC)
         ST      #TCH_C, *(V_CDST)
         CALL    dcch_coder
-        ST      #0, *(NDB_A_FU)         ; bloc pris
+        ST      #0, *(NDB_A_FU)         ; block taken
         ST      #1, *(V_H_CUR)
         B       tu_ilv
 tu_parole:
@@ -724,7 +725,7 @@ tu_parole:
         BC      tu_vide, AEQ
         STM     #NDB_A_DU1 + 3, AR2
         CALL    parole_ul
-        ST      #0, *(NDB_A_DU1)        ; trame prise
+        ST      #0, *(NDB_A_DU1)        ; frame taken
 tu_ilv:
         ST      #0, *(V_NS)             ; k
         ST      #0, *(V_S)              ; 49 k mod 57
@@ -762,10 +763,10 @@ tu_ent_p:
         BANZ    tu_ent, *AR4-
         B       tu_burst
 tu_vide:
-        ; pas de trame de l'ARM pour ce bloc (l1s ne pose pas B_BLUD) : le micro code ici
-        ; (vocodeur.s, mode l1phy), sauf si l'ARM a coupe le codeur (B_MUTE_VOCODEC_UL, mode
-        ; gapk : le mobile n'avait pas de trame) ; alors trame de silence, pour que le bloc reste
-        ; un mot de code que la BTS decode (un bloc vide donnait des bursts nuls, identiques, perdus)
+        ; no frame from the ARM for this block (l1s does not set B_BLUD): the microphone is encoded here
+        ; (vocodeur.s, l1phy mode), unless the ARM muted the encoder (B_MUTE_VOCODEC_UL, gapk
+        ; mode: the mobile had no frame); then a silence frame, so that the block stays
+        ; a codeword the BTS decodes (an empty block gave null, identical bursts, lost)
         LD      *(NDB_TCH_MODE), A
         AND     #B_MUTE_UL, A
         BC      tu_sil, ANEQ
@@ -786,12 +787,12 @@ tu_burst:
         LD      *(V_TMP), T
         MPY     #114, A
         ADD     *(V_TX_CUR), A
-        STLM    A, AR2                  ; courant, burst b, rang 0
+        STLM    A, AR2                  ; current, burst b, position 0
         LD      *(V_TMP), T
         MPY     #114, A
         ADD     #456 + 1, A
         ADD     *(V_TX_PREV), A
-        STLM    A, AR3                  ; precedent, burst b + 4, rang 1
+        STLM    A, AR3                  ; previous, burst b + 4, position 1
         STM     #V_E, AR4
         STM     #56, AR0
         NOP
@@ -812,7 +813,7 @@ tu_b:
         SFTL    A, 1
         OR      *(V_H_CUR), A
         OR      *(UL_CODE + 7), A
-        STL     A, *(UL_CODE + 7)       ; hl (bit 1), hu (bit 0), comme dcch_ul
+        STL     A, *(UL_CODE + 7)       ; hl (bit 1), hu (bit 0), as dcch_ul
         LD      *(V_H_PREV), A
         STL     A, *(V_HL)
         LD      *(V_H_CUR), A
@@ -821,13 +822,13 @@ tu_b:
         RET
 
 ; ---------------------------------------------------------------------------------------------
-; Parole TCH/FS (GSM 05.03 3.1). Le tampon TI (a_du / a_dd, 33 octets apres l'en-tete, octet
-; pair en poids fort du mot) porte d(0..181), 4 bits nuls, d(182..259) : l'ordre d'importance
-; de 05.03 (le pont et gapk convertissent vers le format canonique). Classe 1a d(0..49) : CRC3
-; g(D) = D^3 + D + 1, reste inverse. u(i) = d(2i), u(184 - i) = d(2i + 1) (i < 91), u(91..93) =
-; parite, u(185..188) = 0 ; convolutif 1/2 -> c(0..377) ; c(378..455) = d(182..259).
+; TCH/FS speech (GSM 05.03 3.1). The TI buffer (a_du / a_dd, 33 bytes after the header, even
+; byte in the high half of the word) carries d(0..181), 4 zero bits, d(182..259): the importance order
+; of 05.03 (the bridge and gapk convert to the canonical format). Class 1a d(0..49): CRC3
+; g(D) = D^3 + D + 1, inverted remainder. u(i) = d(2i), u(184 - i) = d(2i + 1) (i < 91), u(91..93) =
+; parity, u(185..188) = 0; rate 1/2 convolutional -> c(0..377); c(378..455) = d(182..259).
 parole_ul:
-        ; 272 bits (17 mots, ordre TI) en AR2 : a_du_1 + 3, ou la trame de silence
+        ; 272 bits (17 words, TI order) at AR2: a_du_1 + 3, or the silence frame
         STM     #TCH_D_UL, AR4
         STM     #16, AR3
 pu_mot:
@@ -845,7 +846,7 @@ pu_bit:
         STL     A, *(V_MOT)
         BANZ    pu_bit, *AR0-
         BANZ    pu_mot, *AR3-
-        ; d(182..259) = bits 186..263 : on les ramene de 4 rangs
+        ; d(182..259) = bits 186..263: moved back by 4 positions
         STM     #TCH_D_UL + 186, AR2
         STM     #TCH_D_UL + 182, AR4
         STM     #77, AR0
@@ -853,7 +854,7 @@ pu_cl2:
         LD      *AR2+, A
         STL     A, *AR4+
         BANZ    pu_cl2, *AR0-
-        ; CRC3 : d(0..49), 3 nuls, division, parite = reste inverse
+        ; CRC3: d(0..49), 3 zeros, division, parity = inverted remainder
         STM     #TCH_D_UL, AR2
         STM     #CRC_UL, AR4
         STM     #49, AR0
@@ -890,7 +891,7 @@ pu_u:
         ST      #0, *(TCH_U_UL + 186)
         ST      #0, *(TCH_U_UL + 187)
         ST      #0, *(TCH_U_UL + 188)
-        ; convolutif : 189 entrees -> c(0..377) en TCH_C
+        ; convolutional: 189 inputs -> c(0..377) in TCH_C
         ST      #0, *(V_H)
         STM     #TCH_U_UL, AR2
         STM     #TCH_C, AR4
@@ -899,17 +900,17 @@ pu_conv:
         LD      *AR2+, A
         CALL    conv
         BANZ    pu_conv, *AR3-
-        ; classe 2
+        ; class 2
         STM     #TCH_D_UL + 182, AR2
         STM     #77, AR0
 pu_c2:
         LD      *AR2+, A
         STL     A, *AR4+
         BANZ    pu_c2, *AR0-
-        ST      #0, *(V_H_CUR)          ; parole : bit de vol 0
+        ST      #0, *(V_H_CUR)          ; speech: stealing flag 0
         RET
 
-; crc3 : AR2 -> 53 bits ; division par D^3 + D + 1 des 50 premiers (le reste reste en 50..52)
+; crc3: AR2 -> 53 bits; division by D^3 + D + 1 of the first 50 (the remainder stays in 50..52)
 crc3:
         STM     #49, AR3
 c3_pas:
@@ -922,8 +923,8 @@ c3_suite:
         BANZ    c3_pas, *AR3-
         RET
 
-; parole_dl : u(0..188) en SB_SEG (Viterbi), d(182..259) deja en TCH_D_DL. d(0..181) et le
-; CRC3, puis a_dd_0 : en-tete (B_BLUD, B_FIRE1 si CRC faux), 33 octets ordre TI.
+; parole_dl: u(0..188) in SB_SEG (Viterbi), d(182..259) already in TCH_D_DL. d(0..181) and the
+; CRC3, then a_dd_0: header (B_BLUD, B_FIRE1 if the CRC is wrong), 33 bytes, TI order.
 parole_dl:
         STM     #SB_SEG, AR2
         STM     #SB_SEG + 184, AR3
@@ -958,7 +959,7 @@ pd_c:
         BC      pd_crc_ok, AEQ
         ST      #8040h, *(V_CRC)
 pd_crc_ok:
-        ; flux TI : d(0..181), 4 nuls, d(182..259), 8 nuls = 272 bits
+        ; TI stream: d(0..181), 4 zeros, d(182..259), 8 zeros = 272 bits
         STM     #TCH_D_DL, AR2
         STM     #TCH_S_DL, AR4
         STM     #181, AR0
@@ -984,15 +985,15 @@ pd_s2:
         STM     #TCH_S_DL, AR2
         LD      #272, A
         CALL    paquets16
-        CALL    voc_dl                  ; et le haut-parleur (vocodeur.s)
+        CALL    voc_dl                  ; and the loudspeaker (vocodeur.s)
         B       dma_fin
 
 ; ---------------------------------------------------------------------------------------------
-; A5 (GSM 03.20, 05.03 5) par le coprocesseur du Calypso, ports 2800h..2818h (qosmo
-; calypso_a5.c) : a chaque IT trame, si d_a5mode (1 : A5/1, 2 : A5/2) n'est pas nul, Kc et
-; COUNT (a_a5fn de la page W : la trame de la tache) sont donnes au coprocesseur, qui rend
-; 114 bits descendants et 114 montants (bit 15 du premier mot en tete) : copies en A5_FLUX.
-; Le bit d'IT 11 qu'il leve n'est pas servi (IMR) : il est efface. d_a5mode nul : flux nul.
+; A5 (GSM 03.20, 05.03 5) through the Calypso coprocessor, ports 2800h..2818h (qosmo
+; calypso_a5.c): at each frame IT, if d_a5mode (1: A5/1, 2: A5/2) is not zero, Kc and
+; COUNT (a_a5fn of the W page: the frame of the task) are given to the coprocessor, which returns
+; 114 downlink bits and 114 uplink bits (bit 15 of the first word first): copied to A5_FLUX.
+; The IT bit 11 it raises is not served (IMR): it is cleared. d_a5mode zero: zero stream.
 a5_prog:
         STM     #A5_FLUX, AR4
         LD      *(NDB_A5MODE), A
@@ -1044,8 +1045,8 @@ a5_nul:
         STL     A, *AR4+
         RET
 
-; a5_ul : V_E(0..113) XOR le flux montant ; a5_dl : les 114 bits du burst recu (V_NB_DST) XOR
-; le flux descendant. Rien si d_a5mode est nul.
+; a5_ul: V_E(0..113) XOR the uplink stream; a5_dl: the 114 bits of the received burst (V_NB_DST) XOR
+; the downlink stream. Nothing if d_a5mode is zero.
 a5_ul:
         STM     #A5_FLUX + 8, AR2
         STM     #V_E, AR4
@@ -1079,7 +1080,7 @@ a5x_bit:
         BANZ    a5x_bit, *AR3-
         B       a5x_mot
 
-; mod57 : A = A mod 57 pour 0 <= A < 57 x 64
+; mod57: A = A mod 57 for 0 <= A < 57 x 64
 mod57:
         SUB     #57, A
         BC      mod57, AGEQ
@@ -1087,13 +1088,13 @@ mod57:
         RET
 
 dcch_coder:
-        ; u(0..183) : octet k/8 du bloc (V_SRC : a_cu ou a_fu), bit k mod 8 (poids faible d'abord)
+        ; u(0..183): byte k/8 of the block (V_SRC: a_cu or a_fu), bit k mod 8 (LSB first)
         LD      *(V_SRC), A
         STLM    A, AR2
         NOP
         NOP
         STM     #V_U, AR4
-        STM     #11, AR3                ; 12 mots, 24 octets dont 23 utiles
+        STM     #11, AR3                ; 12 words, 24 bytes of which 23 are used
 dc_mot:
         LD      *AR2+, A
         AND     #0FFFFh, A
@@ -1108,8 +1109,8 @@ dc_bit:
         STL     A, *(V_MOT)
         BANZ    dc_bit, *AR0-
         BANZ    dc_mot, *AR3-
-        ; (les 8 bits en trop du 24e octet, u(184..191), sont recouverts ci-dessous)
-        ; division par g(D) sur u(0..223), u(184..223) = 0 au depart
+        ; (the 8 extra bits of the 24th byte, u(184..191), are overwritten below)
+        ; division by g(D) over u(0..223), u(184..223) = 0 at the start
         STM     #V_U + 184, AR4
         RPTZ    A, #39
         STL     A, *AR4+
@@ -1118,7 +1119,7 @@ dc_bit:
 dc_div:
         LD      *AR2, A
         BC      dc_div_suite, AEQ
-        ; XOR de g aux rangs i+14, i+17, i+23, i+37, i+40 (le terme D^40 tombe sur u(i))
+        ; XOR of g at positions i+14, i+17, i+23, i+37, i+40 (the D^40 term falls on u(i))
         XORM    #1, *AR2(14)
         XORM    #1, *AR2(17)
         XORM    #1, *AR2(23)
@@ -1127,13 +1128,13 @@ dc_div:
 dc_div_suite:
         MAR     *AR2+
         BANZ    dc_div, *AR3-
-        ; u(184..223) = reste inverse ; mais u(0..183) a ete modifie par la division : on relit a_cu
+        ; u(184..223) = inverted remainder; but u(0..183) was modified by the division: a_cu is read again
         STM     #V_U + 184, AR2
         STM     #39, AR3
 dc_inv:
         XORM    #1, *AR2+
         BANZ    dc_inv, *AR3-
-        ; on sauve la parite (deja en place) et on recopie les donnees
+        ; the parity is kept (already in place) and the data copied again
         LD      *(V_SRC), A
         STLM    A, AR2
         NOP
@@ -1146,7 +1147,7 @@ dc_mot2:
         STL     A, *(V_MOT)
         STM     #15, AR0
 dc_bit2:
-        LD      *AR4, B                 ; ne pas ecraser la parite au-dela de 183
+        LD      *AR4, B                 ; do not overwrite the parity beyond 183
         LDM     AR4, B
         SUB     #V_U + 184, B
         BC      dc_fin2, BGEQ
@@ -1159,13 +1160,13 @@ dc_bit2:
         BANZ    dc_bit2, *AR0-
         BANZ    dc_mot2, *AR3-
 dc_fin2:
-        ; 4 bits de queue
+        ; 4 tail bits
         STM     #V_U + 224, AR4
         ST      #0, *AR4+
         ST      #0, *AR4+
         ST      #0, *AR4+
         ST      #0, *AR4+
-        ; convolutif : 228 entrees -> 456 en V_C
+        ; convolutional: 228 inputs -> 456 in V_C
         ST      #0, *(V_H)
         STM     #V_U, AR2
         LD      *(V_CDST), A
@@ -1178,8 +1179,8 @@ dc_conv:
         RET
 
 ; ---------------------------------------------------------------------------------------------
-; Checksum (calypso/dsp.c dsp_checksum_task) : dans la page R, d_task_md = 33, a_pm[0] = version
-; du code (F001h), a_pm[1] = somme sur 16 bits des mots de programme de 7000h a fin_code.
+; Checksum (calypso/dsp.c dsp_checksum_task): in the R page, d_task_md = 33, a_pm[0] = code
+; version (F001h), a_pm[1] = 16-bit sum of the program words from 7000h to fin_code.
 checksum:
         LD      *(V_RPAGE), A
         ADD     #R_A_PM, A
@@ -1207,15 +1208,15 @@ cs_mot:
         RET
 
 ; ---------------------------------------------------------------------------------------------
-; FB : recherche du FCCH (GSM 05.02 5.2.4 : 148 bits a 0, une sinusoide a +1625/24 kHz, soit
-; +pi/2 de phase par symbole). Le DMA2 livre le flux continu des echantillons (I, Q) ; pour
-; chacun, c = z[n] conj(z[n-1]). Sur le FCCH, Im(c) > 0 sur tout le burst ; sur des donnees
-; GMSK, le signe change au gre des bits. FB_SUITE echantillons de suite a Im(c) > 0 : FCCH.
-; Ecart de frequence : arg(c) - pi/2 ~ -Re(c)/Im(c), moyenne sur la suite ; ANGLE en fx1.15
-; (ANGLE_TO_FREQ du firmware : angle x 86208 / 65536 Hz, soit angle = 32768 x radians/symbole).
-; TOA : 23 + rang du debut de la suite depuis l'armement (le premier echantillon livre est le
-; debut de la trame qui suit la commande). PM : poids fort de la somme de Im(c), non calibre.
-; SNR : non mesure, 4000h.
+; FB: FCCH search (GSM 05.02 5.2.4: 148 zero bits, a sine wave at +1625/24 kHz, i.e.
+; +pi/2 of phase per symbol). DMA2 delivers the continuous stream of samples (I, Q); for
+; each, c = z[n] conj(z[n-1]). On the FCCH, Im(c) > 0 over the whole burst; on GMSK
+; data, the sign changes with the bits. FB_SUITE consecutive samples with Im(c) > 0: FCCH.
+; Frequency offset: arg(c) - pi/2 ~ -Re(c)/Im(c), averaged over the run; ANGLE in fx1.15
+; (ANGLE_TO_FREQ of the firmware: angle x 86208 / 65536 Hz, i.e. angle = 32768 x radians/symbol).
+; TOA: 23 + index of the start of the run since arming (the first sample delivered is the
+; start of the frame after the command). PM: high word of the sum of Im(c), not calibrated.
+; SNR: not measured, 4000h.
 fb_armer:
         ST      #1, *(V_FB)
         ST      #0, *(V_FB_TR)
@@ -1225,35 +1226,35 @@ fb_armer:
         ST      #0, *(V_PQ)
         ST      #0, *(V_PAGE_DMA)
         ST      #0, *(NDB_FB_DET)
-        ; DMA2 (CAL207 11) et RIF (12), comme la ROM TI
+        ; DMA2 (CAL207 11) and RIF (12), as the TI ROM
         ST      #4, *(V_TMP)
         PORTW   *(V_TMP), 0F900h
         ST      #7002h, *(V_TMP)
-        PORTW   *(V_TMP), 0FC20h        ; RAD : RIF RX
+        PORTW   *(V_TMP), 0FC20h        ; RAD: RIF RX
         ST      #2, *(V_TMP)
         PORTW   *(V_TMP), 0FC22h        ; RDPTH
         ST      #099Ch, *(V_TMP)
         PORTW   *(V_TMP), 0FC24h        ; AAD
-        ST      #00C0h, *(V_TMP)        ; ALGTH : 192 octets = 96 mots = une page de 48 echantillons ;
-                                        ; deux pages (DMA_BUF, DMA_BUF + 96), alternees
+        ST      #00C0h, *(V_TMP)        ; ALGTH: 192 bytes = 96 words = one page of 48 samples;
+                                        ; two pages (DMA_BUF, DMA_BUF + 96), alternating
         PORTW   *(V_TMP), 0FC26h
-        ST      #04A9h, *(V_TMP)        ; ENABLE, MAS, IRQ_MODE, DIRECTION (flux continu)
+        ST      #04A9h, *(V_TMP)        ; ENABLE, MAS, IRQ_MODE, DIRECTION (continuous stream)
         PORTW   *(V_TMP), 0FC28h
         ST      #0, *(V_TMP)
         PORTW   *(V_TMP), 0F900h
-        ST      #3CA0h, *(V_TMP)        ; SPCR : RRST a 0, le RIF se vide
+        ST      #3CA0h, *(V_TMP)        ; SPCR: RRST at 0, the RIF empties
         PORTW   *(V_TMP), 0003h
-        ST      #5D22h, *(V_TMP)        ; SPCR : reception, DMA demasque
+        ST      #5D22h, *(V_TMP)        ; SPCR: receive, DMA unmasked
         PORTW   *(V_TMP), 0003h
         RET
 
 fb_arreter:
         ST      #0, *(V_FB)
-        ST      #04A8h, *(V_TMP)        ; DMA2 sans ENABLE
+        ST      #04A8h, *(V_TMP)        ; DMA2 without ENABLE
         PORTW   *(V_TMP), 0FC28h
         RET
 
-; IT fin de DMA2 : 96 echantillons en DMA_BUF
+; end-of-DMA2 IT: 96 samples in DMA_BUF
 it_dma:
         PSHM    ST0
         PSHM    ST1
@@ -1272,27 +1273,27 @@ it_dma:
         SSBX    SXM
         RSBX    OVM
         RSBX    FRCT
-        PORTR   0FC28h, *(V_TMP)        ; lire DMA2_CTRL acquitte IRQ_STATE
+        PORTR   0FC28h, *(V_TMP)        ; reading DMA2_CTRL acknowledges IRQ_STATE
         LD      *(V_FB), A
         BC      dma_fin, AEQ
         SUB     #2, A
         BC      fen_unique, AGEQ
         B       fb_page
-        ; FENETRE SB OU NB (ONE_SHOT) : rien a lire tant que le transfert n'est pas fini. Le DMA
-        ; remet ENABLE a 0 a la fin d'un transfert ONE_SHOT ; une IT qui le trouve encore a 1
-        ; n'est pas celle de la fenetre. Mesure sur le banc (BCCH, bursts 0 et 3) : DMA2_CTRL relu
-        ; a 00A1h, la ROM traitait la page 1, figee depuis une fenetre FB, puis armait plus rien
-        ; pour le vrai burst arrive ensuite : 60 bits faux par bloc, aucun SI lu.
+        ; SB OR NB WINDOW (ONE_SHOT): nothing to read until the transfer is finished. The DMA
+        ; resets ENABLE to 0 at the end of a ONE_SHOT transfer; an IT that still finds it at 1
+        ; is not the window's. Measured on the bench (BCCH, bursts 0 and 3): DMA2_CTRL read back
+        ; as 00A1h, the ROM processed page 1, frozen since an FB window, then armed nothing
+        ; for the real burst arriving next: 60 wrong bits per block, no SI read.
 fen_unique:
         LD      *(V_TMP), B
         AND     #1, B
         BC      dma_fin, BNEQ
-        BC      sb_traiter, AEQ         ; V_FB = 2 : fenetre SB
+        BC      sb_traiter, AEQ         ; V_FB = 2: SB window
         SUB     #1, A
-        BC      nb_traiter, AEQ         ; V_FB = 3 : fenetre NB
-        ; une IT par page de 48 echantillons, les deux pages en alternance. Mesure sur le banc :
-        ; le CURRENT_PAGE relu dans DMA2_CTRL ne suit pas les pages livrees (lu a 0), on tient
-        ; donc la page soi-meme.
+        BC      nb_traiter, AEQ         ; V_FB = 3: NB window
+        ; one IT per page of 48 samples, the two pages alternating. Measured on the bench:
+        ; the CURRENT_PAGE read in DMA2_CTRL does not follow the pages delivered (read as 0), so
+        ; the ROM keeps track of the page itself.
 fb_page:
         LD      *(V_PAGE_DMA), A
         STM     #DMA_BUF, AR2
@@ -1336,7 +1337,7 @@ fb_suite:
         ADD     #1, A
         STL     A, *(V_RUN)
         SUB     #FB_SAUT, A
-        BC      fb_suivant, ALEQ        ; transitoire du debut : pas dans la somme
+        BC      fb_suivant, ALEQ        ; start transient: not in the sum
         DADD    *(V_SIM), B
         DST     B, *(V_SIM)
         DLD     *(V_RE), A
@@ -1346,9 +1347,9 @@ fb_suite:
         SUB     #FB_SUITE, A
         BC      fb_trouve, AGEQ
         B       fb_suivant
-; FCCH trouve : resultats dans a_sync_demod, d_fb_det = 1, DMA arrete
+; FCCH found: results in a_sync_demod, d_fb_det = 1, DMA stopped
 fb_trouve:
-        ; angle = (-Sre << 15) / Sim, apres avoir ramene Sim sous 8000h
+        ; angle = (-Sre << 15) / Sim, after bringing Sim below 8000h
         DLD     *(V_SRE), A
         NEG     A
         DST     A, *(V_NUM)
@@ -1381,15 +1382,15 @@ fb_pos:
         NEG     A
         STL     A, *(NDB_SYNC_DEMOD + 2)        ; ANGLE
         LD      *(V_DEB), A
-        ADD     #4, A                           ; 23 - 19 : la ROM TI rend le FCCH 18 symboles avant
-                                                ; la position nominale (8755 = 7 x 1250 + 5 sur le
-                                                ; banc), et le firmware en deduit la trame du SB par
-                                                ; une division tronquee (prim_fbsb.c) ; la suite
-                                                ; commence ici un echantillon apres le FCCH
+        ADD     #4, A                           ; 23 - 19: the TI ROM returns the FCCH 18 symbols before
+                                                ; the nominal position (8755 = 7 x 1250 + 5 on the
+                                                ; bench), and the firmware derives the SB frame from it by
+                                                ; a truncated division (prim_fbsb.c); the run
+                                                ; starts here one sample after the FCCH
         STL     A, *(NDB_SYNC_DEMOD)            ; TOA
-        LD      *(V_SIM + 0), A                 ; poids fort de la somme de Im(c)
-        STL     A, *(NDB_SYNC_DEMOD + 1)        ; PM (non calibre)
-        ST      #4000h, *(NDB_SYNC_DEMOD + 3)   ; SNR (non mesure)
+        LD      *(V_SIM + 0), A                 ; high word of the sum of Im(c)
+        STL     A, *(NDB_SYNC_DEMOD + 1)        ; PM (not calibrated)
+        ST      #4000h, *(NDB_SYNC_DEMOD + 3)   ; SNR (not measured)
         ST      #1, *(NDB_FB_DET)
         CALL    fb_arreter
         B       dma_fin
@@ -1418,29 +1419,29 @@ dma_fin:
         RETE
 
 ; ---------------------------------------------------------------------------------------------
-; SB : lecture du SCH (GSM 05.02 5.2.5, 05.03 4.7). Le DMA2 livre une fenetre de 191 echantillons.
-;  1. cadrage (>> 6) et derotation : r[n] = z[n] (-j)^n ; le GMSK devient une modulation a deux
-;     etats a = 1 - 2 bit, vue a travers un canal h.
-;  2. correlation avec les 48 symboles centraux de la sequence d'entrainement de 64 bits :
-;     C[m] = (1/48) somme r[m + n] a[n], n = 8..55, pour m = 41..88. C[m] est le coefficient du
-;     canal de retard m - T0 (T0 : rang du premier symbole d'entrainement).
-;  3. les 4 coefficients consecutifs de plus grande energie : canal h[0..3], T0 = 42 + rang.
-;  4. egaliseur de Viterbi a 8 etats (metrique |r - somme h a|^2) sur chaque demi-burst, depart
-;     libre : l'un commence 2 symboles avant les donnees, l'autre 4 symboles avant la fin de
-;     l'entrainement.
-;  5. Viterbi du code convolutif (78 -> 39 bits, depart et arrivee a l'etat 0), CRC de 10 bits
-;     g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, reste inverse.
-;  6. a_sch et a_serv_demod dans la page R de la commande. TOA : rang de la fenetre de canal
-;     + 2, soit le debut du burst + 2 comme la ROM TI (23 pour un SCH cale : le firmware retire 23,
-;     et un TOA plus petit lui fait ajouter une trame a son horloge, prim_fbsb.c). PM : poids fort de l'energie du canal, non calibre. ANGLE : 0, non
-;     mesure. SNR : 4000h, non mesure.
+; SB: SCH reading (GSM 05.02 5.2.5, 05.03 4.7). DMA2 delivers a window of 191 samples.
+;  1. scaling (>> 6) and derotation: r[n] = z[n] (-j)^n; GMSK becomes a two-state
+;     modulation a = 1 - 2 bit, seen through a channel h.
+;  2. correlation with the 48 central symbols of the 64-bit training sequence:
+;     C[m] = (1/48) sum r[m + n] a[n], n = 8..55, for m = 41..88. C[m] is the coefficient of the
+;     channel at delay m - T0 (T0: index of the first training symbol).
+;  3. the 4 consecutive coefficients with the highest energy: channel h[0..3], T0 = 42 + index.
+;  4. 8-state Viterbi equalizer (metric |r - sum h a|^2) on each half-burst, free
+;     start: one starts 2 symbols before the data, the other 4 symbols before the end of the
+;     training sequence.
+;  5. Viterbi of the convolutional code (78 -> 39 bits, start and end in state 0), 10-bit CRC
+;     g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, inverted remainder.
+;  6. a_sch and a_serv_demod in the R page of the command. TOA: index of the channel window
+;     + 2, i.e. the start of the burst + 2 as the TI ROM (23 for an aligned SCH: the firmware subtracts 23,
+;     and a smaller TOA makes it add a frame to its clock, prim_fbsb.c). PM: high word of the channel energy, not calibrated. ANGLE: 0, not
+;     measured. SNR: 4000h, not measured.
 sb_armer:
-        ST      #02FCh, *(V_XR)         ; ALGTH : 764 octets = 191 echantillons complexes
+        ST      #02FCh, *(V_XR)         ; ALGTH: 764 bytes = 191 complex samples
         ST      #2, *(V_FB)
         ST      #0, *(V_FB_TR)
         LD      *(V_RPAGE), A
         STL     A, *(V_SB_RPAGE)
-        ADD     #15, A                  ; a_sch[0] : CRC faux tant que rien n'est decode
+        ADD     #15, A                  ; a_sch[0]: CRC wrong as long as nothing is decoded
         STLM    A, AR2
         NOP
         NOP
@@ -1449,7 +1450,7 @@ fen_ports:
         ST      #4, *(V_TMP)
         PORTW   *(V_TMP), 0F900h
         ST      #7002h, *(V_TMP)
-        PORTW   *(V_TMP), 0FC20h        ; RAD : RIF RX
+        PORTW   *(V_TMP), 0FC20h        ; RAD: RIF RX
         ST      #2, *(V_TMP)
         PORTW   *(V_TMP), 0FC22h        ; RDPTH
         ST      #099Ch, *(V_TMP)
@@ -1461,17 +1462,17 @@ fen_ports:
         PORTW   *(V_TMP), 0FC28h
         ST      #0, *(V_TMP)
         PORTW   *(V_TMP), 0F900h
-        ST      #3920h, *(V_TMP)        ; SPCR : RRST a 0
+        ST      #3920h, *(V_TMP)        ; SPCR: RRST at 0
         PORTW   *(V_TMP), 0003h
-        ST      #5922h, *(V_TMP)        ; SPCR : reception, DMA demasque (7922h le masquerait)
+        ST      #5922h, *(V_TMP)        ; SPCR: receive, DMA unmasked (7922h would mask it)
         PORTW   *(V_TMP), 0003h
         RET
 
 sb_traiter:
         ST      #0, *(V_FB)
-        ; 1. cadrage et derotation. La page ecrite : DMA2_CTRL bascule CURRENT_PAGE (bit 4) a la
-        ; fin du transfert et le garde d'une fenetre a l'autre ; relu ici a 1, la fenetre est en
-        ; page 0 (AAD), relu a 0, en page 1 (AAD + ALGTH).
+        ; 1. scaling and derotation. The page written: DMA2_CTRL toggles CURRENT_PAGE (bit 4) at the
+        ; end of the transfer and keeps it from one window to the next; read back here as 1, the window is in
+        ; page 0 (AAD); read as 0, in page 1 (AAD + ALGTH).
         STM     #DMA_BUF, AR2
         LD      *(V_TMP), A
         AND     #10h, A
@@ -1529,10 +1530,10 @@ sb_p:
         DST     A, *AR3
         MAR     *+AR3(2)
         BANZ    sb_p, *AR0-
-        ; 3. fenetre de 5 coefficients de plus grande energie
+        ; 3. window of 5 coefficients with the highest energy
         ST      #43, *(V_CNT)
         CALL    canal
-        ; 4. premier demi-burst : depart a l'echantillon m0, 43 pas, bits 2..40
+        ; 4. first half-burst: start at sample m0, 43 steps, bits 2..40
         LD      *(V_M0), A
         SFTL    A, 1
         ADD     #SB_R, A
@@ -1548,7 +1549,7 @@ sb_c1:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    sb_c1, *AR0-
-        ; second demi-burst : depart a l'echantillon m0 + 101, 45 pas, bits 4..42
+        ; second half-burst: start at sample m0 + 101, 45 steps, bits 4..42
         LD      *(V_M0), A
         ADD     #101, A
         SFTL    A, 1
@@ -1563,7 +1564,7 @@ sb_c2:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    sb_c2, *AR0-
-        ; 5. code convolutif
+        ; 5. convolutional code
         STM     #SB_CT, AR2
         RPT     #63
         MVPD    tab_conv, *AR2+
@@ -1572,7 +1573,7 @@ sb_c2:
         ST      #1, *(V_MODE)
         ST      #16, *(V_NST)
         CALL    sb_viterbi
-        ; CRC : division de u[0..24] suivi de 10 zeros
+        ; CRC: division of u[0..24] followed by 10 zeros
         ST      #0, *(V_REG)
         ST      #25, *(V_CNT)
         STM     #SB_SEG, AR2
@@ -1596,7 +1597,7 @@ sb_crc_z:
         STL     A, *(V_REG)
 sb_crc_n:
         BANZ    sb_crc, *AR0-
-        ; parite recue : u[25..34], poids fort d'abord
+        ; received parity: u[25..34], MSB first
         LD      #0, B
         STM     #9, AR0
 sb_par:
@@ -1607,29 +1608,29 @@ sb_par:
         XOR     #3FFh, A
         AND     #3FFh, A
         SUB     B, A
-        ST      #8000h, *(V_CRC)        ; B_BLUD : un SCH a ete demodule (ROM TI : 8000h)
+        ST      #8000h, *(V_CRC)        ; B_BLUD: a SCH was demodulated (TI ROM: 8000h)
         BC      sb_crc_ok, AEQ
-        ST      #8100h, *(V_CRC)        ; B_BLUD + B_SCH_CRC : demodule, CRC faux (ROM TI : 8100h)
+        ST      #8100h, *(V_CRC)        ; B_BLUD + B_SCH_CRC: demodulated, CRC wrong (TI ROM: 8100h)
 sb_crc_ok:
-        ; 6. resultats dans la page R de la commande
+        ; 6. results in the R page of the command
         LD      *(V_SB_RPAGE), A
         ADD     #8, A
         STLM    A, AR4
         NOP
         NOP
         LD      *(V_M0), A
-        ADD     #2, A                   ; convention de la ROM TI : debut du burst + 2 (23 cale)
-        STL     A, *AR4+                ; a_serv_demod : TOA
+        ADD     #2, A                   ; TI ROM convention: start of the burst + 2 (23 when aligned)
+        STL     A, *AR4+                ; a_serv_demod: TOA
         LD      *(V_BEST), A
-        STL     A, *AR4+                ; PM (non calibre)
-        ST      #0, *AR4+               ; ANGLE (non mesure)
-        ST      #4000h, *AR4+           ; SNR (non mesure)
+        STL     A, *AR4+                ; PM (not calibrated)
+        ST      #0, *AR4+               ; ANGLE (not measured)
+        ST      #4000h, *AR4+           ; SNR (not measured)
         MAR     *+AR4(3)                ; a_pm[3]
         LD      *(V_CRC), A
         STL     A, *AR4+                ; a_sch[0]
         ST      #0, *AR4+
         ST      #0, *AR4+
-        STM     #SB_SEG + 15, AR2       ; a_sch[3] : u[0..15], u[0] en bit 0
+        STM     #SB_SEG + 15, AR2       ; a_sch[3]: u[0..15], u[0] in bit 0
         LD      #0, B
         STM     #15, AR0
 sb_m3:
@@ -1637,7 +1638,7 @@ sb_m3:
         OR      *AR2-, B
         BANZ    sb_m3, *AR0-
         STL     B, *AR4+
-        STM     #SB_SEG + 24, AR2       ; a_sch[4] : u[16..24]
+        STM     #SB_SEG + 24, AR2       ; a_sch[4]: u[16..24]
         LD      #0, B
         STM     #8, AR0
 sb_m4:
@@ -1648,21 +1649,21 @@ sb_m4:
         B       dma_fin
 
 ; ---------------------------------------------------------------------------------------------
-; NB : lecture d'un bloc xCCH (GSM 05.02 5.2.3, 05.03 4.1). Une fenetre de 151 echantillons par
-; burst, quatre bursts par bloc (d_burst_d 0..3).
-;  1. cadrage et derotation, comme pour le SB.
-;  2. correlation avec les 16 symboles centraux de la sequence d'entrainement (TSC de
-;     d_ctrl_system) : C[k] = (1/16) somme r[61 + k + n] a[n], n = 5..20, k = 0..10.
-;  3. les 4 coefficients consecutifs de plus grande energie : canal h[0..3], le symbole s du burst
-;     est vu a l'echantillon s + m0.
-;  4. egaliseur de Viterbi a 8 etats sur chaque demi-burst (depart libre) : symboles 0..64 puis
-;     84..147 ; 2 x 57 bits DECIDES (pas de valeur souple) ranges par burst.
-;  5. au 4e burst : desentrelacement (c(k) = burst k mod 4, rang 2 (49 k mod 57) + (k mod 8) / 4),
-;     Viterbi du code convolutif (456 -> 228, depart et arrivee a l'etat 0) deroule en 8 papillons,
-;     controle FIRE g(D) = D^40+D^26+D^23+D^17+D^3+1 (reste inverse), puis a_cd : [0] B_BLUD et
-;     FIRE1 en cas d'erreur, [2] nombre de bits codes corriges, [3..14] les 23 octets.
-;  6. dans la page R de la commande : d_task_d, d_burst_d, a_serv_demod (TOA : rang de la fenetre
-;     de canal + 3, soit le debut du burst + 2 comme la ROM TI ; PM non calibre ; ANGLE 0 et SNR 4000h, non mesures).
+; NB: xCCH block reading (GSM 05.02 5.2.3, 05.03 4.1). One window of 151 samples per
+; burst, four bursts per block (d_burst_d 0..3).
+;  1. scaling and derotation, as for the SB.
+;  2. correlation with the 16 central symbols of the training sequence (TSC of
+;     d_ctrl_system): C[k] = (1/16) sum r[61 + k + n] a[n], n = 5..20, k = 0..10.
+;  3. the 4 consecutive coefficients with the highest energy: channel h[0..3], symbol s of the burst
+;     is seen at sample s + m0.
+;  4. 8-state Viterbi equalizer on each half-burst (free start): symbols 0..64 then
+;     84..147; 2 x 57 DECIDED bits (no soft value) stored per burst.
+;  5. at the 4th burst: deinterleaving (c(k) = burst k mod 4, position 2 (49 k mod 57) + (k mod 8) / 4),
+;     Viterbi of the convolutional code (456 -> 228, start and end in state 0) unrolled into 8 butterflies,
+;     FIRE check g(D) = D^40+D^26+D^23+D^17+D^3+1 (inverted remainder), then a_cd: [0] B_BLUD and
+;     FIRE1 on error, [2] number of corrected coded bits, [3..14] the 23 bytes.
+;  6. in the R page of the command: d_task_d, d_burst_d, a_serv_demod (TOA: index of the channel
+;     window + 3, i.e. the start of the burst + 2 as the TI ROM; PM not calibrated; ANGLE 0 and SNR 4000h, not measured).
 nb_armer:
         ST      #3, *(V_FB)
         ST      #0, *(V_FB_TR)
@@ -1680,12 +1681,12 @@ nb_armer:
         LD      *AR2, A
         AND     #7, A
         STL     A, *(V_NB_TSC)
-        ST      #025Ch, *(V_XR)         ; ALGTH : 604 octets = 151 echantillons complexes
+        ST      #025Ch, *(V_XR)         ; ALGTH: 604 bytes = 151 complex samples
         B       fen_ports
 
 nb_traiter:
         ST      #0, *(V_FB)
-        STM     #SB_R + 2 * NB_N, AR3   ; au-dela de la fenetre : zero (fin du second demi-burst)
+        STM     #SB_R + 2 * NB_N, AR3   ; beyond the window: zero (end of the second half-burst)
         RPTZ    A, #25
         STL     A, *AR3+
         STM     #DMA_BUF, AR2
@@ -1701,7 +1702,7 @@ nb_page_ok:
         LD      *(V_NB_TSC), A
         SFTL    A, 4
         ADD     #tab_tsc, A
-        AND     #0FFFFh, A              ; SXM : une table au-dela de 7FFFh serait etendue en negatif
+        AND     #0FFFFh, A              ; SXM: a table above 7FFFh would be sign-extended as negative
         STM     #SB_A, AR3
         RPT     #15
         READA   *AR3+
@@ -1739,17 +1740,17 @@ nb_p:
         DST     A, *AR3
         MAR     *+AR3(2)
         BANZ    nb_p, *AR0-
-        ; 3. canal
+        ; 3. channel
         ST      #7, *(V_CNT)
         CALL    canal
-        ; 4. premier demi-burst : echantillon m0, 65 pas, symboles 0..64 ; e[0..56] = s[3..59]
+        ; 4. first half-burst: sample m0, 65 steps, symbols 0..64; e[0..56] = s[3..59]
         LD      *(V_NB_BURST), T
         MPY     #114, A
         ADD     #NB_BITS, A
         LD      *(V_NB_TACHE), B
         SUB     #TCHT_DSP_TASK, B
         BC      nb_dst_ok, BNEQ
-        ADD     #TCH_RX - NB_BITS, A    ; TCH/F : burst t dans l'anneau de 12
+        ADD     #TCH_RX - NB_BITS, A    ; TCH/F: burst t in the ring of 12
 nb_dst_ok:
         STL     A, *(V_NB_DST)
         LD      *(V_M0), A
@@ -1770,7 +1771,7 @@ nb_c1:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    nb_c1, *AR0-
-        ; second demi-burst : echantillon m0 + 84, 64 pas, symboles 84..147 ; e[57..113] = s[88..144]
+        ; second half-burst: sample m0 + 84, 64 steps, symbols 84..147; e[57..113] = s[88..144]
         LD      *(V_M0), A
         ADD     #84, A
         SFTL    A, 1
@@ -1804,7 +1805,7 @@ nb_c2:
         LD      *(V_HUB), A
         STL     A, *AR2
 nb_pas_vol:
-        ; 6. page R de la commande
+        ; 6. R page of the command
         LD      *(V_SB_RPAGE), A
         STLM    A, AR4
         NOP
@@ -1815,19 +1816,19 @@ nb_pas_vol:
         STL     A, *AR4+                ; d_burst_d
         MAR     *+AR4(6)
         LD      *(V_M0), A
-        ADD     #3, A                   ; convention de la ROM TI : debut du burst + 2
-        STL     A, *AR4+                ; a_serv_demod : TOA
+        ADD     #3, A                   ; TI ROM convention: start of the burst + 2
+        STL     A, *AR4+                ; a_serv_demod: TOA
         LD      *(V_BEST), A
-        STL     A, *AR4+                ; PM (non calibre)
-        ST      #0, *AR4+               ; ANGLE (non mesure)
-        ST      #4000h, *AR4+           ; SNR (non mesure)
+        STL     A, *AR4+                ; PM (not calibrated)
+        ST      #0, *AR4+               ; ANGLE (not measured)
+        ST      #4000h, *AR4+           ; SNR (not measured)
         LD      *(V_NB_BURST), A
-        AND     #3, A                   ; xCCH, SACCH/T : burst 3 ; TCH/F : t mod 4 = 3
+        AND     #3, A                   ; xCCH, SACCH/T: burst 3; TCH/F: t mod 4 = 3
         SUB     #3, A
         BC      dma_fin, ANEQ
         CALL    nb_bases
-        ; 5. desentrelacement : c(k) = burst B(k) en 2 ((49 k) mod 57) + ((k mod 8) div 4), B(k)
-        ;    = k mod 4 (xCCH, 4 bursts) ou k mod 8 (FACCH/F, 8 bursts en diagonale), via V_TBASE
+        ; 5. deinterleaving: c(k) = burst B(k) at 2 ((49 k) mod 57) + ((k mod 8) div 4), B(k)
+        ;    = k mod 4 (xCCH, 4 bursts) or k mod 8 (FACCH/F, 8 diagonal bursts), via V_TBASE
         ST      #0, *(V_NS)             ; k
         ST      #0, *(V_S)              ; 49 k mod 57
         STM     #NB_C, AR3
@@ -1863,9 +1864,9 @@ nb_des:
 nb_des_p:
         STL     A, *(V_S)
         BANZ    nb_des, *AR4-
-        ; TCH/F : FACCH si au moins 4 des 8 bits de vol sont a 1, sinon parole FR (05.03 3.1) :
-        ; classe 2 c(378..455) -> d(182..259), puis Viterbi de 189 pas (+ 1 pas nul : c(378..379)
-        ; = 0, l'etat 0 y reste) au lieu de 228.
+        ; TCH/F: FACCH if at least 4 of the 8 stealing flags are 1, otherwise FR speech (05.03 3.1):
+        ; class 2 c(378..455) -> d(182..259), then a Viterbi of 189 steps (+ 1 null step: c(378..379)
+        ; = 0, state 0 stays there) instead of 228.
         ST      #113, *(V_VN)
         ST      #228, *(V_VSTEP)
         ST      #0, *(V_PAROLE)
@@ -1888,10 +1889,10 @@ nb_cl2:
         ST      #0, *(NB_C + 378)
         ST      #0, *(NB_C + 379)
 nb_vit:
-        ; Viterbi du code : metriques sur 16 bits, etat 0 a 0, les autres a 1000. Pour les etats
-        ; 2i et 2i+1 (predecesseurs i et i+8), avec d = distance de la paire recue a la sortie
-        ; c(2i) du codeur : m(2i) = min(m(i) + d, m(i+8) + 2 - d), m(2i+1) = min(m(i) + 2 - d,
-        ; m(i+8) + d). Le bit de l'etat dans le mot de decisions : 1 si le predecesseur est i+8.
+        ; Code Viterbi: 16-bit metrics, state 0 at 0, the others at 1000. For states
+        ; 2i and 2i+1 (predecessors i and i+8), with d = distance of the received pair to the output
+        ; c(2i) of the encoder: m(2i) = min(m(i) + d, m(i+8) + 2 - d), m(2i+1) = min(m(i) + 2 - d,
+        ; m(i+8) + d). The state's bit in the decision word: 1 if the predecessor is i+8.
         STM     #SB_PM, AR2
         ST      #0, *AR2+
         STM     #14, AR0
@@ -1901,7 +1902,7 @@ nb_vi:
         STM     #NB_C, AR3
         STM     #SB_HIST, AR5
         LD      *(V_VN), A
-        STLM    A, AR4                  ; 114 (ou 95) fois deux pas
+        STLM    A, AR4                  ; 114 (or 95) times two steps
 nb_vpas:
         LD      *AR3+, A
         STL     A, *(V_XR)
@@ -2265,12 +2266,12 @@ nbv1_15:
         CALL    sbv_remontee
         LD      *(V_PAROLE), A
         BC      parole_dl, ANEQ
-        LD      *(V_NB_TACHE), A        ; TCH/F vole par le FACCH : trame mauvaise au haut-parleur
+        LD      *(V_NB_TACHE), A        ; TCH/F stolen by the FACCH: bad frame to the loudspeaker
         SUB     #TCHT_DSP_TASK, A
         BC      nb_pas_fac, ANEQ
         CALL    voc_fac
 nb_pas_fac:
-        ; FIRE : division de u(0..223) par g ; le reste, ajoute a la parite recue, vaut 40 uns
+        ; FIRE: division of u(0..223) by g; the remainder, added to the received parity, gives 40 ones
         STM     #SB_SEG, AR2
         STM     #V_U, AR3
         STM     #223, AR0
@@ -2300,12 +2301,12 @@ nb_fs:
         SUB     #40, A
         ST      #8000h, *(V_CRC)        ; B_BLUD
         BC      nb_fire_ok, AEQ
-        ST      #8040h, *(V_CRC)        ; B_FIRE1 : erreur
+        ST      #8040h, *(V_CRC)        ; B_FIRE1: error
         LD      *(V_NB_TACHE), A
         SUB     #TCHT_DSP_TASK, A
-        BC      dma_fin, AEQ            ; TCH/F : pas un FACCH (parole, ou rien) : a_fd intact
+        BC      dma_fin, AEQ            ; TCH/F: not a FACCH (speech, or nothing): a_fd untouched
 nb_fire_ok:
-        STM     #SB_SEG + 184, AR2      ; le 24e octet n'existe pas
+        STM     #SB_SEG + 184, AR2      ; the 24th byte does not exist
         RPTZ    A, #7
         STL     A, *AR2+
         STM     #NDB_A_CD, AR4
@@ -2318,8 +2319,8 @@ nb_a_cd:
         STL     A, *AR4+
         ST      #0, *AR4+
         LD      *(SB_PM), A
-        STL     A, *AR4+                ; bits codes corriges
-        STM     #SB_SEG + 15, AR2       ; u(16 w + b) en bit b du mot w
+        STL     A, *AR4+                ; corrected coded bits
+        STM     #SB_SEG + 15, AR2       ; u(16 w + b) in bit b of word w
         STM     #11, AR3
 nb_w:
         LD      #0, B
@@ -2333,7 +2334,7 @@ nb_wb:
         BANZ    nb_w, *AR3-
         B       dma_fin
 
-; derot : AR2 fenetre (I, Q), AR3 sortie, AR4 nombre d'echantillons - 1. r[n] = (z[n] >> 6) (-j)^n
+; derot: AR2 window (I, Q), AR3 output, AR4 number of samples - 1. r[n] = (z[n] >> 6) (-j)^n
 derot:
         ST      #0, *(V_NS)
 sb_rot:
@@ -2350,7 +2351,7 @@ sb_rot:
         BC      sb_r1, AEQ
         SUB     #1, A
         BC      sb_r2, AEQ
-        LD      *(V_Q), A               ; n = 3 mod 4 : (-Q, I)
+        LD      *(V_Q), A               ; n = 3 mod 4: (-Q, I)
         NEG     A
         STL     A, *AR3+
         LD      *(V_I), A
@@ -2383,8 +2384,8 @@ sb_rn:
         BANZ    sb_rot, *AR4-
         RET
 
-; canal : V_CNT + 1 fenetres de 4 coefficients parmi les energies SB_P ; rend V_M0, V_BEST et la table
-; SB_E des valeurs attendues : E[v] = somme h[i] a(i), a(i) = 1 - 2 bit i de v
+; channel: V_CNT + 1 windows of 4 coefficients among the SB_P energies; returns V_M0, V_BEST and the table
+; SB_E of expected values: E[v] = sum h[i] a(i), a(i) = 1 - 2 bit i of v
 canal:
         LD      #0, A
         DST     A, *(V_BEST)
@@ -2408,7 +2409,7 @@ sb_f:
         MAR     *+AR2(2)
         DADD    *AR2, A
         DLD     *(V_BEST), B
-        SUB     A, B                    ; meilleure - celle-ci
+        SUB     A, B                    ; best - this one
         BC      sb_f_n, BGEQ
         DST     A, *(V_BEST)
         LD      *(V_NS), A
@@ -2421,7 +2422,7 @@ sb_f_n:
         ADD     #1, A
         STL     A, *(V_NS)
         BANZ    sb_f, *AR0-
-        ; valeurs attendues : E[v] = somme h[i] a(i), a(i) = 1 - 2 bit i de v
+        ; expected values: E[v] = sum h[i] a(i), a(i) = 1 - 2 bit i of v
         LD      *(V_M0), A
         SFTL    A, 1
         ADD     #SB_C, A
@@ -2435,7 +2436,7 @@ sb_e0:
         BANZ    sb_e0, *AR0-
         STL     A, *(SB_E)
         STL     B, *(SB_E + 1)
-        MAR     *+AR2(-8)               ; retour sur h[0]
+        MAR     *+AR2(-8)               ; back to h[0]
         ST      #1, *(V_STEP)
         STM     #3, AR5
 sb_ei:
@@ -2468,12 +2469,12 @@ sb_ev:
         BANZ    sb_ei, *AR5-
         RET
 
-; Metrique d'une branche, en ligne dans la boucle : A = v (0..2 V_NST - 1) ; rend en A
-; pm[v >> 1] + metrique de branche.
-; sb_viterbi : V_NST etats (8 ou 16), deux branches par etat. V_PTR : adresse des paires d'entree (une par
-; pas), V_NSTEP : nombre de pas, V_MODE : 0 egaliseur (depart libre, arrivee au meilleur etat),
-; 1 code convolutif (depart et arrivee a l'etat 0). Etat : les 3 ou 4 derniers bits, le plus recent
-; en bit 0 ; v = (etat << 1) | bit entrant. Bits decides en SB_SEG[0..V_NSTEP - 1].
+; Metric of a branch, inline in the loop: A = v (0..2 V_NST - 1); returns in A
+; pm[v >> 1] + branch metric.
+; sb_viterbi: V_NST states (8 or 16), two branches per state. V_PTR: address of the input pairs (one per
+; step), V_NSTEP: number of steps, V_MODE: 0 equalizer (free start, end at the best state),
+; 1 convolutional code (start and end in state 0). State: the last 3 or 4 bits, the most recent
+; in bit 0; v = (state << 1) | incoming bit. Decided bits in SB_SEG[0..V_NSTEP - 1].
 sb_viterbi:
         STM     #SB_PM, AR2
         LD      #0, A
@@ -2481,7 +2482,7 @@ sb_viterbi:
         STL     A, *AR2+
         LD      *(V_MODE), A
         BC      sbv_init_ok, AEQ
-        STM     #SB_PM + 3, AR2         ; etats 1..15 : 1000
+        STM     #SB_PM + 3, AR2         ; states 1..15: 1000
         STM     #14, AR0
 sbv_init:
         ST      #1000, *AR2
@@ -2516,7 +2517,7 @@ sbv_pas:
         NOP
         NOP
 sbv_etat:
-        LD      *(V_NS), A              ; branche 0 : v = ns
+        LD      *(V_NS), A              ; branch 0: v = ns
         STL     A, *(V_D)
         LD      *(V_MODE), B
         BC      sbb_conv0, BNEQ
@@ -2537,7 +2538,7 @@ sbv_etat:
         MAC     *(V_TMP), A
         B       sbb_pm0
 sbb_conv0:
-        ADD     #SB_CT, A               ; c(2k) = parite(v & 19h), c(2k+1) = parite(v & 1Bh) : tables
+        ADD     #SB_CT, A               ; c(2k) = parity(v & 19h), c(2k+1) = parity(v & 1Bh): tables
         STLM    A, AR2
         NOP
         NOP
@@ -2557,7 +2558,7 @@ sbb_pm0:
         NOP
         DADD    *AR2, A
         DST     A, *(V_MET)
-        LD      *(V_NS), A              ; branche 1 : v = ns + V_NST
+        LD      *(V_NS), A              ; branch 1: v = ns + V_NST
         ADD     *(V_NST), A
         STL     A, *(V_D)
         LD      *(V_MODE), B
@@ -2579,7 +2580,7 @@ sbb_pm0:
         MAC     *(V_TMP), A
         B       sbb_pm1
 sbb_conv1:
-        ADD     #SB_CT, A               ; c(2k) = parite(v & 19h), c(2k+1) = parite(v & 1Bh) : tables
+        ADD     #SB_CT, A               ; c(2k) = parity(v & 19h), c(2k+1) = parity(v & 1Bh): tables
         STLM    A, AR2
         NOP
         NOP
@@ -2599,7 +2600,7 @@ sbb_pm1:
         NOP
         DADD    *AR2, A
         DLD     *(V_MET), B
-        SUB     A, B                    ; branche 0 - branche 1
+        SUB     A, B                    ; branch 0 - branch 1
         BC      sbv_x0, BLEQ
         DST     A, *AR4
         LD      *(V_W), A
@@ -2618,7 +2619,7 @@ sbv_suiv:
         ADD     #1, A
         STL     A, *(V_NS)
         BANZ    sbv_etat, *AR0-
-        LD      *(V_PMSRC), A           ; les deux tableaux de metriques changent de role
+        LD      *(V_PMSRC), A           ; the two metric arrays swap roles
         LD      *(V_PMDST), B
         STL     B, *(V_PMSRC)
         STL     A, *(V_PMDST)
@@ -2628,7 +2629,7 @@ sbv_suiv:
         SUB     #1, A
         STL     A, *(V_CNT)
         BC      sbv_pas, AGT
-        ; remontee
+        ; traceback
 sbv_remontee:
         ST      #0, *(V_S)
         LD      *(V_MODE), A
@@ -2652,7 +2653,7 @@ sbv_min:
         STL     A, *(V_NS)
         DLD     *AR2, A
         DLD     *(V_MET), B
-        SUB     A, B                    ; meilleure - celle-ci
+        SUB     A, B                    ; best - this one
         BC      sbv_min_n, BLEQ
         DST     A, *(V_MET)
         LD      *(V_NS), A
@@ -2682,7 +2683,7 @@ sbv_dec:
         B       sbv_dec
 sbv_dec_fin:
         AND     #1, B
-        SFTL    B, 2                    ; bit le plus ancien de l'etat : 2 (8 etats) ou 3 (16)
+        SFTL    B, 2                    ; oldest bit of the state: 2 (8 states) or 3 (16)
         LD      *(V_NST), A
         SUB     #16, A
         XC      1, AEQ
@@ -2697,8 +2698,8 @@ sbv_dec_fin:
         BC      sbv_tb_pas, AGT
         RET
 
-; conv : A = u (0/1). Met a jour V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) et ecrit
-; c(2k) = u(k)^u(k-3)^u(k-4), c(2k+1) = u(k)^u(k-1)^u(k-3)^u(k-4) en *AR4+.
+; conv: A = u (0/1). Updates V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) and writes
+; c(2k) = u(k)^u(k-3)^u(k-4), c(2k+1) = u(k)^u(k-1)^u(k-3)^u(k-4) to *AR4+.
 conv:
         LD      *(V_H), B
         SFTL    B, 1
@@ -2714,7 +2715,7 @@ conv:
         STL     B, *AR4+
         RET
 
-; parite5 : B = parite des 5 bits bas de B (A preserve)
+; parite5: B = parity of the 5 low bits of B (A preserved)
 parite5:
         PSHM    AL
         PSHM    AH
@@ -2734,8 +2735,8 @@ parite5:
         POPM    AL
         RET
 
-; paquets16 : A bits de *AR2+ (0/1) ranges par 16 en *AR4+, poids fort d'abord ; le dernier mot
-; partiel est cadre a gauche.
+; paquets16: A bits from *AR2+ (0/1) packed by 16 into *AR4+, MSB first; the last partial
+; word is left-aligned.
 paquets16:
         STL     A, *(V_N)
         LD      #0, B
@@ -2753,7 +2754,7 @@ p16_bit:
         STM     #15, AR3
         B       p16_bit
 p16_fin:
-        ; cadrer a gauche : AR3 = 16 - (bits du mot) decalages restent a faire
+        ; left-align: AR3 = 16 - (bits in the word) shifts left to do
 p16_cadre:
         BANZ    p16_dec, *AR3-
         STL     B, *AR4+
@@ -2762,13 +2763,13 @@ p16_dec:
         SFTL    B, 1
         B       p16_cadre
 
-; tsp_rach : 160 bits = 8 uns, BITS[0..87], 64 uns ; 16 mots (10 bits en 15..6) | 06h en
+; tsp_rach: 160 bits = 8 ones, BITS[0..87], 64 ones; 16 words (10 bits in 15..6) | 06h at
 ; TSP_SCRIPT + 2.
 tsp_rach:
         STM     #TSP_SCRIPT + 2, AR4
         STM     #BITS, AR2
-        ST      #0, *(V_N)              ; rang du bit dans le flux (0..159)
-        STM     #15, AR3                ; 16 mots
+        ST      #0, *(V_N)              ; index of the bit in the stream (0..159)
+        STM     #15, AR3                ; 16 words
 tsp_mot:
         LD      #0, B
         ST      #9, *(V_MOT)
@@ -2776,9 +2777,9 @@ tsp_bit:
         SFTL    B, 1
         LD      *(V_N), A
         SUB     #8, A
-        BC      tsp_un, ALT             ; rang < 8 : un
+        BC      tsp_un, ALT             ; index < 8: one
         SUB     #88, A
-        BC      tsp_un, AGEQ            ; rang >= 96 : un
+        BC      tsp_un, AGEQ            ; index >= 96: one
         OR      *AR2+, B
         B       tsp_suite
 tsp_un:
@@ -2797,32 +2798,32 @@ tsp_suite:
         BANZ    tsp_mot, *AR3-
         RET
 
-; queue etendue 00111010 puis synchro (05.02 5.2.7), un bit par mot, lus par MVPD
+; extended tail 00111010 then sync (05.02 5.2.7), one bit per word, read by MVPD
 tab_rach:
         .word   0,0,1,1,1,0,1,0
         .word   0,1,0,0,1,0,1,1, 0,1,1,1,1,1,1,1, 1,0,0,1,1,0,0,1
         .word   1,0,1,0,1,0,1,0, 0,0,1,1,1,1,0,0, 0
-; sequence d'entrainement etendue du SB (05.02 5.2.5), a = 1 - 2 bit, lue par MVPD
+; extended training sequence of the SB (05.02 5.2.5), a = 1 - 2 bit, read by MVPD
 tab_sb:
         .word   0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,1,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,0FFFFh,1
         .word   1,1,1,1,1,0FFFFh,1,1,1,1,1,1,0FFFFh,0FFFFh,0FFFFh,0FFFFh
         .word   1,1,0FFFFh,1,0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
         .word   1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh
-; sequences d'entrainement des NB (05.02 5.2.3), bits 5..20 des 26, en +1 (bit 0) / -1 (bit 1)
-; retour des appels directs de tools/vocodeur_test (une routine de la ROM appelee seule)
+; NB training sequences (05.02 5.2.3), bits 5..20 of the 26, as +1 (bit 0) / -1 (bit 1)
+; return of direct calls from tools/vocodeur_test (one ROM routine called alone)
 vt_retour:
         B       vt_retour
 
         .include "vocodeur.s"
 
-; trame de silence FR (06.10 / 06.11 tableau 1 : LAR 42 39 21 10 9 4 3 2, par sous-trame Nc 40,
-; bc 0, Mc 1, xmaxc 0 : excitation nulle), dans l'ordre TI de a_du_1 (d(0..181), 4 bits nuls,
-; d(182..259), 05.03 tableau 2)
+; FR silence frame (06.10 / 06.11 table 1: LAR 42 39 21 10 9 4 3 2, per subframe Nc 40,
+; bc 0, Mc 1, xmaxc 0: zero excitation), in the TI order of a_du_1 (d(0..181), 4 zero bits,
+; d(182..259), 05.03 table 2)
 tab_sil:
         .word   08380h,005E1h,0E008h,01000h,0E200h,0B0C5h,0862Ch,03161h
         .word   09E14h,0F3A7h,09D3Ch,0E81Eh,069B4h,029E7h,04F3Ah,079D3h,0CE00h
 
-; sequences d'entrainement des NB (05.02 5.2.3), 26 bits, un par mot, lues par READA (tsp_nb)
+; NB training sequences (05.02 5.2.3), 26 bits, one per word, read by READA (tsp_nb)
 tab_tsc26:
         .word   0,0,1,0,0,1,0,1,1,1,0,0,0,0,1,0,0,0,1,0,0,1,0,1,1,1
         .word   0,0,1,0,1,1,0,1,1,1,0,1,1,1,1,0,0,0,1,0,1,1,0,1,1,1
@@ -2841,7 +2842,7 @@ tab_tsc:
         .word   0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,1,0FFFFh,1,1,0FFFFh
         .word   0FFFFh,0FFFFh,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,0FFFFh,1,1
         .word   0FFFFh,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,1,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh
-; sorties du codeur convolutif pour v = (etat << 1) | bit : c(2k), puis c(2k+1)
+; convolutional encoder outputs for v = (state << 1) | bit: c(2k), then c(2k+1)
 tab_conv:
         .word   0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0
         .word   1,0,1,0,1,0,1,0,0,1,0,1,0,1,0,1
@@ -2849,7 +2850,7 @@ tab_conv:
         .word   1,0,0,1,1,0,0,1,0,1,1,0,0,1,1,0
 fin_code:
 
-        .sect   ".boot"                 ; PDROM, E000h : chargeur, atteint par le vecteur RESET
+        .sect   ".boot"                 ; PDROM, E000h: loader, reached through the RESET vector
 chargeur:
         SSBX    INTM
         STM     #1100h, SP
@@ -2862,33 +2863,33 @@ attente:
         AND     #0FFFFh, A
         BACC    A
 
-        .sect   ".vect"                 ; FF80h : 32 vecteurs de 4 mots (IPTR = 1FFh au reset)
-        B       chargeur                ; 0 : RESET
+        .sect   ".vect"                 ; FF80h: 32 vectors of 4 words (IPTR = 1FFh at reset)
+        B       chargeur                ; 0: RESET
         NOP
         NOP
-        .loop   19                      ; 1 a 19 : NMI, SINT17..30, INT0..3, ... : retour
+        .loop   19                      ; 1 to 19: NMI, SINT17..30, INT0..3, ...: return
         RETE
         NOP
         NOP
         NOP
         .endloop
-        B       it_vsp                  ; 20 : port voix (VSP), un echantillon a 8 kHz
+        B       it_vsp                  ; 20: voice port (VSP), one sample at 8 kHz
         NOP
         NOP
-        .loop   7                       ; 21 a 27 : retour
+        .loop   7                       ; 21 to 27: return
         RETE
         NOP
         NOP
         NOP
         .endloop
-        B       it_trame                ; 28 : INT8, IT trame TPU
+        B       it_trame                ; 28: INT8, TPU frame IT
         NOP
         NOP
         RETE                            ; 29
         NOP
         NOP
         NOP
-        B       it_dma                  ; 30 : INT10n, fin de transfert DMA2
+        B       it_dma                  ; 30: INT10n, end of DMA2 transfer
         NOP
         NOP
         RETE                            ; 31
