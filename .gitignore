@@ -28,8 +28,10 @@ __pycache__/
 /dsp-rom-3606-dump.txt
 *.avant-*
 .avant-*/
-# run artefacts of tools/toa23/reproduce.sh
-/tools/toa23/work/
+# run artefacts of preuves/tools/toa23/reproduce.sh
+/preuves/tools/toa23/work/
 l1rom/test-rach
 tests/vecteurs/cycles.csv
 rom-libre/images/
+/qemu.log
+/rx-bruit.csv

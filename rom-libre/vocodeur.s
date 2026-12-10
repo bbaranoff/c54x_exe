@@ -4,22 +4,43 @@
 ; Not affiliated with or endorsed by Osmocom.
 ;
 ; vocodeur.s - full-rate speech codec (GSM 06.10) of the free ROM, a port of libgsm 1.0.22
-; (the reference used by gapk), bit-exact with it. libgsm's notice, kept as its licence asks:
+; (the reference used by gapk), bit-exact with it. libgsm's notice (COPYRIGHT of gsm-1.0-pl22), verbatim as its licence asks:
 ;
-;   Copyright 1992-1994 by Jutta Degener and Carsten Bormann, Technische Universitaet Berlin
+;   Copyright 1992, 1993, 1994 by Jutta Degener and Carsten Bormann,
+;   Technische Universitaet Berlin
 ;
-;   Any use of this software is permitted provided that this notice is not removed and that
-;   neither the authors nor the Technische Universitaet Berlin are deemed to have made any
-;   representations as to the suitability of this software for any purpose nor are held
-;   responsible for any defects of this software. THERE IS ABSOLUTELY NO WARRANTY FOR THIS
-;   SOFTWARE.
+;   Any use of this software is permitted provided that this notice is not
+;   removed and that neither the authors nor the Technische Universitaet Berlin
+;   are deemed to have made any representations as to the suitability of this
+;   software for any purpose nor are held responsible for any defects of
+;   this software.  THERE IS ABSOLUTELY NO WARRANTY FOR THIS SOFTWARE.
 ;
-;   Permission to use, copy, modify, and distribute this software for any purpose with or
-;   without fee is hereby granted, provided that this notice is not removed and that neither
-;   the authors nor the Technische Universitaet Berlin are deemed to have made any
-;   representations as to the suitability of this software for any purpose nor are held
-;   responsible for any defects of this software. THERE IS ABSOLUTELY NO WARRANTY FOR THIS
-;   SOFTWARE.
+;   As a matter of courtesy, the authors request to be informed about uses
+;   this software has found, about bugs in this software, and about any
+;   improvements that may be of general interest.
+;
+;   Berlin, 28.11.1994
+;   Jutta Degener
+;   Carsten Bormann
+;
+;                                    oOo
+;
+;   Since the original terms of 15 years ago maybe do not make our
+;   intentions completely clear given today's refined usage of the legal
+;   terms, we append this additional permission:
+;
+;         Permission to use, copy, modify, and distribute this software
+;         for any purpose with or without fee is hereby granted,
+;         provided that this notice is not removed and that neither
+;         the authors nor the Technische Universitaet Berlin are
+;         deemed to have made any representations as to the suitability
+;         of this software for any purpose nor are held responsible
+;         for any defects of this software.  THERE IS ABSOLUTELY NO
+;         WARRANTY FOR THIS SOFTWARE.
+;
+;   Berkeley/Bremen, 05.04.2009
+;   Jutta Degener
+;   Carsten Bormann
 ;
 ; Arithmetic: SXM = 1, FRCT = 0, OVM = 0. The rest of the ROM keeps its own modes: every entry
 ; point saves ST1 and restores it.
