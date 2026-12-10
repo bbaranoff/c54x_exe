@@ -98,6 +98,7 @@ SB_P            .set    31E0h           ; 48 energies, 32 bits
 SB_E            .set    3240h           ; 32 expected values (Re, Im)
 SB_PM           .set    3280h           ; 16 path metrics, 32 bits
 SB_NPM          .set    32A0h
+SB_BM           .set    32C0h           ; 16 branch metrics of the equalizer, 32 bits (sbe_bm)
 SB_HIST         .set    3500h           ; one decision word per step (228 at most)
 SB_CODE         .set    3300h           ; 78 coded bits
 SB_A            .set    3380h           ; training sequence, 64 words +1 / -1
@@ -2494,6 +2495,8 @@ sbv_init_ok:
         STM     #SB_HIST, AR5
         LD      *(V_NSTEP), A
         STL     A, *(V_CNT)
+        LD      *(V_MODE), A            ; equalizer (8 states): unrolled path below
+        BC      sbe_pas_a, AEQ
 sbv_pas:
         LD      *(V_PTR), A
         STLM    A, AR2
@@ -2629,6 +2632,396 @@ sbv_suiv:
         SUB     #1, A
         STL     A, *(V_CNT)
         BC      sbv_pas, AGT
+        B       sbv_remontee
+; sbe: the equalizer (V_MODE = 0, V_NST = 8) unrolled, same decisions as the loop of sbv_etat:
+; per step, sbe_bm computes the 16 branch metrics once, then each state takes the smaller of
+; pm[ns >> 1] + bm[ns] and pm[4 + (ns >> 1)] + bm[ns + 8] (branch 1 only if strictly smaller).
+; The metric arrays alternate between SB_PM and SB_NPM with two copies of the step (a, b).
+sbe_pas_a:
+        CALL    sbe_bm
+        DLD     *(SB_PM + 0), A
+        DADD    *(SB_BM + 0), A
+        DLD     *(SB_PM + 8), B
+        DADD    *(SB_BM + 16), B
+        SUB     A, B                    ; branch 1 - branch 0 < 0: branch 1
+        BC      sbe_a0, BLT
+        DST     A, *(SB_NPM + 0)
+sbe_a0r:
+        DLD     *(SB_PM + 0), A
+        DADD    *(SB_BM + 2), A
+        DLD     *(SB_PM + 8), B
+        DADD    *(SB_BM + 18), B
+        SUB     A, B
+        BC      sbe_a1, BLT
+        DST     A, *(SB_NPM + 2)
+sbe_a1r:
+        DLD     *(SB_PM + 2), A
+        DADD    *(SB_BM + 4), A
+        DLD     *(SB_PM + 10), B
+        DADD    *(SB_BM + 20), B
+        SUB     A, B
+        BC      sbe_a2, BLT
+        DST     A, *(SB_NPM + 4)
+sbe_a2r:
+        DLD     *(SB_PM + 2), A
+        DADD    *(SB_BM + 6), A
+        DLD     *(SB_PM + 10), B
+        DADD    *(SB_BM + 22), B
+        SUB     A, B
+        BC      sbe_a3, BLT
+        DST     A, *(SB_NPM + 6)
+sbe_a3r:
+        DLD     *(SB_PM + 4), A
+        DADD    *(SB_BM + 8), A
+        DLD     *(SB_PM + 12), B
+        DADD    *(SB_BM + 24), B
+        SUB     A, B
+        BC      sbe_a4, BLT
+        DST     A, *(SB_NPM + 8)
+sbe_a4r:
+        DLD     *(SB_PM + 4), A
+        DADD    *(SB_BM + 10), A
+        DLD     *(SB_PM + 12), B
+        DADD    *(SB_BM + 26), B
+        SUB     A, B
+        BC      sbe_a5, BLT
+        DST     A, *(SB_NPM + 10)
+sbe_a5r:
+        DLD     *(SB_PM + 6), A
+        DADD    *(SB_BM + 12), A
+        DLD     *(SB_PM + 14), B
+        DADD    *(SB_BM + 28), B
+        SUB     A, B
+        BC      sbe_a6, BLT
+        DST     A, *(SB_NPM + 12)
+sbe_a6r:
+        DLD     *(SB_PM + 6), A
+        DADD    *(SB_BM + 14), A
+        DLD     *(SB_PM + 14), B
+        DADD    *(SB_BM + 30), B
+        SUB     A, B
+        BC      sbe_a7, BLT
+        DST     A, *(SB_NPM + 14)
+sbe_a7r:
+        MAR     *AR5+
+        LD      *(V_CNT), A
+        SUB     #1, A
+        STL     A, *(V_CNT)
+        BC      sbe_pas_b, AGT
+        ST      #SB_NPM, *(V_PMSRC)
+        ST      #SB_PM, *(V_PMDST)
+        B       sbv_remontee
+sbe_a0:
+        ADD     A, B
+        DST     B, *(SB_NPM + 0)
+        ORM     #1, *AR5
+        B       sbe_a0r
+sbe_a1:
+        ADD     A, B
+        DST     B, *(SB_NPM + 2)
+        ORM     #2, *AR5
+        B       sbe_a1r
+sbe_a2:
+        ADD     A, B
+        DST     B, *(SB_NPM + 4)
+        ORM     #4, *AR5
+        B       sbe_a2r
+sbe_a3:
+        ADD     A, B
+        DST     B, *(SB_NPM + 6)
+        ORM     #8, *AR5
+        B       sbe_a3r
+sbe_a4:
+        ADD     A, B
+        DST     B, *(SB_NPM + 8)
+        ORM     #16, *AR5
+        B       sbe_a4r
+sbe_a5:
+        ADD     A, B
+        DST     B, *(SB_NPM + 10)
+        ORM     #32, *AR5
+        B       sbe_a5r
+sbe_a6:
+        ADD     A, B
+        DST     B, *(SB_NPM + 12)
+        ORM     #64, *AR5
+        B       sbe_a6r
+sbe_a7:
+        ADD     A, B
+        DST     B, *(SB_NPM + 14)
+        ORM     #128, *AR5
+        B       sbe_a7r
+sbe_pas_b:
+        CALL    sbe_bm
+        DLD     *(SB_NPM + 0), A
+        DADD    *(SB_BM + 0), A
+        DLD     *(SB_NPM + 8), B
+        DADD    *(SB_BM + 16), B
+        SUB     A, B                    ; branch 1 - branch 0 < 0: branch 1
+        BC      sbe_b0, BLT
+        DST     A, *(SB_PM + 0)
+sbe_b0r:
+        DLD     *(SB_NPM + 0), A
+        DADD    *(SB_BM + 2), A
+        DLD     *(SB_NPM + 8), B
+        DADD    *(SB_BM + 18), B
+        SUB     A, B
+        BC      sbe_b1, BLT
+        DST     A, *(SB_PM + 2)
+sbe_b1r:
+        DLD     *(SB_NPM + 2), A
+        DADD    *(SB_BM + 4), A
+        DLD     *(SB_NPM + 10), B
+        DADD    *(SB_BM + 20), B
+        SUB     A, B
+        BC      sbe_b2, BLT
+        DST     A, *(SB_PM + 4)
+sbe_b2r:
+        DLD     *(SB_NPM + 2), A
+        DADD    *(SB_BM + 6), A
+        DLD     *(SB_NPM + 10), B
+        DADD    *(SB_BM + 22), B
+        SUB     A, B
+        BC      sbe_b3, BLT
+        DST     A, *(SB_PM + 6)
+sbe_b3r:
+        DLD     *(SB_NPM + 4), A
+        DADD    *(SB_BM + 8), A
+        DLD     *(SB_NPM + 12), B
+        DADD    *(SB_BM + 24), B
+        SUB     A, B
+        BC      sbe_b4, BLT
+        DST     A, *(SB_PM + 8)
+sbe_b4r:
+        DLD     *(SB_NPM + 4), A
+        DADD    *(SB_BM + 10), A
+        DLD     *(SB_NPM + 12), B
+        DADD    *(SB_BM + 26), B
+        SUB     A, B
+        BC      sbe_b5, BLT
+        DST     A, *(SB_PM + 10)
+sbe_b5r:
+        DLD     *(SB_NPM + 6), A
+        DADD    *(SB_BM + 12), A
+        DLD     *(SB_NPM + 14), B
+        DADD    *(SB_BM + 28), B
+        SUB     A, B
+        BC      sbe_b6, BLT
+        DST     A, *(SB_PM + 12)
+sbe_b6r:
+        DLD     *(SB_NPM + 6), A
+        DADD    *(SB_BM + 14), A
+        DLD     *(SB_NPM + 14), B
+        DADD    *(SB_BM + 30), B
+        SUB     A, B
+        BC      sbe_b7, BLT
+        DST     A, *(SB_PM + 14)
+sbe_b7r:
+        MAR     *AR5+
+        LD      *(V_CNT), A
+        SUB     #1, A
+        STL     A, *(V_CNT)
+        BC      sbe_pas_a, AGT
+        ST      #SB_PM, *(V_PMSRC)
+        ST      #SB_NPM, *(V_PMDST)
+        B       sbv_remontee
+sbe_b0:
+        ADD     A, B
+        DST     B, *(SB_PM + 0)
+        ORM     #1, *AR5
+        B       sbe_b0r
+sbe_b1:
+        ADD     A, B
+        DST     B, *(SB_PM + 2)
+        ORM     #2, *AR5
+        B       sbe_b1r
+sbe_b2:
+        ADD     A, B
+        DST     B, *(SB_PM + 4)
+        ORM     #4, *AR5
+        B       sbe_b2r
+sbe_b3:
+        ADD     A, B
+        DST     B, *(SB_PM + 6)
+        ORM     #8, *AR5
+        B       sbe_b3r
+sbe_b4:
+        ADD     A, B
+        DST     B, *(SB_PM + 8)
+        ORM     #16, *AR5
+        B       sbe_b4r
+sbe_b5:
+        ADD     A, B
+        DST     B, *(SB_PM + 10)
+        ORM     #32, *AR5
+        B       sbe_b5r
+sbe_b6:
+        ADD     A, B
+        DST     B, *(SB_PM + 12)
+        ORM     #64, *AR5
+        B       sbe_b6r
+sbe_b7:
+        ADD     A, B
+        DST     B, *(SB_PM + 14)
+        ORM     #128, *AR5
+        B       sbe_b7r
+; sbe_bm: the input pair of the step (V_PTR, advanced) -> bm[v] = (xr - Re E[v])^2 + (xi - Im E[v])^2
+; in SB_BM (differences kept on 16 bits, as sbv_etat); the decision word *AR5 cleared.
+sbe_bm:
+        LD      *(V_PTR), A
+        STLM    A, AR2
+        ADD     #2, A
+        STL     A, *(V_PTR)
+        ST      #0, *AR5
+        LD      *AR2+, A
+        STL     A, *(V_XR)
+        LD      *AR2, A
+        STL     A, *(V_XI)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 0), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 1), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 0)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 2), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 3), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 2)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 4), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 5), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 4)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 6), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 7), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 6)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 8), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 9), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 8)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 10), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 11), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 10)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 12), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 13), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 12)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 14), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 15), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 14)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 16), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 17), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 16)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 18), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 19), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 18)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 20), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 21), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 20)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 22), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 23), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 22)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 24), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 25), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 24)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 26), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 27), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 26)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 28), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 29), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 28)
+        LD      *(V_XR), A
+        SUB     *(SB_E + 30), A
+        STL     A, *(V_TMP)
+        LD      *(V_XI), A
+        SUB     *(SB_E + 31), A
+        STL     A, *(V_D)
+        SQUR    *(V_TMP), A
+        SQURA   *(V_D), A
+        DST     A, *(SB_BM + 30)
+        RET
         ; traceback
 sbv_remontee:
         ST      #0, *(V_S)
@@ -2673,14 +3066,10 @@ sbv_tb_pas:
         LD      *(V_S), A
         AND     #1, A
         STL     A, *AR3-
-        LD      *AR5, B
-        AND     #0FFFFh, B
-        LD      *(V_S), A
-sbv_dec:
-        BC      sbv_dec_fin, AEQ
-        SFTL    B, -1
-        SUB     #1, A
-        B       sbv_dec
+        LD      *(V_S), A               ; bit s of the decision word: one shift by T = -s
+        NEG     A
+        STLM    A, T
+        LD      *AR5, TS, B
 sbv_dec_fin:
         AND     #1, B
         SFTL    B, 2                    ; oldest bit of the state: 2 (8 states) or 3 (16)
