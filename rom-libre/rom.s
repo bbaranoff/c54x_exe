@@ -945,9 +945,9 @@ sb_par:
         XOR     #3FFh, A
         AND     #3FFh, A
         SUB     B, A
-        ST      #0, *(V_CRC)
+        ST      #8000h, *(V_CRC)        ; B_BLUD : un SCH a ete demodule (ROM TI : 8000h)
         BC      sb_crc_ok, AEQ
-        ST      #0100h, *(V_CRC)        ; B_SCH_CRC : 1 = erreur
+        ST      #8100h, *(V_CRC)        ; B_BLUD + B_SCH_CRC : demodule, CRC faux (ROM TI : 8100h)
 sb_crc_ok:
         ; 6. resultats dans la page R de la commande
         LD      *(V_SB_RPAGE), A

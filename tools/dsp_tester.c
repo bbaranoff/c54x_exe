@@ -284,7 +284,7 @@ static int t_fb_afc(void)
 }
 
 /* SB */
-static struct { int fait, crc_ok; uint32_t sb; int16_t toa, pm, angle, snr; uint32_t fn_resp; } g_sb[3];
+static struct { int fait, crc_ok; uint32_t sb; int16_t toa, pm, angle, snr; uint32_t fn_resp; uint16_t a0; } g_sb[3];
 static int sbdet_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
 {
     (void)p1; (void)p2; (void)p3;
@@ -299,6 +299,7 @@ static int sbdet_resp(uint8_t p1, uint8_t attempt, uint16_t p3)
     g_sb[attempt].fait = 1;
     g_sb[attempt].fn_resp = banc_courant.fn;
     dsp_api.r_page_used = 1;
+    g_sb[attempt].a0 = dsp_api.db_r->a_sch[0];
     if (dsp_api.db_r->a_sch[0] & (1 << B_SCH_CRC)) return 0;
     g_sb[attempt].crc_ok = 1;
     g_sb[attempt].toa = (int16_t)dsp_api.db_r->a_serv_demod[D_TOA];
@@ -421,6 +422,15 @@ static int t_fbsb(void)
              * become readable exactly 2 frames after the SCH. One frame early and the ARM clock
              * runs one frame ahead of the cell (measured on the bench 2026-12-10 with the free ROM:
              * the window of burst 0 of every BCCH block got the SCH). */
+            /* a_sch[0] OF A DECODED SCH: B_BLUD (bit 15) set, as the TI ROM writes it (8000h; 8100h
+             * with a CRC error). The bench reads this word to realign its stream after the SCH it
+             * plays ahead in the window of attempt 1 (calypso_bsp.c sc_rom_a_decode); without
+             * B_BLUD it counted a failure, did not realign, and the firmware clock stayed one frame
+             * ahead of the BTS (bench, free ROM, 2026-12-10). */
+            if (g_sb[a].a0 != 0x8000) {
+                det("acquisition : a_sch[0]=%04x pour un SCH decode (ROM TI : 8000, B_BLUD)", g_sb[a].a0);
+                return V_FAIL;
+            }
             int ecart = (int)g_sb[a].fn_resp - (int)(fn_dec + 2);
             if (ecart) {
                 det("acquisition : SB lu a la trame %u, le firmware se cale sur %u (SCH %u + 2) : horloge %+d trame",
