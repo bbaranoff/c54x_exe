@@ -148,6 +148,8 @@ void banc_sb_info(uint32_t fn, uint8_t bsic, uint8_t sb_info[4]);
  * SCHED_ITEM_DT item. banc_crochet_fin: at the end of the frame (outputs). */
 extern int (*banc_crochet_l1s)(uint32_t fn);
 extern void (*banc_crochet_fin)(uint32_t fn);
+/* banc_crochet_phase_a: after phase A (frame ISR, RX window armed), before l1_sync and the burst. */
+extern void (*banc_crochet_phase_a)(uint32_t fn);
 /* Tests only: Gaussian noise of standard deviation banc_bruit_sigma (per I/Q component, amplitude
  * 30000) added to the normal bursts of the cell, and the I/Q of each normal burst as delivered to
  * the DSP (after the noise), sample k = bit k of the 148-bit burst. */

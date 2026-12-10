@@ -614,6 +614,17 @@ it_dma:
         LD      *(V_FB), A
         BC      dma_fin, AEQ
         SUB     #2, A
+        BC      fen_unique, AGEQ
+        B       fb_page
+        ; FENETRE SB OU NB (ONE_SHOT) : rien a lire tant que le transfert n'est pas fini. Le DMA
+        ; remet ENABLE a 0 a la fin d'un transfert ONE_SHOT ; une IT qui le trouve encore a 1
+        ; n'est pas celle de la fenetre. Mesure sur le banc (BCCH, bursts 0 et 3) : DMA2_CTRL relu
+        ; a 00A1h, la ROM traitait la page 1, figee depuis une fenetre FB, puis armait plus rien
+        ; pour le vrai burst arrive ensuite : 60 bits faux par bloc, aucun SI lu.
+fen_unique:
+        LD      *(V_TMP), B
+        AND     #1, B
+        BC      dma_fin, BNEQ
         BC      sb_traiter, AEQ         ; V_FB = 2 : fenetre SB
         SUB     #1, A
         BC      nb_traiter, AEQ         ; V_FB = 3 : fenetre NB

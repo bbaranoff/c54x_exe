@@ -490,6 +490,26 @@ static int nb_lecture(uint16_t tache, uint8_t chan_type, int p51, int modulo, in
     return (g_nb.ok == g_nb.n_blocs && g_nb.n_blocs >= n_blocs) ? V_PASS : V_FAIL;
 }
 static int t_nb_bcch(void) { return nb_lecture(ALLC_DSP_TASK, SDCCH_4, 2, 51, 8, "BCCH norm. (ALLC, comme osmocom-bb)"); }
+/* DMA IT WITHOUT A TRANSFER, measured on the bench (BCCH, free ROM): in the frames of bursts 0 and 3
+ * the DSP took a DMA interrupt (vector 30, IFR bit 14) after arming its NB window and BEFORE the
+ * burst was deposited -- DMA2_CTRL read back 00A1h, ENABLE still 1. The ROM processed the other
+ * page, stale since an FB window, and then the real burst found no window: 60 coded bits wrong per
+ * block, no SI read. Here the same interrupt is raised after phase A of every frame. */
+static void it_dma_parasite(uint32_t fn)
+{
+    (void)fn;
+    if (!(banc_dsp->imr & (1u << 14))) return;
+    c54x_interrupt_ex(banc_dsp, 30, 14);
+    banc_dsp->idle = false;                     /* taken now, as the bridge wakes the DSP on it */
+    for (int k = 0; k < 400 && !banc_dsp->idle && banc_dsp->running; k++) c54x_run(banc_dsp, 256);
+}
+static int t_nb_it(void)
+{
+    banc_crochet_phase_a = it_dma_parasite;
+    int v = nb_lecture(ALLC_DSP_TASK, SDCCH_4, 2, 51, 8, "BCCH, IT DMA parasite avant chaque burst");
+    banc_crochet_phase_a = NULL;
+    return v;
+}
 
 /* ===================================================================== */
 /*  downlink xCCH: ROM against libosmocoding, without then with noise      */
@@ -1282,6 +1302,7 @@ static const Test TESTS[] = {
     { "sb",        "6 SB",         "SCH : CRC (a_sch[0]), BSIC et T1/T2/T3 (a_sch[3..4]) sur 20 SCH", t_sb },
     { "fbsb",      "5,5,6",        "acquisition complete FB0 -> FB1 -> SB (prim_fbsb.c)", t_fbsb },
     { "nb",        "24 ALLC",      "BCCH : 8 blocs, a_cd FIRE + 23 octets == gsm0503_xcch_encode", t_nb_bcch },
+    { "nb-it",     "24 ALLC",      "BCCH, IT DMA levee avant le depot du burst (banc) : 8 blocs justes", t_nb_it },
     { "rach",      "10 RACH",      "access-burst montant : codage ROM (0x3f8a) et burst final (script TSP) == 05.03/05.02", t_rach },
     { "tx-sdcch",  "12 DUL",       "SDCCH montant : a_cu -> bursts 0x3f8a == gsm0503_xcch_encode", t_tx_sdcch },
     { "tx-sdcch-a5","12 DUL + A5", "SDCCH montant chiffre : bursts 0x3f8a == xcch_encode XOR osmo_a5(kc, fn de la commande)", t_tx_sdcch_a5 },

@@ -738,6 +738,8 @@ static void sb_retenter(uint32_t tick)
 uint32_t banc_fn(void) { return banc_suivant.fn; }
 void banc_set_fn(uint32_t fn) { banc_fn2temps(&banc_suivant, fn); banc_fn2temps(&banc_courant, fn ? fn - 1 : 0); }
 
+void (*banc_crochet_phase_a)(uint32_t fn);
+
 void banc_trame(void)
 {
     C54xState *d = banc_dsp;
@@ -762,6 +764,7 @@ void banc_trame(void)
     while (!d->idle && d->running && (banc_sur_tch || !calypso_rhea_dma_rx_armed()) && fait < budget / 2)
         fait += banc_executer(256);
 
+    if (banc_crochet_phase_a) banc_crochet_phase_a(fn);
     /* the ARM: l1_sync() of frame fn; the DSP will read its page at the next frame */
     l1_sync();
     calypso_twl3025_set_afc_dac(banc_cfg.afc_dac);   /* relay of d_afc (pont.c, TICK) */
