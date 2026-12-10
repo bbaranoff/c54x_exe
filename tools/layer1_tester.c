@@ -331,9 +331,7 @@ int main(int argc, char **argv)
     setenv("CALYPSO_BSP_PORT", "16703", 1);
     setenv("CALYPSO_BSP_BIND_ADDR", "127.0.0.1", 1);
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);
-    setenv("CALYPSO_C54X_IRQ_LEVEL", "1", 0);
     setenv("CALYPSO_BSP_STREAM", "1", 0);
-    setenv("CALYPSO_RHEA_DMA_XFER", "1", 0);
     setenv("CALYPSO_REJEU_ENREG", "0", 1);
     qemu_mutex_init(&calypso_pcb_daram_lock);
     dsp = c54x_init();

@@ -40,7 +40,6 @@
 #include "multi.h"
 
 /* ── what the platform would otherwise provide ─────────────────────────── */
-extern int c54x_rapide;      /* calypso_c54x.h : fast path of the core */
 uint32_t g_c54x_exe_fn;      /* non-static: pont.c updates it on every TICK */
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 
@@ -167,10 +166,6 @@ int main(int argc, char **argv)
         trames = rejeu ? 4000 : 100;       /* an explicit --trames is honoured as is */
     }
     verbosite_installer(niveau);
-    { const char *d = getenv("CALYPSO_DEBUG"), *r = getenv("CALYPSO_C54X_RAPIDE");
-      c54x_rapide = (r && *r) ? (*r != '0') : !(d && *d); }
-    /* Pure probes of the core (c54x_internal.h): off by default; -vvvv and above turn them on,
-     * since that is the level at which they are read. */
 
     qemu_mutex_init(&calypso_pcb_daram_lock);
 
@@ -178,13 +173,6 @@ int main(int argc, char **argv)
     static uint16_t api_ram_privee[CALYPSO_API_WORDS];
     uint16_t *api_ram = api_ram_privee;
     C54xState *dsp;
-    if (arm_sock || rejeu) {
-        /* A pending interrupt (IFR&IMR) is taken as soon as INTM drops: real C54x behaviour
-         * (SPRU131 ch.6), not a workaround. */
-        const char *e = getenv("CALYPSO_C54X_IRQ_LEVEL");
-        if (!e) setenv("CALYPSO_C54X_IRQ_LEVEL", "1", 1);
-        else if (!*e) unsetenv("CALYPSO_C54X_IRQ_LEVEL");
-    }
     if (arm_sock) {
         dsp = pont_allouer_dsp();
         if (!dsp) { return 1; }

@@ -287,22 +287,10 @@ static void perf_rt(void)
 
 /* THE BENCH PROFILE OF osmo-operator, WHAT THE c54x_exe PROCESS READS, BY DEFAULT AT EVERY RUN. */
 static const char *const profil_banc[][2] = {
-	{ "CALYPSO_BSP_NB_MARGE", "2" },
-	{ "CALYPSO_NORM_TC", "0" },
-	{ "CALYPSO_C54X_BCTC_NORM", "1" },
-	{ "CALYPSO_C54X_BCD_CARRY", "1" },
-	{ "CALYPSO_C54X_OVM_LOGIQUE", "1" },
-	{ "CALYPSO_MAC", "1" },
-	{ "CALYPSO_C54X_BCD_TC", "1" },
-	{ "CALYPSO_C54X_BC_TC", "1" },
-	{ "CALYPSO_C54X_BCTC_COMBO", "1" },
-	{ "CALYPSO_C54X_BCTC_ETENDU", "1" },
-	{ "CALYPSO_A5", "1" },
 	{ "CALYPSO_VSP", "1" },
 	{ "MONTANT_EFFACE_TASK_RA", "0" },
 	{ "MONTANT_ROM_UL", "1" },
 	{ "MONTANT_ROM_TX", "1" },
-	{ "CALYPSO_RHEA_DMA_XFER", "1" },
 	{ "CALYPSO_PONT_LOCKSTEP", "1" },
 	{ "CALYPSO_BSP_STREAM", "1" },
 	{ "PONT_DONE_TOT", "1" },

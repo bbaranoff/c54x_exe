@@ -805,13 +805,6 @@ static void tx_tsp_publier(const C54xState *dsp, uint32_t fn)
                 for (int k = 0; k < 39; k++) faux += (b.bits[106 + k] != code_best[39 + k]);
                 n_bits_faux += (unsigned)faux;
                 if (faux) { memcpy(b.bits + 106, code_best + 39, 39); n_recodes++; }
-                static int32_t ecart_prec = INT32_MIN; static unsigned n_cal;
-                int32_t ecart = (int32_t)(fn_best - fn);
-                if (ecart == ecart_prec) {
-                    if (calypso_bsp_trx_calage(fn_best, fn) && (++n_cal <= 5 || n_cal % 500 == 0))
-                        printf("  [rom-tx] TRX alignment: SB fn=%u sent at tick %u (fn - tick = %d) -> uplink BSP aligned (%u)\n", fn_best, fn, ecart, n_cal);
-                }
-                ecart_prec = ecart;
             } else n_sans_page++;
             if (n_sb <= 3 || n_sb % 1000 == 0)
                 printf("  [rom-tx] SB re-encoded (SCH prosthesis): %u SB, %u re-encoded, %u without sch page, %.1f wrong bits/SB on average\n",
@@ -988,7 +981,7 @@ void tx_rach_vers_air(uint8_t ra, uint8_t bsic, uint32_t tick)
 /* TRX MODE: PUBLICATION FROM THE EXTCODE PAGE. */
 static void tx_page_publier(const C54xState *dsp, uint32_t tick, int w_page)
 {
-    static int nslots = -1, tx_start = 0; static unsigned n_pub, n_cal; static int32_t ecart_prec = INT32_MIN;
+    static int nslots = -1, tx_start = 0; static unsigned n_pub;
     static const char DUMMY_148[] = "0001111101101110110000010100100111000001001000100000001111100011100010111000101110001010111010010100011001100111001111010011111000100101111101010000";
     static const char *const TSC8[8] = {
         "00100101110000100010010111", "00101101110111100010110111", "01000011101110100100001110",
@@ -1019,15 +1012,6 @@ static void tx_page_publier(const C54xState *dsp, uint32_t tick, int w_page)
             for (int k = 0; k < 39; k++) { bits[3 + k] = code[k]; bits[106 + k] = code[39 + k]; }
             for (int k = 0; k < 64; k++) bits[42 + k] = (uint8_t)(SYNC_SB[k] - '0');
             type = TSP_TX_SB;
-            /* uplink alignment: this SB (GSM fn) left at tick fn_tag; applied when two SBs in a row
-             * agree */
-            uint32_t t1 = ((sch >> 23) & 1) | ((sch >> 7) & 0x1fe) | ((sch & 3) << 9);
-            uint32_t t2 = (sch >> 18) & 0x1f, t3 = (((sch >> 24) & 1) | (((sch >> 16) & 3) << 1)) * 10 + 1;
-            uint32_t fnsb = 51 * 26 * t1 + 51 * ((t3 + 26 - t2) % 26) + t3;
-            int32_t ecart = (int32_t)(fnsb - fn_tag);
-            if (ecart == ecart_prec && calypso_bsp_trx_calage(fnsb, tick) && (++n_cal <= 3 || n_cal % 500 == 0))
-                printf("  [rom-tx] TRX alignment (page): SB fn=%u sent at tick %u (fn - tick = %d) -> uplink BSP aligned (%u)\n", fnsb, fn_tag, ecart, n_cal);
-            ecart_prec = ecart;
             break; }
         case 3: for (int k = 0; k < 148; k++) bits[k] = (uint8_t)(DUMMY_148[k] - '0'); type = TSP_TX_DUMMY; break;
         case 5: {                                                                  /* NB: 116 bits + TSC */
@@ -2079,7 +2063,6 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                 {
                     int w_page = (api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2] & B_GSM_PAGE) ? 1 : 0;
                     if (trx_page_mode()) tx_page_publier(dsp, m.a, w_page);
-                    calypso_bsp_trx_ul_prothese(dsp->data, m.a, w_page);
                 }
                 apm_jamais_nul(api_ram);
                 envoyer(fd, PONT_DONE, drapeaux & ~PONT_DONE_API_IRQ, ninsn);

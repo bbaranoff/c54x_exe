@@ -26,7 +26,6 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(L1DSP)/c54x_mem.c \
        $(L1DSP)/c54x_irq.c \
        $(L1DSP)/calypso_bsp.c \
-       $(L1DSP)/calypso_mailbox.c \
        $(L1DSP)/calypso_fbsb.c \
        $(L1DSP)/calypso_rhea_dma.c \
        $(L1DSP)/calypso_rif.c \
@@ -36,8 +35,7 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(CAL)/calypso_xio.c \
        $(CAL)/calypso_iota.c \
        $(CAL)/calypso_trf6151.c \
-       $(CAL)/calypso_debug.c \
-       $(CAL)/calypso_invariants.c
+       $(CAL)/calypso_debug.c
 
 all: c54x_exe dspcon tic54x-tools
 
@@ -113,17 +111,15 @@ isa_test: tools/isa_test.c src/pcb-minimal.c $(COEUR) tools/isa_tests.txt
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tools/isa_test.c src/pcb-minimal.c $(COEUR) $(LDLIBS)
 
 # layer1_tester: addresses and functions of the layer1 <-> ROM interface, map
-# docs/carte-memoire.md. Does NOT rebuild c54x_exe. The core is linked WITHOUT
-# calypso_mailbox.c: tools/layer1_tester.c provides calypso_mbx_evt, the hook
-# of every DSP access; fopen/open/socket/sendto are wrapped (nothing is
-# written outside the output file, no socket).
+# docs/carte-memoire.md. The core is built with -DCALYPSO_MBX: tools/layer1_tester.c
+# provides calypso_mbx_evt, the hook of every DSP access (empty in every other build);
+# fopen/open/socket/sendto are wrapped (nothing written outside the output file, no socket).
 #   make layer1_tester && python3 tools/layer1_tester.py [--rejeu FILE] [--md docs/carte-memoire.md]
 #   make api_carte [REJEU=FILE]         (alias: regenerates docs/carte-memoire.md)
-L1T_COEUR := $(filter-out $(L1DSP)/calypso_mailbox.c,$(COEUR))
 L1T_WRAP  := -Wl,--wrap=fopen,--wrap=open,--wrap=socket,--wrap=sendto,--wrap=calypso_a5_portw,--wrap=calypso_a5_portr
 REJEU     ?=
-tools/layer1_tester: tools/layer1_tester.c src/pcb-minimal.c $(L1T_COEUR) $(HDR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tools/layer1_tester.c src/pcb-minimal.c $(L1T_COEUR) $(LDLIBS) $(L1T_WRAP)
+tools/layer1_tester: tools/layer1_tester.c src/pcb-minimal.c $(COEUR) $(HDR)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -DCALYPSO_MBX -o $@ tools/layer1_tester.c src/pcb-minimal.c $(COEUR) $(LDLIBS) $(L1T_WRAP)
 
 layer1_tester: tools/layer1_tester
 

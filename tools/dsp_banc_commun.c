@@ -32,7 +32,6 @@ uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 QemuMutex calypso_pcb_daram_lock;
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
 { (void)addr; if (!wr) memset(buf, 0, len); }
-extern int c54x_rapide;
 
 /* ---- state ---------------------------------------------------------------- */
 struct banc_dsp_api dsp_api;
@@ -141,16 +140,9 @@ static void pages(void)
 
 int banc_init(void)
 {
-    setenv("CALYPSO_BSP_REPLAY_FILE", "/dev/null", 1);
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);
     setenv("CALYPSO_REJEU_ENREG", "0", 1);
-    setenv("CALYPSO_MAILBOX", "0", 1);
-    /* Pending interrupt taken as soon as INTM drops: C54x behaviour (SPRU131 ch. */
-    setenv("CALYPSO_C54X_IRQ_LEVEL", "1", 0);
-    setenv("CALYPSO_A5_RECALE", "0", 0);
     qemu_mutex_init(&calypso_pcb_daram_lock);
-    { const char *d = getenv("CALYPSO_DEBUG"), *r = getenv("CALYPSO_C54X_RAPIDE");
-      c54x_rapide = (r && *r) ? (*r != '0') : !(d && *d); }
     banc_dsp = c54x_init();
     if (!banc_dsp) { fprintf(stderr, "c54x_init a echoue\n"); return -1; }
     banc_api = &banc_dsp->data[C54X_API_BASE];

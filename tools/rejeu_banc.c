@@ -25,7 +25,6 @@
 #include <osmocom/gsm/a5.h>
 
 uint32_t g_c54x_exe_fn;
-extern int c54x_rapide;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 QemuMutex calypso_pcb_daram_lock;
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
@@ -365,12 +364,8 @@ int main(int argc, char **argv)
     setenv("CALYPSO_BSP_PORT", "16703", 1);
     setenv("CALYPSO_BSP_BIND_ADDR", "127.0.0.1", 1);
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);
-    setenv("CALYPSO_C54X_IRQ_LEVEL", "1", 0);
     setenv("CALYPSO_BSP_STREAM", "1", 0);
-    setenv("CALYPSO_RHEA_DMA_XFER", "1", 0);
     setenv("CALYPSO_REJEU_ENREG", "0", 1);
-    const char *rapide = getenv("CALYPSO_C54X_RAPIDE");
-    if (rapide && *rapide) c54x_rapide = *rapide != '0';
     qemu_mutex_init(&calypso_pcb_daram_lock);
     dsp = c54x_init();
     api = &dsp->data[0x800];
