@@ -150,16 +150,19 @@ l1rom/test-rach: l1rom/test-rach.c l1rom/l1-rom.c l1rom/l1-rom.h
 clean:
 	rm -f c54x_exe dspcon isa_test tools/layer1_tester dsp_tester l1rom/test-rach
 
-# [2026-12-06] make install: dspcon and c54x_exe as commands, in $(BINDIR) (/usr/local/bin).
-# Links to this tree, not copies: a later `make` is seen at once. dspcon finds
-# c54x_exe next to its real file (/proc/self/exe), so through the link too.
+# make install: dspcon and c54x_exe as commands, in $(BINDIR) (/usr/local/bin), where the bench takes
+# them (run.sh, bench.env: /usr/local/bin then /usr/bin, never this tree). [2026-12-10] Copies, not
+# links to this tree: a `make` here no longer changes the bench under its feet. Each file is written
+# next to its target then renamed, so a running c54x_exe keeps its old file and the next start gets
+# the new one. dspcon finds c54x_exe next to its real file (/proc/self/exe): both go together.
 #   make install [BINDIR=...]       make uninstall
 PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 install: c54x_exe dspcon
 	install -d $(DESTDIR)$(BINDIR)
-	ln -sfn $(CURDIR)/dspcon   $(DESTDIR)$(BINDIR)/dspcon
-	ln -sfn $(CURDIR)/c54x_exe $(DESTDIR)$(BINDIR)/c54x_exe
+	for b in c54x_exe dspcon; do \
+	  install -m755 $$b $(DESTDIR)$(BINDIR)/.$$b.new && mv -f $(DESTDIR)$(BINDIR)/.$$b.new $(DESTDIR)$(BINDIR)/$$b || exit 1; \
+	done
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/dspcon $(DESTDIR)$(BINDIR)/c54x_exe

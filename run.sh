@@ -129,12 +129,24 @@ AIR_PY="${AIR_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/air.
 # voice port of the bench without RF - the arguments of each instance are computed there, once.
 NORF="${NORF:-$(command -v norf || echo "${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/norf.py")}"
 QOSMO="${QOSMO:-/opt/GSM/qosmo}"
-QEMU="${QEMU:-$QOSMO/build/qemu-system-arm}"
+# [2026-12-10] THE BINARIES ARE THE SYSTEM'S: /usr/local/bin (make install, local builds), then /usr/bin
+# (packages), never a source tree. QEMU alone may also sit next to qosmocon (package install,
+# /opt/GSM/qemu-install/bin). QEMU=, QOSMOCON=, DSPCON=, C54X_BIN= still win.
+bin_banc() {
+    local d
+    for d in /usr/local/bin /usr/bin; do [ -x "$d/$1" ] && { printf '%s/%s' "$d" "$1"; return 0; }; done
+    printf '/usr/local/bin/%s' "$1"
+}
 # [2026-12-04] THE TWO LAUNCHERS. dspcon (this repository, src/dspcon.c): c54x_exe on the mask-ROM,
 # served on DSP_SOCK. qosmocon (qosmo, tools/qosmocon): qemu-system-arm -M calypso joined to that
 # socket (CALYPSO_DSP_EXTERN) AND the romload of the firmware - osmocon's options and sockets.
-DSPCON="${DSPCON:-$HERE/dspcon}"
-QOSMOCON="${QOSMOCON:-$QOSMO/build/tools/qosmocon/qosmocon}"
+DSPCON="${DSPCON:-$(bin_banc dspcon)}"
+C54X_BIN="${C54X_BIN:-$(bin_banc c54x_exe)}"
+QOSMOCON="${QOSMOCON:-$(bin_banc qosmocon)}"
+if [ -z "${QEMU:-}" ]; then
+    QEMU="$(bin_banc qemu-system-arm)"
+    [ -x "$QEMU" ] || QEMU="$(dirname "$(readlink -f "$QOSMOCON")")/qemu-system-arm"
+fi
 # Firmware: the original layer1.highram, unmodified. FIRMWARE_ELF=... for another binary.
 _FW=/opt/GSM/firmware/board/compal_e88
 # OSMO_TRX=1: trx.highram firmware (the Calypso transmits the BTS), host app transceiver.
@@ -458,14 +470,14 @@ etape1() {   # the DSP (dsp setup only)
     renice_autres
     [ "$MODE" = dsp ] || { dire "1. (grgsm setup: no c54x_exe, layer 1 is inside QEMU)"; return; }
     vivant dsp && { dire "1. dspcon already running (pid $(pid_de dsp))"; return; }
-    { [ -x "$HERE/c54x_exe" ] && [ -x "$DSPCON" ]; } || make -C "$HERE" c54x_exe dspcon >/dev/null || rater "make c54x_exe dspcon"
+    { [ -x "$C54X_BIN" ] && [ -x "$DSPCON" ]; } || rater "c54x_exe / dspcon missing: $C54X_BIN, $DSPCON (make install in $HERE)"
     rm -f "$DSP_SHM" "$DSP_SOCK"
     # The TCH announcement of a dead session (pont/dsp/tch.py) must not be
     # read again by montant.c at startup.
     rm -f /dev/shm/calypso_tch_cfg
     # Wait (at most 40 ms) for a frame the BTS delivers late rather than
     # playing it as an erasure (calypso_bsp.c, bsp_attendre_trame).
-    ( cd "$HERE" && bruit_env_dsp && CALYPSO_IQDUMP_FCCH=1 CALYPSO_BSP_ATTENTE_MS="${CALYPSO_BSP_ATTENTE_MS:-40}" exec ${PRIO_DSP[@]+"${PRIO_DSP[@]}"} "$DSPCON" -b "${C54X_BIN:-./c54x_exe}" -s "$DSP_SOCK" -- --insns "$INSNS" --iq "$IQ" --amp "$AMP" $VERB ) > "$RUNDIR/dsp.log" 2>&1 &
+    ( cd "$HERE" && bruit_env_dsp && CALYPSO_IQDUMP_FCCH=1 CALYPSO_BSP_ATTENTE_MS="${CALYPSO_BSP_ATTENTE_MS:-40}" exec ${PRIO_DSP[@]+"${PRIO_DSP[@]}"} "$DSPCON" -b "$C54X_BIN" -s "$DSP_SOCK" -- --insns "$INSNS" --iq "$IQ" --amp "$AMP" $VERB ) > "$RUNDIR/dsp.log" 2>&1 &
     echo $! > "$RUNDIR/dsp.pid"
     attendre 5 test -S "$DSP_SOCK" || rater "c54x_exe did not open $DSP_SOCK (see $RUNDIR/dsp.log)"
     # shm at 0666: the umask lowers c54x_exe's 0666 request to 0644, which prevents a harvard.sh
@@ -476,8 +488,8 @@ etape1() {   # the DSP (dsp setup only)
 
 etape2() {   # the ARM
     vivant qemu && { dire "2. QEMU already running (pid $(pid_de qemu))"; return; }
-    [ -x "$QEMU" ] || rater "QEMU missing: $QEMU (ninja -C $QOSMO/build)"
-    [ -x "$QOSMOCON" ] || rater "qosmocon missing: $QOSMOCON (ninja -C $QOSMO/build qosmocon)"
+    [ -x "$QEMU" ] || rater "QEMU missing: $QEMU (/usr/local/bin or /usr/bin)"
+    [ -x "$QOSMOCON" ] || rater "qosmocon missing: $QOSMOCON (/usr/local/bin or /usr/bin)"
     [ -r "$FIRMWARE_ELF" ] || rater "firmware missing: $FIRMWARE_ELF"
     local extern=""
     if [ "$MODE" = dsp ]; then [ -S "$DSP_SOCK" ] || rater "the DSP is not running (step 1 first)"; extern="$DSP_SOCK"; fi
