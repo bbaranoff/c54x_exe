@@ -769,7 +769,8 @@ dma_fin:
 ;  5. Viterbi du code convolutif (78 -> 39 bits, depart et arrivee a l'etat 0), CRC de 10 bits
 ;     g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, reste inverse.
 ;  6. a_sch et a_serv_demod dans la page R de la commande. TOA : rang de la fenetre de canal
-;     (a 2 symboles pres). PM : poids fort de l'energie du canal, non calibre. ANGLE : 0, non
+;     + 2, soit le debut du burst + 2 comme la ROM TI (23 pour un SCH cale : le firmware retire 23,
+;     et un TOA plus petit lui fait ajouter une trame a son horloge, prim_fbsb.c). PM : poids fort de l'energie du canal, non calibre. ANGLE : 0, non
 ;     mesure. SNR : 4000h, non mesure.
 sb_armer:
         ST      #02FCh, *(V_XR)         ; ALGTH : 764 octets = 191 echantillons complexes
@@ -955,6 +956,7 @@ sb_crc_ok:
         NOP
         NOP
         LD      *(V_M0), A
+        ADD     #2, A                   ; convention de la ROM TI : debut du burst + 2 (23 cale)
         STL     A, *AR4+                ; a_serv_demod : TOA
         LD      *(V_BEST), A
         STL     A, *AR4+                ; PM (non calibre)

@@ -404,7 +404,21 @@ static int t_fbsb(void)
         if (!g_sb[a].crc_ok) { det("SB essai %d : CRC KO\n", a); continue; }
         uint32_t fn_dec; uint8_t bsic = decode_sb(g_sb[a].sb, &fn_dec);
         det("SB essai %d : CRC ok BSIC=%u fn=%u (vise %u, SCH de la cellule %u) TOA=%d\n", a, bsic, fn_dec, s_vise, s_cell, g_sb[a].toa);
-        if (bsic == banc_bsic && fn_dec == s_cell) { det("acquisition complete FB0/FB1/SB : BSIC %u, horloge %u", bsic, fn_dec); return V_PASS; }
+        if (bsic == banc_bsic && fn_dec == s_cell) {
+            /* THE TOA OF THE SB, AS THE FIRMWARE USES IT (prim_fbsb.c l1s_sbdet_resp): toa -= 23,
+             * qbits = toa * 4; qbits < 0 adds a frame to fn_offset (> QBITS_PER_TDMA removes one)
+             * and synchronize_tdma() moves the TPU by almost a whole frame. Measured on the bench
+             * (2026-12-10): the free ROM gave 21 where the TI ROM gives 23 for the same SCH, the
+             * firmware answered qbits=4992 and its clock ran one frame ahead of the BTS: every
+             * normal burst of a block got the frame before (b0 the SCH), FIRE KO on every BCCH. */
+            int q = (g_sb[a].toa - 23) * 4, saut = q < 0 ? 1 : q > 5000 ? -1 : 0;   /* QBITS_PER_TDMA */
+            if (saut) {
+                det("acquisition : TOA du SB %d -> qbits %d, le firmware decale son horloge de %+d trame", g_sb[a].toa, q, saut);
+                return V_FAIL;
+            }
+            det("acquisition complete FB0/FB1/SB : BSIC %u, horloge %u, qbits %d", bsic, fn_dec, q);
+            return V_PASS;
+        }
     }
     det("SB non decode apres FB1 (SCH vise %u)", s_vise);
     return V_FAIL;
