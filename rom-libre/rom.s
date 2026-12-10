@@ -191,7 +191,8 @@ debut:
         ST      #TX_IB_B, *(V_TX_PREV)
         ST      #0, *(V_H_CUR)
         ST      #0, *(V_H_PREV)
-        STM     #IMR_TRAME | IMR_DMA, IMR   ; IT trame et fin de DMA2
+        CALL    voc_init                ; vocodeur FR (vocodeur.s)
+        STM     #IMR_TRAME | IMR_DMA | IMR_VSP, IMR ; IT trame, fin de DMA2, port voix (vocodeur.s)
         RSBX    INTM
 boucle:
         IDLE    1
@@ -761,9 +762,17 @@ tu_ent_p:
         BANZ    tu_ent, *AR4-
         B       tu_burst
 tu_vide:
-        ; pas de trame de l'ARM pour ce bloc (le mobile n'en avait pas : l1s ne pose pas B_BLUD,
-        ; la ROM TI code alors sa propre trame) : trame de silence, pour que le bloc reste un mot
-        ; de code que la BTS decode (un bloc vide donnait des bursts nuls, identiques, perdus)
+        ; pas de trame de l'ARM pour ce bloc (l1s ne pose pas B_BLUD) : le micro code ici
+        ; (vocodeur.s, mode l1phy), sauf si l'ARM a coupe le codeur (B_MUTE_VOCODEC_UL, mode
+        ; gapk : le mobile n'avait pas de trame) ; alors trame de silence, pour que le bloc reste
+        ; un mot de code que la BTS decode (un bloc vide donnait des bursts nuls, identiques, perdus)
+        LD      *(NDB_TCH_MODE), A
+        AND     #B_MUTE_UL, A
+        BC      tu_sil, ANEQ
+        CALL    voc_ul
+        CALL    parole_ul
+        B       tu_ilv
+tu_sil:
         STM     #TCH_SIL, AR2
         RPT     #16
         MVPD    tab_sil, *AR2+
@@ -975,6 +984,7 @@ pd_s2:
         STM     #TCH_S_DL, AR2
         LD      #272, A
         CALL    paquets16
+        CALL    voc_dl                  ; et le haut-parleur (vocodeur.s)
         B       dma_fin
 
 ; ---------------------------------------------------------------------------------------------
@@ -2255,6 +2265,11 @@ nbv1_15:
         CALL    sbv_remontee
         LD      *(V_PAROLE), A
         BC      parole_dl, ANEQ
+        LD      *(V_NB_TACHE), A        ; TCH/F vole par le FACCH : trame mauvaise au haut-parleur
+        SUB     #TCHT_DSP_TASK, A
+        BC      nb_pas_fac, ANEQ
+        CALL    voc_fac
+nb_pas_fac:
         ; FIRE : division de u(0..223) par g ; le reste, ajoute a la parite recue, vaut 40 uns
         STM     #SB_SEG, AR2
         STM     #V_U, AR3
@@ -2794,6 +2809,12 @@ tab_sb:
         .word   1,1,0FFFFh,1,0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
         .word   1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh
 ; sequences d'entrainement des NB (05.02 5.2.3), bits 5..20 des 26, en +1 (bit 0) / -1 (bit 1)
+; retour des appels directs de tools/vocodeur_test (une routine de la ROM appelee seule)
+vt_retour:
+        B       vt_retour
+
+        .include "vocodeur.s"
+
 ; trame de silence FR (06.10 / 06.11 tableau 1 : LAR 42 39 21 10 9 4 3 2, par sous-trame Nc 40,
 ; bc 0, Mc 1, xmaxc 0 : excitation nulle), dans l'ordre TI de a_du_1 (d(0..181), 4 bits nuls,
 ; d(182..259), 05.03 tableau 2)
@@ -2845,7 +2866,16 @@ attente:
         B       chargeur                ; 0 : RESET
         NOP
         NOP
-        .loop   27                      ; 1 a 27 : NMI, SINT17..30, INT0..3, TINT, ... : retour
+        .loop   19                      ; 1 a 19 : NMI, SINT17..30, INT0..3, ... : retour
+        RETE
+        NOP
+        NOP
+        NOP
+        .endloop
+        B       it_vsp                  ; 20 : port voix (VSP), un echantillon a 8 kHz
+        NOP
+        NOP
+        .loop   7                       ; 21 a 27 : retour
         RETE
         NOP
         NOP

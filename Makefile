@@ -140,7 +140,11 @@ OSMOBB  ?= /opt/GSM/osmocom-bb/src/target/firmware
 BANC_CPPFLAGS := -idirafter $(OSMOBB)/include/calypso -idirafter $(OSMOBB)/calypso
 BANC    := tools/dsp_banc_commun.c src/pcb-minimal.c src/verbosite.c
 dsp_tester: tools/dsp_tester.c $(BANC) tools/dsp_banc_commun.h l1rom/l1-rom.c l1rom/l1-rom.h $(COEUR) $(HDR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc -Il1rom $(BANC_CPPFLAGS) -o $@ tools/dsp_tester.c l1rom/l1-rom.c $(BANC) $(COEUR) $(LDLIBS)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc -Il1rom $(BANC_CPPFLAGS) -o $@ tools/dsp_tester.c l1rom/l1-rom.c $(BANC) $(COEUR) $(LDLIBS) -lgsm
+
+# vocodeur_test: the free ROM's FR codec (rom-libre/vocodeur.s) against libgsm, routine by routine
+vocodeur_test: tools/vocodeur_test.c $(BANC) $(COEUR) $(HDR)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc $(BANC_CPPFLAGS) -o $@ tools/vocodeur_test.c $(BANC) $(COEUR) $(LDLIBS) -lgsm
 
 # l1rom/ : free rewrite of the ROM's L1 tasks (written from GSM 05.02/05.03 and the API RAM
 # contract, checked against the ROM as a black box by dsp_tester rach-c).

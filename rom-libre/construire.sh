@@ -15,7 +15,7 @@ B=$ICI/../build-tic54x
 OUT=${1:-$ICI/images}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-"$B/gas/as-new" -o "$T/rom.o" "$ICI/rom.s"
+"$B/gas/as-new" -I "$ICI" -o "$T/rom.o" "$ICI/rom.s"
 # The .vect section is linked at 6F80h (below .text) then placed at FF80h: ld 2.42 checks the end of a tic54x
 # section in octets, and refuses FF80h + 128 words. The vectors hold no reference to themselves.
 "$B/ld-build/ld/ld-new" -T "$ICI/rom.ld" -o "$T/rom.out" "$T/rom.o"
@@ -36,5 +36,6 @@ open(os.path.join(out, "calypso_dsp.PDROM.bin"), "wb").write(image(0x2000, [(0, 
 for n in ("PROM1", "PROM2", "PROM3", "DROM"):
     open(os.path.join(out, "calypso_dsp.%s.bin" % n), "wb").write(b"")
 PY
+"$B/binutils/nm-new" "$T/rom.out" | sort > "$OUT/rom.sym"   # symbols, for tools/vocodeur_test
 (cd "$OUT" && sha256sum calypso_dsp.*.bin > SHA256SUMS)
 echo "ROM libre : $OUT"

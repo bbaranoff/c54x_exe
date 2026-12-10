@@ -47,6 +47,7 @@
 #include "verbosite.h"
 #include <osmocom/core/bits.h>
 #include <osmocom/coding/gsm0503_coding.h>
+#include <gsm.h>
 #include <osmocom/gsm/a5.h>
 #include <osmocom/codec/codec.h>
 
@@ -985,7 +986,7 @@ static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5
 #include <osmocom/codec/codec.h>
 #define TCH_ATT_MAX 512
 static struct {
-    int mode, facch, parole, efr, trou;
+    int mode, facch, parole, efr, trou, l1phy;
     uint32_t n_sacch;
     uint32_t k, base, n_blocs, sacch_k;
     bool sync;
@@ -1049,6 +1050,11 @@ static int tch_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
             info[0] = (1 << B_BLUD); info[1] = 0; info[2] = 0;
             dsp_memcpy_to_api(&info[3], v, 23, 0);
             memcpy(data, v, 23); len = 23;
+        } else if (g_tch.l1phy) {
+            /* tx-l1phy: io-handler l1phy, the mobile sends no frame; the ROM codes the microphone */
+            dsp_api.ndb->d_tch_mode &= ~B_PLAY_UL;
+            g_tch.k++;
+            goto suite;
         } else if (g_tch.trou && g_tch.k % 3 == 1) {
             /* tx-tch-trou: the mobile has no frame for this block. l1s (prim_tch.c) then clears
              * B_PLAY_UL and leaves a_du_1 without B_BLUD; the block on air must still be a speech
@@ -1085,6 +1091,7 @@ static int tch_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
         }
         g_tch.k++;
     }
+suite:
     dsp_load_tch_param(&banc_suivant, (uint8_t)g_tch.mode, TCH_F, 0, 0, g_tch.sync, 0);
     g_tch.sync = false;
     dsp_load_rx_task(TCHT_DSP_TASK, 0, banc_bsic & 7);
@@ -1123,6 +1130,7 @@ static const struct tdma_sched_item tch_a_set[] = {
     SCHED_ITEM(tch_resp, 0, 0, -4), SCHED_END_FRAME(), SCHED_END_SET()
 };
 static uint32_t g_tch_dernier_ul;
+static void l1phy_ul_fin(uint32_t fn, const struct banc_ul_burst *u);
 static void tch_fin(uint32_t fn)
 {
     const struct banc_ul_burst *u = NULL;
@@ -1131,6 +1139,7 @@ static void tch_fin(uint32_t fn)
         if (d->fn == fn) u = d;
     }
     g_tch_dernier_ul = (uint32_t)banc_n_ul;
+    if (g_tch.l1phy) l1phy_ul_fin(fn, u);
     for (unsigned i = 0; i < TCH_ATT_MAX && i < g_tch.n_att; i++) {
         if (g_tch.att[i].fn != fn % 2715648u) continue;
         char q = g_tch.att[i].quoi;
@@ -1182,9 +1191,13 @@ static void sacch_entree(FILE *f, uint32_t k, const uint8_t l2[23])
 }
 static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch, const char *nom, const char *quoi)
 {
-    int trou = g_tch.trou;
+    int trou = g_tch.trou, l1phy = g_tch.l1phy;
     memset(&g_tch, 0, sizeof g_tch);
-    g_tch.trou = trou;
+    g_tch.trou = trou; g_tch.l1phy = l1phy;
+    /* l1s (prim_tch.c:101-111) lifts the vocoder mutes in l1phy mode (audio_mode microphone +
+     * loudspeaker) and sets them when the mobile carries the frames (gapk: TRAFFIC_REQ/IND) */
+    if (l1phy) dsp_api.ndb->d_tch_mode &= ~(B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL);
+    else dsp_api.ndb->d_tch_mode |= B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL;
     g_tch.mode = mode; g_tch.facch = facch; g_tch.parole = !facch; g_tch.n_blocs = n_blocs;
     g_tch.efr = mode == TCH_EFR_MODE; g_tch.n_sacch = n_sacch;
     g_tch.base = facch ? 3000u : 0u; g_tch.sync = true;
@@ -1203,9 +1216,10 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
     banc_mframe_vider();
     banc_crochet_fin = NULL;
     banc_sur_tch = false;
-    dsp_api.ndb->d_tch_mode &= ~B_PLAY_UL;
+    dsp_api.ndb->d_tch_mode &= ~(B_PLAY_UL | B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL);
     banc_courir(8);
     if (g_tch.vf) fclose(g_tch.vf);
+    if (g_tch.l1phy) return V_PASS;     /* judged by t_tx_l1phy */
     det("%s : %u blocs charges ; bursts %s identiques : %u/%u (%u non emis) ; SACCH/TF : %u/%u bursts identiques a gsm0503_xcch_encode (%u non emis)",
         quoi, g_tch.k, facch ? "FACCH" : "parole", g_tch.ok, g_tch.n, g_tch.non_emis, g_tch.ok_s, g_tch.n_s, g_tch.non_emis_s);
     det(" ; burst final dans le script TSP : %u/%u", g_tch.tsp_ok, g_tch.tsp_n);
@@ -1225,12 +1239,12 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
  * a_cd after SACCH burst 3 (l1s_tch_resp, l1s_tch_a_resp). The first command sets b_sync_tch_dl/ul
  * (l1s.tch_sync): without it the TI ROM never fills a_fd. The first two FACCH blocks and the first SACCH block of the run are not
  * counted (they began before the run). */
-static struct { uint32_t q0, s0; bool parti; int parole, a5; uint8_t kc[8]; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s, n_p, ok_p, ko_p;
+static struct { uint32_t q0, s0; bool parti; int parole, a5, l1phy; uint8_t kc[8]; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s, n_p, ok_p, ko_p;
                 char premier[400]; FILE *vf; } g_rxt;
 static void ti_vers_fr(const uint8_t ti[33], uint8_t fr[33]);
 /* rx-tch-fr: block q is a FACCH/F if q % 5 == 0, else FR speech, canonical TS 101 318 (0xd + 260
  * bits of vecteur(32000 + q)) */
-static bool rxt_facch(uint32_t q) { return !g_rxt.parole || q % 5 == 0; }
+static bool rxt_facch(uint32_t q) { return !g_rxt.parole || (!g_rxt.l1phy && q % 5 == 0); }
 static int rxt_bloc(uint32_t q, uint8_t *d)
 {
     if (rxt_facch(q)) { vecteur(30000u + q, d, 23); return 23; }
@@ -1376,12 +1390,17 @@ static const struct tdma_sched_item rxt_a_set[] = {
     SCHED_ITEM_DT(rxt_a_cmd, 0, 0, 0), SCHED_END_FRAME(), SCHED_END_FRAME(),
     SCHED_ITEM(rxt_a_resp, 0, 0, -4), SCHED_END_FRAME(), SCHED_END_SET()
 };
+static void vsp_trame(uint32_t fn);
 static int rx_tch(int parole, int a5)
 {
+    int l1phy = g_rxt.l1phy;
     memset(&g_rxt, 0, sizeof g_rxt);
-    g_rxt.parole = parole; g_rxt.a5 = a5;
+    g_rxt.parole = parole; g_rxt.a5 = a5; g_rxt.l1phy = l1phy;
+    if (l1phy) dsp_api.ndb->d_tch_mode &= ~(B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL);   /* as tch_vecteurs */
+    else dsp_api.ndb->d_tch_mode |= B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL;
+    if (l1phy) banc_crochet_fin = vsp_trame;
     if (a5) { static const uint8_t kc[8] = { 0x1f, 0x2e, 0x3d, 0x4c, 0x5b, 0x6a, 0x79, 0x88 }; memcpy(g_rxt.kc, kc, 8); dsp_load_ciph_param(1, g_rxt.kc); }
-    g_rxt.vf = vec_fichier(a5 ? "rx-a5" : parole ? "rx-tch-fr" : "rx-facch");
+    g_rxt.vf = vec_fichier(l1phy ? "rx-l1phy-trames" : a5 ? "rx-a5" : parole ? "rx-tch-fr" : "rx-facch");
     if (g_rxt.vf) fprintf(g_rxt.vf, "# <facch|sacch> vecteur(k) fn_burst_final mot0 l2_rom(a_fd|a_cd) l2_attendu\n");
     banc_source = tch_cellule;
     banc_sur_tch = true;
@@ -1389,7 +1408,10 @@ static int rx_tch(int parole, int a5)
     banc_mframe_ajouter(rxt_a_set, 26, 12, 0);
     uint32_t lim = banc_fn() + 1200u;
     unsigned n_facch = parole ? 42 : 208;
-    while (banc_fn() < lim && (g_rxt.n < n_facch || g_rxt.n_s < 8)) banc_trame();
+    if (l1phy) { n_facch = 0; lim = banc_fn() + 1000u; }
+    while (banc_fn() < lim && (g_rxt.n < n_facch || g_rxt.n_s < 8 || (l1phy && g_rxt.n_p < 200))) banc_trame();
+    banc_crochet_fin = NULL;
+    dsp_api.ndb->d_tch_mode &= ~(B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL);
     banc_mframe_vider();
     banc_sur_tch = false;
     banc_source = banc_cellule;
@@ -1405,6 +1427,254 @@ static int rx_tch(int parole, int a5)
     if (g_rxt.premier[0]) det("\n1er echec : %s", g_rxt.premier);
     return (g_rxt.n >= n_facch && g_rxt.ok == g_rxt.n && g_rxt.n_s >= 8 && g_rxt.ok_s == g_rxt.n_s &&
             (!parole || (g_rxt.n_p >= 160 && g_rxt.ok_p == g_rxt.n_p))) ? V_PASS : V_FAIL;
+}
+
+/* ===================================================================== */
+/*  l1phy speech path: the ROM's own FR codec on the voice port (VSP)      */
+/* ===================================================================== */
+/* vsp_trame: what calypso_vsp_trame (qosmo calypso_vsp.c) does after each frame: 960 samples
+ * per 26 frames; for each one, if the ROM armed the port (IMR bit 4, SPC & C0h), DRR = the
+ * microphone sample, IT 20, at most 400 instructions, DXR read back. The microphone is a
+ * synthetic voice (fixed, a function of the sample index); every sample given and every DXR
+ * read is kept. */
+/* the free ROM's symbols (rom.sym, written by rom-libre/construire.sh next to the images): the
+ * l1phy tests read its rings and its decoded parameters there. A ROM without rom.sym (the TI ROM)
+ * does not expose them: those tests fail on it. */
+static uint32_t sym_rom(const char *nom)
+{
+    char c[1024], l[256];
+    snprintf(c, sizeof c, "%s/rom.sym", banc_cfg.rom_dir);
+    FILE *f = fopen(c, "r");
+    if (!f) return 0xffffffffu;
+    uint32_t r = 0xffffffffu;
+    while (fgets(l, sizeof l, f)) {
+        unsigned a; char t, n[64];
+        if (sscanf(l, "%x %c %63s", &a, &t, n) == 3 && !strcmp(n, nom)) { r = a; break; }
+    }
+    fclose(f);
+    return r;
+}
+static struct { uint32_t ulw, ulr, dlw, bfi, par; bool ok; } g_vs;
+static bool vs_charger(void)
+{
+    g_vs.ulw = sym_rom("V_ULW"); g_vs.ulr = sym_rom("V_ULR"); g_vs.dlw = sym_rom("V_DLW");
+    g_vs.bfi = sym_rom("V_BFI"); g_vs.par = sym_rom("D_PAR");
+    g_vs.ok = g_vs.ulw < 0x10000 && g_vs.ulr < 0x10000 && g_vs.dlw < 0x10000 && g_vs.bfi < 0x10000 && g_vs.par < 0x10000;
+    if (!g_vs.ok) det("%s/rom.sym : V_ULW, V_ULR, V_DLW, V_BFI, D_PAR introuvables (la ROM n'expose pas le chemin l1phy de vocodeur.s) ; ", banc_cfg.rom_dir);
+    return g_vs.ok;
+}
+#define VSP_HIST (1 << 18)
+static struct { uint32_t reste; uint32_t w; unsigned desarme; int16_t mic[VSP_HIST]; int16_t dxr[VSP_HIST]; uint32_t n_dxr; void (*crochet)(void); } g_vsp;
+static int16_t vsp_micro(uint32_t i)
+{
+    double t = i / 8000.0, f0 = 120 + 50 * sin(2 * M_PI * 0.9 * t), v = 0;
+    static double ph; static uint32_t dernier = 0xffffffffu;
+    if (i != dernier + 1) ph = 0;
+    dernier = i;
+    ph += 2 * M_PI * f0 / 8000.0;
+    for (int h = 1; h <= 10; h++) v += sin(h * ph) / h;
+    uint32_t x = i * 2654435761u; x ^= x >> 13; x *= 0x5bd1e995u; x ^= x >> 15;
+    v = v * (0.55 + 0.45 * sin(2 * M_PI * 1.7 * t)) * 11000 + (int)(x % 1601) - 800;
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+static void vsp_trame(uint32_t fn)
+{
+    (void)fn;
+    C54xState *d = banc_dsp;
+    if (g_vsp.crochet) g_vsp.crochet();
+    g_vsp.reste += 960;
+    unsigned n = g_vsp.reste / 26;
+    g_vsp.reste %= 26;
+    for (unsigned i = 0; i < n; i++) {
+        if (!((d->imr & (1u << 4)) && (d->data[0x22] & 0xC0) == 0xC0)) { g_vsp.desarme++; continue; }
+        int16_t e = vsp_micro(g_vsp.w);
+        g_vsp.mic[g_vsp.w % VSP_HIST] = e;
+        g_vsp.w++;
+        d->data[0x20] = (uint16_t)e;
+        c54x_interrupt_ex(d, 20, 4);
+        if (d->idle && (d->ifr & d->imr) && !(d->st1 & 0x800)) d->idle = false;
+        if (!d->idle) c54x_run(d, 400);
+        if (g_vsp.n_dxr < VSP_HIST) g_vsp.dxr[g_vsp.n_dxr++] = (int16_t)d->data[0x21];
+    }
+}
+
+/* tx-l1phy: TCH/F speech, the mobile in l1phy mode (no frame from the ARM, vocoder mutes
+ * lifted). After each frame the ROM's microphone read point (V_ULR, vocodeur.s) tells which
+ * 160 samples it has just coded, for the block that starts in this frame; the reference is
+ * libgsm gsm_encode over the same slices, in the same order (one encoder state). The bursts
+ * the ROM sent are decoded (gsm0503_tch_fr_decode, 8 bursts) and must give that frame. */
+#define L1P_N 512
+static struct {
+    uint16_t ulr; bool vu;
+    struct { bool ev; int64_t debut; uint8_t bits[4][116]; uint8_t a[4]; } g[L1P_N];
+    uint32_t g0; bool g0_ok; unsigned ecart_w;
+} g_l1p;
+static void l1phy_ul_fin(uint32_t fn, const struct banc_ul_burst *u)
+{
+    uint32_t t = fn % 13;
+    if (t < 12) {
+        uint32_t G = (fn / 13) * 3 + t / 4;
+        if (!g_l1p.g0_ok) { g_l1p.g0 = G; g_l1p.g0_ok = true; }
+        uint32_t i = G - g_l1p.g0;
+        if (i < L1P_N) {
+            uint16_t ulr = banc_dsp->data[g_vs.ulr], ulw = banc_dsp->data[g_vs.ulw];
+            if (g_l1p.vu && ulr != g_l1p.ulr) {
+                if (ulw != (uint16_t)g_vsp.w) g_l1p.ecart_w++;
+                g_l1p.g[i].ev = true;
+                g_l1p.g[i].debut = (int64_t)g_vsp.w - (uint16_t)(ulw - ulr) - 160;
+            }
+            g_l1p.ulr = ulr; g_l1p.vu = true;
+            if (u) { memcpy(g_l1p.g[i].bits[t % 4], u->bits, 116); g_l1p.g[i].a[t % 4] = 1; }
+        }
+    }
+    vsp_trame(fn);
+}
+static int t_tx_l1phy(void)
+{
+    if (!vs_charger()) return V_FAIL;
+    memset(&g_vsp, 0, sizeof g_vsp);
+    memset(&g_l1p, 0, sizeof g_l1p);
+    g_tch.l1phy = 1;
+    tch_vecteurs(TCH_FS_MODE, 0, 209, 0, "tx-l1phy", "TCH/F parole FR, mode l1phy");
+    g_tch.l1phy = 0;
+    FILE *vf = vec_fichier("tx-l1phy");
+    if (vf) fprintf(vf, "# groupe debut_micro trame_rom(gsm0503_tch_fr_decode) trame_libgsm verdict ; micro : vsp_micro(i)\n");
+    gsm ref = gsm_create();
+    unsigned n = 0, ok = 0, suite = 0, ruptures = 0; int64_t prec = -1;
+    char premier[300] = "";
+    for (uint32_t i = 0; i + 1 < L1P_N; i++) {
+        if (!g_l1p.g[i].ev) continue;
+        gsm_signal s[160]; gsm_frame att;
+        for (int k = 0; k < 160; k++) {
+            int64_t j = g_l1p.g[i].debut + k;
+            s[k] = j < 0 || j >= (int64_t)g_vsp.w ? 0 : g_vsp.mic[j % VSP_HIST];
+        }
+        gsm_encode(ref, s, att);
+        if (prec >= 0) { if (g_l1p.g[i].debut == prec + 160) suite++; else ruptures++; }
+        prec = g_l1p.g[i].debut;
+        bool complet = true;
+        for (int b = 0; b < 4; b++) complet &= g_l1p.g[i].a[b] && g_l1p.g[i + 1].a[b];
+        if (!complet || g_l1p.g[i].debut < 0) continue;      /* before the microphone: not judged */
+        sbit_t sb[8 * 116];
+        for (int b = 0; b < 8; b++)
+            for (int k = 0; k < 116; k++) sb[116 * b + k] = g_l1p.g[i + b / 4].bits[b % 4][k] ? -127 : 127;
+        uint8_t fr[33]; int ne, nb;
+        int l = gsm0503_tch_fr_decode(fr, sb, 1, 0, &ne, &nb);
+        bool egal = l == 33 && !memcmp(fr, att, 33);
+        n++; ok += egal;
+        if (!egal && !premier[0]) {
+            char h1[80], h2[80]; hex23(h1, fr, 8); hex23(h2, att, 8);
+            snprintf(premier, sizeof premier, "groupe %u (micro %lld..) : decode %d octets, %s.. attendu %s..",
+                     i, (long long)g_l1p.g[i].debut, l, h1, h2);
+        }
+        if (vf) {
+            fprintf(vf, "%u %lld ", i, (long long)g_l1p.g[i].debut);
+            for (int k = 0; k < 33; k++) fprintf(vf, "%02x", fr[k]);
+            fputc(' ', vf);
+            for (int k = 0; k < 33; k++) fprintf(vf, "%02x", att[k]);
+            fprintf(vf, " %s\n", egal ? "ok" : "ECART");
+        }
+    }
+    gsm_destroy(ref);
+    if (vf) fclose(vf);
+    det("parole FR montante codee par la ROM (micro sur le port voix, %u echantillons) : %u/%u trames sur l'air == gsm_encode (libgsm) ; "
+        "lecture du micro : %u blocs a la suite, %u ruptures ; compteur IT 20 de la ROM faux : %u",
+        g_vsp.w, ok, n, suite, ruptures, g_l1p.ecart_w);
+    if (premier[0]) det("\n1er ecart : %s", premier);
+    return (n >= 150 && ok == n && ruptures <= 1 && !g_l1p.ecart_w) ? V_PASS : V_FAIL;
+}
+
+/* rx-l1phy: TCH/F speech downlink (every block FR speech, no FACCH), l1phy mode. After each
+ * frame, a new block in the ROM's loudspeaker ring (V_DLW, vocodeur.s) is noted with the
+ * parameters it decoded (D_PAR) and whether it was a bad frame turned into silence. Checked:
+ * (1) from the first block the run counts on, those parameters are the received frames'
+ * (gsm_explode), one block after the other; (2) the DXR samples are, without a hole, the
+ * ring as libgsm builds it: 64 zeros of margin when it restarts, then gsm_decode of every
+ * decoded block (one decoder state), 160 zeros for a silenced one. */
+#define RXL_N 400
+static struct { uint16_t dlw; unsigned n; struct { uint16_t delta, bfi; int16_t par[76]; } e[RXL_N]; } g_rxl;
+static void rxl_crochet(void)
+{
+    const uint16_t *m = banc_dsp->data;
+    uint16_t dlw = m[g_vs.dlw];
+    if (dlw != g_rxl.dlw && g_rxl.n < RXL_N) {
+        g_rxl.e[g_rxl.n].delta = (uint16_t)(dlw - g_rxl.dlw);
+        g_rxl.e[g_rxl.n].bfi = m[g_vs.bfi];
+        for (int k = 0; k < 76; k++) g_rxl.e[g_rxl.n].par[k] = (int16_t)m[g_vs.par + k];
+        g_rxl.n++;
+    }
+    g_rxl.dlw = dlw;
+}
+static int t_rx_l1phy(void)
+{
+    if (!vs_charger()) return V_FAIL;
+    memset(&g_vsp, 0, sizeof g_vsp);
+    memset(&g_rxl, 0, sizeof g_rxl);
+    g_rxl.dlw = banc_dsp->data[g_vs.dlw];
+    g_vsp.crochet = rxl_crochet;
+    g_rxt.l1phy = 1;
+    int r = rx_tch(1, 0);
+    g_vsp.crochet = NULL;
+    FILE *vf = vec_fichier("rx-l1phy");
+    if (vf) fprintf(vf, "# evenement increment_anneau mauvaise_trame parametres_decodes(76) ; bloc attendu vecteur(32000 + q)\n");
+    /* (1) the decoded parameters, from block q0 on */
+    unsigned np = 0, okp = 0; int i0 = -1; char prem_p[200] = "";
+    for (unsigned i = 0; i < g_rxl.n && i0 < 0; i++) {
+        gsm g = gsm_create(); uint8_t d[33]; gsm_signal p[76];
+        rxt_bloc(g_rxt.q0, d); gsm_explode(g, d, p); gsm_destroy(g);
+        bool eg = g_rxl.e[i].bfi == 0;
+        for (int k = 0; k < 76 && eg; k++) eg = p[k] == g_rxl.e[i].par[k];
+        if (eg) i0 = (int)i;
+    }
+    for (unsigned i = i0 < 0 ? g_rxl.n : (unsigned)i0, q = g_rxt.q0; i < g_rxl.n; i++, q++) {
+        gsm g = gsm_create(); uint8_t d[33]; gsm_signal p[76];
+        rxt_bloc(q, d); gsm_explode(g, d, p); gsm_destroy(g);
+        bool eg = g_rxl.e[i].bfi == 0;
+        int kd = -1;
+        for (int k = 0; k < 76 && eg; k++) if (p[k] != g_rxl.e[i].par[k]) { eg = false; kd = k; }
+        np++; okp += eg;
+        if (!eg && !prem_p[0]) snprintf(prem_p, sizeof prem_p, "evenement %u (bloc %u) : mauvaise trame %u, parametre %d : rom %d attendu %d",
+                                        i, q, g_rxl.e[i].bfi, kd, kd < 0 ? 0 : g_rxl.e[i].par[kd], kd < 0 ? 0 : p[kd]);
+    }
+    /* (2) the loudspeaker stream */
+    static int16_t ref[VSP_HIST];
+    uint32_t nr = 0;
+    gsm dec = gsm_create();
+    for (unsigned i = 0; i < g_rxl.n; i++) {
+        if (vf) {
+            fprintf(vf, "%u %u %u", i, g_rxl.e[i].delta, g_rxl.e[i].bfi);
+            for (int k = 0; k < 76; k++) fprintf(vf, " %d", g_rxl.e[i].par[k]);
+            fputc('\n', vf);
+        }
+        if (g_rxl.e[i].delta == 224) for (int k = 0; k < 64 && nr < VSP_HIST; k++) ref[nr++] = 0;
+        gsm_signal y[160] = { 0 };
+        if (g_rxl.e[i].bfi < 2) { gsm_frame f; gsm_implode(dec, (gsm_signal *)g_rxl.e[i].par, f); gsm_decode(dec, f, y); }
+        for (int k = 0; k < 160 && nr < VSP_HIST; k++) ref[nr++] = y[k];
+    }
+    gsm_destroy(dec);
+    if (vf) fclose(vf);
+    g_rxt.l1phy = 0;
+    /* DXR: zeros while the ring is empty, then the ring: aligned on the first non-zero sample */
+    int64_t o = -1;
+    {
+        uint32_t r0 = 0, d0 = 0;
+        while (r0 < nr && !ref[r0]) r0++;
+        while (d0 < g_vsp.n_dxr && !g_vsp.dxr[d0]) d0++;
+        if (r0 < nr && d0 < g_vsp.n_dxr && d0 >= r0) o = d0 - r0;
+    }
+    uint32_t nc = 0, okc = 0, prem = 0xffffffffu;
+    if (o >= 0)
+        for (uint32_t k = 0; o + k < g_vsp.n_dxr && k < nr; k++) {
+            nc++;
+            if (g_vsp.dxr[o + k] == ref[k]) okc++;
+            else if (prem == 0xffffffffu) prem = k;
+        }
+    det(" ; mode l1phy : parametres decodes par la ROM == gsm_explode des trames recues : %u/%u blocs ; haut-parleur (DXR) : "
+        "%s%u/%u echantillons == gsm_decode (libgsm) des %u blocs de l'anneau, a la suite",
+        okp, np, o < 0 ? "debut introuvable, " : "", okc, nc, g_rxl.n);
+    if (prem_p[0]) det("\n1er ecart parametres : %s", prem_p);
+    if (prem != 0xffffffffu) det("\n1er ecart haut-parleur : echantillon %u du flux (bloc %u)", prem, prem / 160);
+    return (r == V_PASS && np >= 150 && okp == np && nc >= 150 * 160 && okc == nc) ? V_PASS : V_FAIL;
 }
 static int t_rx_facch(void) { return rx_tch(0, 0); }
 static int t_rx_tch_fr(void) { return rx_tch(1, 0); }
@@ -1612,6 +1882,8 @@ static const Test TESTS[] = {
     { "tx-tch-trou", "13+14 TCHT/A", "parole FR montante, un bloc sur 3 sans trame (B_PLAY_UL nul) : trame de silence 06.10 codee", t_tx_tch_trou },
     { "tx-tch-fr", "13+14 TCHT/A", "parole FR montante, 208 trames TI == gsm0503_tch_fr_encode (net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_fr },
     { "tx-tch-efr","13+14 TCHT/A", "parole EFR montante, 208 trames TI == gsm0503_tch_fr_encode (EFR, net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_efr },
+    { "tx-l1phy",  "13+14 TCHT/A", "parole FR montante en mode l1phy : micro sur le port voix (IT 20), code par la ROM == gsm_encode (libgsm)", t_tx_l1phy },
+    { "rx-l1phy",  "13+14 TCHT/A", "parole FR descendante en mode l1phy : DXR du port voix == gsm_decode (libgsm) des trames recues", t_rx_l1phy },
     { "tx-sacch-tch","14 TCHA",    "SACCH/TF montant, 200 blocs == gsm0503_xcch_encode (TCH/F en parole FR)", t_tx_sacch_tch },
     { "rach-c",    "10 RACH",      "l1rom (C libre) contre la ROM : 320 RACH, 36 bits codes et burst complet de 88 bits", t_rach_c },
     { "dcch-c",    "12 DUL",       "l1rom SDCCH montant contre la ROM : 208 blocs, burst par burst, et contre gsm0503_xcch_encode", t_dcch_c },

@@ -75,3 +75,27 @@ Le pont (`osmo-operator/pont/dsp/uplink.py`) lit les bursts finaux de la ROM dan
   sur un TCH/H).
 - `PONT_UL_RAW_SACCH_T=0` par défaut : SACCH/T en mesure seulement.
 - `PONT_UL_RAW_DCCH_HOTE=1` (non actif) : SDCCH et SACCH repris par l'hôte.
+
+## ROM libre : vocodeur FR et chemin l1phy (`tests/vocodeur.sh`)
+
+Le vocodeur plein débit de la ROM libre (`rom-libre/vocodeur.s`, GSM 06.10) est porté de libgsm
+1.0.22. Une commande : `tests/vocodeur.sh`. Elle construit la ROM libre dans un dossier
+temporaire et écrit les vecteurs dans `tests/vocodeur/`. Graine fixe.
+
+| Test | Ce qui est vérifié | Référence | Résultat |
+|---|---|---|---|
+| `vocodeur_test dec` | `fr_dec`, appelé seul dans le cœur émulé, sur 5000 trames : moitié paramètres aléatoires sur toute leur plage, moitié voix synthétique codée par libgsm. L'état est gardé d'une trame à l'autre. | `gsm_decode` | PASS 5000/5000, bit à bit |
+| `vocodeur_test enc` | `fr_enc` sur 5000 trames de 160 échantillons : voix, bruit plein échelle, silence, sinus, tons graves, carrés saturants | `gsm_encode` (76 paramètres) | PASS 5000/5000 |
+| `tx-l1phy` | Micro injecté sur le port voix (IT 20, 960 échantillons pour 26 trames, comme `calypso_vsp.c`), sans trame de l'ARM et vocodeur non coupé. La ROM code les tranches qu'elle a lues, et l'émet. | `gsm0503_tch_fr_decode` des bursts émis == `gsm_encode` des mêmes tranches | PASS 231/231 trames, lecture du micro à la suite |
+| `rx-l1phy` | Parole FR reçue sur l'air : paramètres décodés par la ROM, puis échantillons DXR | `gsm_explode` des trames reçues ; `gsm_decode` des blocs de l'anneau | PASS 210/210 blocs, 34006/34006 échantillons |
+
+`tx-l1phy` et `rx-l1phy` lisent les anneaux de la ROM libre par `rom.sym`. La ROM TI ne les
+expose pas : sous `tests/shadow.sh` ces deux tests échouent par construction.
+
+Charge : au plus 395 000 cycles par trame quand la ROM code la parole, et 343 000 quand elle la
+décode. Le budget est de 480 000 cycles (4,615 ms à 104 MHz).
+
+Les tests TCH de `dsp_tester` posent désormais les sourdines du vocodeur
+(`B_MUTE_VOCODEC_UL/DL`) comme le fait l1s (`prim_tch.c:101-111`). En mode gapk, le mobile porte
+les trames ; en mode l1phy, il ne les porte pas. `tx-tch-trou` est le mode gapk : sans trame de
+l'ARM, on attend toujours la trame de silence.
