@@ -170,6 +170,11 @@ V_PAROLE        .set    20D3h
 V_VOL           .set    20D4h           ; bits de vol a 1 du bloc TCH/F (0..8)
 V_HLB           .set    20D5h
 V_HUB           .set    20D6h
+V_A5C           .set    20D7h           ; mot de controle du coprocesseur A5
+NDB_A_KC        .set    NDB + 359       ; Kc, 4 mots (dsp_load_ciph_param)
+DB_A5FN         .set    12              ; a_a5fn[0] = T3 << 5 | T2, a_a5fn[1] = T1
+A5_FLUX         .set    3F93h           ; flux A5 : 8 mots descendants, 8 montants (comme la ROM TI,
+                                        ; le pont relit le montant en 3F9Bh)
 UL_CNT          .set    3D91h           ; compte des bursts montants (le banc voit chaque burst)
 TSP_BUF         .set    2500h           ; 160 bits du burst final, un par mot (tsp_nb)
 
@@ -216,6 +221,7 @@ it_trame:
         ST      #W_PAGE1, *(V_PAGE)
         ST      #R_PAGE1, *(V_RPAGE)
 page0:
+        CALL    a5_prog
         ; recherche FB en cours : arret apres FB_TRAMES trames
         LD      *(V_FB), A
         BC      fb_pas_actif, AEQ
@@ -440,8 +446,6 @@ conv_q:
 ; a chaque burst b, entrelacement c(k) -> burst k mod 4, position 2((49k) mod 57) + ((k mod 8) div 4),
 ; bits de vol a 1. Chiffrement A5 : pas encore (d_a5mode != 0 : rien n'est emis).
 dcch_ul:
-        LD      *(NDB_A5MODE), A
-        RC      ANEQ
         ST      #NDB_A_CU + 3, *(V_SRC)
         ST      #V_C, *(V_CDST)
         ST      #1, *(V_HL)
@@ -484,6 +488,7 @@ dcch_ent:
         STL     A, *(V_M)
         BANZ    dcch_ent, *AR3-
         ; 114 bits, poids fort d'abord, puis hl = hu = 1 dans les bits bas du mot 7
+        CALL    a5_ul
         STM     #V_E, AR2
         STM     #UL_CODE, AR4
         LD      #114, A
@@ -691,8 +696,6 @@ nbb_hu:
 ; b = t mod 4 : rangs pairs du bloc courant (son burst b), impairs du precedent (son burst b + 4) ;
 ; hl = bit de vol du precedent, hu = celui du courant (05.03 4.2.5, gsm0503_tch_burst_map).
 tch_ul:
-        LD      *(NDB_A5MODE), A
-        RC      ANEQ
         CALL    tch_t
         LD      *(V_T), A
         AND     #3, A
@@ -786,6 +789,7 @@ tu_b:
         STL     A, *AR4+
         MAR     *+AR3(2)
         BANZ    tu_b, *AR0-
+        CALL    a5_ul
         STM     #V_E, AR2
         STM     #UL_CODE, AR4
         LD      #114, A
@@ -968,6 +972,98 @@ pd_s2:
         LD      #272, A
         CALL    paquets16
         B       dma_fin
+
+; ---------------------------------------------------------------------------------------------
+; A5 (GSM 03.20, 05.03 5) par le coprocesseur du Calypso, ports 2800h..2818h (qosmo
+; calypso_a5.c) : a chaque IT trame, si d_a5mode (1 : A5/1, 2 : A5/2) n'est pas nul, Kc et
+; COUNT (a_a5fn de la page W : la trame de la tache) sont donnes au coprocesseur, qui rend
+; 114 bits descendants et 114 montants (bit 15 du premier mot en tete) : copies en A5_FLUX.
+; Le bit d'IT 11 qu'il leve n'est pas servi (IMR) : il est efface. d_a5mode nul : flux nul.
+a5_prog:
+        STM     #A5_FLUX, AR4
+        LD      *(NDB_A5MODE), A
+        AND     #3, A
+        BC      a5_nul, AEQ
+        SFTL    A, 2
+        OR      #12h, A
+        STL     A, *(V_A5C)
+        ST      #0, *(V_TMP)
+        PORTW   *(V_TMP), 2800h
+        PORTW   *(NDB_A_KC), 2803h
+        PORTW   *(NDB_A_KC + 1), 2804h
+        PORTW   *(NDB_A_KC + 2), 2805h
+        PORTW   *(NDB_A_KC + 3), 2806h
+        LD      *(V_PAGE), A
+        ADD     #DB_A5FN, A
+        STLM    A, AR2
+        NOP
+        NOP
+        PORTW   *AR2+, 2807h
+        PORTW   *AR2, 2808h
+        PORTW   *(V_A5C), 2800h
+        LD      *(V_A5C), A
+        OR      #1, A
+        STL     A, *(V_A5C)
+        PORTW   *(V_A5C), 2800h
+        PORTR   2809h, *AR4+
+        PORTR   280Ah, *AR4+
+        PORTR   280Bh, *AR4+
+        PORTR   280Ch, *AR4+
+        PORTR   280Dh, *AR4+
+        PORTR   280Eh, *AR4+
+        PORTR   280Fh, *AR4+
+        PORTR   2810h, *AR4+
+        PORTR   2811h, *AR4+
+        PORTR   2812h, *AR4+
+        PORTR   2813h, *AR4+
+        PORTR   2814h, *AR4+
+        PORTR   2815h, *AR4+
+        PORTR   2816h, *AR4+
+        PORTR   2817h, *AR4+
+        PORTR   2818h, *AR4+
+        ST      #0, *(V_TMP)
+        PORTW   *(V_TMP), 2800h
+        STM     #0800h, IFR
+        RET
+a5_nul:
+        RPTZ    A, #15
+        STL     A, *AR4+
+        RET
+
+; a5_ul : V_E(0..113) XOR le flux montant ; a5_dl : les 114 bits du burst recu (V_NB_DST) XOR
+; le flux descendant. Rien si d_a5mode est nul.
+a5_ul:
+        STM     #A5_FLUX + 8, AR2
+        STM     #V_E, AR4
+        B       a5_xor
+a5_dl:
+        STM     #A5_FLUX, AR2
+        LD      *(V_NB_DST), A
+        STLM    A, AR4
+a5_xor:
+        LD      *(NDB_A5MODE), A
+        AND     #3, A
+        RC      AEQ
+        ST      #114, *(V_N)
+a5x_mot:
+        LD      *AR2+, A
+        STL     A, *(V_MOT)
+        STM     #15, AR3
+a5x_bit:
+        LD      *(V_MOT), A
+        SFTL    A, -15
+        AND     #1, A
+        XOR     *AR4, A
+        STL     A, *AR4+
+        LD      *(V_MOT), A
+        SFTL    A, 1
+        STL     A, *(V_MOT)
+        LD      *(V_N), A
+        SUB     #1, A
+        STL     A, *(V_N)
+        RC      AEQ
+        BANZ    a5x_bit, *AR3-
+        B       a5x_mot
 
 ; mod57 : A = A mod 57 pour 0 <= A < 57 x 64
 mod57:
@@ -1591,6 +1687,7 @@ nb_page_ok:
         LD      *(V_NB_TSC), A
         SFTL    A, 4
         ADD     #tab_tsc, A
+        AND     #0FFFFh, A              ; SXM : une table au-dela de 7FFFh serait etendue en negatif
         STM     #SB_A, AR3
         RPT     #15
         READA   *AR3+
@@ -1678,6 +1775,7 @@ nb_c2:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    nb_c2, *AR0-
+        CALL    a5_dl
         LD      *(V_NB_TACHE), A
         SUB     #TCHT_DSP_TASK, A
         BC      nb_pas_vol, ANEQ

@@ -77,6 +77,7 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       sigma 36000 (Es/N0  -4.6 dB) : ROM   0/100 blocs justes,  8033 erreurs canal | hote   0/100,  7458 erreurs canal sur 45600 bits
                                       courbe : /home/nirvana/c54x_exe/tests/vecteurs/rx-bruit.csv (pas de seuil de reussite)
 [PASS    ] rx-tch-fr  13+14 TCHT/A   TCH/F parole FR descendante : parole 169/169 trames justes dans a_dd_0 (0 fausses ou sans B_BLUD) ; FACCH/F 42/42 blocs justes dans a_fd (0 FIRE KO ou sans B_BLUD, 0 contenu faux) ; SACCH/TF 8/8 blocs justes dans a_cd (0 FIRE KO ou sans B_BLUD, 0 contenu faux)
+[PASS    ] rx-a5      13+14 TCHT/A + A5 A5/1 descendant (Kc 1f2e3d4c5b6a7988) : TCH/F parole FR descendante : parole 169/169 trames justes dans a_dd_0 (0 fausses ou sans B_BLUD) ; FACCH/F 42/42 blocs justes dans a_fd (0 FIRE KO ou sans B_BLUD, 0 contenu faux) ; SACCH/TF 8/8 blocs justes dans a_cd (0 FIRE KO ou sans B_BLUD, 0 contenu faux)
 [PASS    ] rx-facch   13+14 TCHT/A   TCH/F signalisation descendante : FACCH/F 211/211 blocs justes dans a_fd (0 FIRE KO ou sans B_BLUD, 0 contenu faux) ; SACCH/TF 8/8 blocs justes dans a_cd (0 FIRE KO ou sans B_BLUD, 0 contenu faux)
 [PASS    ] tx-facch   13+14 TCHT/A   TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF : 209 blocs charges ; bursts FACCH identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis) ; burst final dans le script TSP : 871/871
 [PASS    ] tx-tch-fr  13+14 TCHT/A   TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis) ; burst final dans le script TSP : 871/871
@@ -100,4 +101,4 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
-bilan : 25 PASS, 2 FAIL, 0 NON-IMPL
+bilan : 26 PASS, 2 FAIL, 0 NON-IMPL
