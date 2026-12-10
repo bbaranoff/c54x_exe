@@ -28,7 +28,6 @@
 #include "calypso_c54x.h"
 #include "hw/arm/calypso/calypso_api.h"
 #include "hw/arm/calypso/calypso_dsp_pont.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "verbosite.h"
 #include "rejouer.h"
@@ -37,14 +36,12 @@
 
 /* ── what the platform would otherwise provide ─────────────────────────── */
 extern int c54x_rapide;      /* calypso_c54x.h : fast path of the core */
-extern int c54x_sondes;      /* c54x_internal.h: pure probes, off by default */
 uint32_t g_c54x_exe_fn;      /* non-static: pont.c updates it on every TICK */
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 
 /* No interrupt controller here, so the ack the DSP raises has nowhere to go.
  * If DSP behaviour ever turns out to depend on that ack, this binary diverges
  * from QEMU at exactly this point. */
-void calypso_inth_arm_ack(void) { }
 
 /* The DARAM lock normally lives in l1-dsp/calypso_full_pcb.c, excluded from
  * this binary because it includes hw/core/cpu.h - all of QEMU behind it. Same
@@ -98,6 +95,12 @@ static void usage(const char *prog)
         "  --sortie DIR      with --plan: DIR/NNNNN.log (stdout), DIR/NNNNN.err\n"
         "                    (stderr), DIR/bilan.tsv (default c54x_multi)\n"
         "  --delai S         with --plan: kill a task after S seconds\n"
+        "  cycles            counted by default (SPRU172C tables built into the core); the [cycles]\n"
+        "                    line gives cycles per frame against the budget\n"
+        "  --cycles TABLE    use another table (format of tests/cycles/c54x_cycles.bin)\n"
+        "  --sans-cycles     no cycle count\n"
+        "  --dsp-mhz F       DSP clock for that budget (default 104: DPLL 13 MHz x 8, osmocom-bb\n"
+        "                    CALYPSO_PLL13_104_MHZ; ARM = DPLL / 2 = 52 MHz)\n"
         "  -v .. -vvvvvv     C54x core traces (stderr), by level:\n"
         "                    (none)  errors only\n"
         "                    -v      + warnings\n"
@@ -122,6 +125,8 @@ int main(int argc, char **argv)
     int niveau = 0;
     const char *plan = NULL, *sortie = "c54x_multi";
     int coeurs = 0, delai = 0;
+    const char *cyc_table = NULL;     /* --cycles TABLE: other table than the core's (c54x_cycles_tab.c) */
+    bool sans_cycles = false;         /* --sans-cycles: no cycle count */
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -137,6 +142,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--coeurs") && i + 1 < argc)  coeurs = atoi(argv[++i]);
         else if (!strcmp(a, "--sortie") && i + 1 < argc)  sortie = argv[++i];
         else if (!strcmp(a, "--delai") && i + 1 < argc)   delai = atoi(argv[++i]);
+        else if (!strcmp(a, "--cycles") && i + 1 < argc)  cyc_table = argv[++i];
+        else if (!strcmp(a, "--sans-cycles"))             sans_cycles = true;
+        else if (!strcmp(a, "--dsp-mhz") && i + 1 < argc) pont_dsp_mhz = atof(argv[++i]);
         else if (!strcmp(a, "--arm")) {
             arm_sock = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : CALYPSO_PONT_SOCK;
         }
@@ -172,7 +180,6 @@ int main(int argc, char **argv)
      * above turn them on, since that is the level at which they are read.
      * Otherwise the core resolves CALYPSO_SONDES / CALYPSO_DEBUG at the first
      * c54x_init. */
-    if (niveau >= 4) c54x_sondes = 1;
 
     qemu_mutex_init(&calypso_pcb_daram_lock);
 
@@ -198,12 +205,26 @@ int main(int argc, char **argv)
     if (arm_sock) {
         dsp = pont_allouer_dsp();
         if (!dsp) { return 1; }
+        c54x_cycles_table(dsp, c54x_cycles_defaut);   /* not allocated by c54x_init: install the default table here */
         api_ram = &dsp->data[C54X_API_BASE];
     } else {
         dsp = c54x_init();
         if (!dsp) { fprintf(stderr, "c54x_init failed\n"); return 1; }
     }
     c54x_set_api_ram(dsp, api_ram);
+    if (cyc_table) {
+        static uint16_t tab[65536];
+        FILE *t = fopen(cyc_table, "rb");
+        uint8_t b[2];
+        for (int i = 0; t && i < 65536; i++) {
+            if (fread(b, 1, 2, t) != 2) { fclose(t); t = NULL; break; }
+            tab[i] = (uint16_t)(b[0] | b[1] << 8);
+        }
+        if (!t) { fprintf(stderr, "--cycles: table illisible %s\n", cyc_table); return 2; }
+        fclose(t);
+        c54x_cycles_table(dsp, tab);
+    }
+    if (sans_cycles) c54x_cycles_table(dsp, NULL);
 
     int charges = 0;
     for (unsigned i = 0; i < sizeof(ROMS) / sizeof(ROMS[0]); i++) {
@@ -227,7 +248,6 @@ int main(int argc, char **argv)
     c54x_reset(dsp);
 
     if (rejeu) {
-        calypso_dma_init();
         calypso_bsp_init(dsp);
         if (insns < 32000) insns = 32000;
         if (!iq_mode || !*iq_mode || !strcmp(iq_mode, "none")) iq_mode = "cell";
@@ -238,7 +258,6 @@ int main(int argc, char **argv)
     }
     if (arm_sock) {
         /* Same sequence as calypso_trx_init() of qosmo-dsp after reset. */
-        calypso_dma_init();
         calypso_bsp_init(dsp);
         int rc = pont_serveur(dsp, api_ram, arm_sock, insns, verbeux, iq_mode, amp);
         verbosite_retirer();

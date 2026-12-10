@@ -22,14 +22,12 @@ SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src
        $(L1DSP)/calypso_c54x.c \
        $(L1DSP)/c54x_exec.c \
        $(L1DSP)/c54x_decode.c \
+       $(L1DSP)/c54x_cycles_tab.c \
        $(L1DSP)/c54x_mem.c \
        $(L1DSP)/c54x_irq.c \
-       $(L1DSP)/c54x_probes.c \
        $(L1DSP)/calypso_bsp.c \
-       $(L1DSP)/calypso_arm2dsp.c \
        $(L1DSP)/calypso_mailbox.c \
        $(L1DSP)/calypso_fbsb.c \
-       $(L1DSP)/calypso_dma.c \
        $(L1DSP)/calypso_rhea_dma.c \
        $(L1DSP)/calypso_rif.c \
        $(L1DSP)/calypso_a5.c \
@@ -141,22 +139,34 @@ api_carte: tools/layer1_tester
 OSMOBB  ?= /opt/GSM/osmocom-bb/src/target/firmware
 BANC_CPPFLAGS := -idirafter $(OSMOBB)/include/calypso -idirafter $(OSMOBB)/calypso
 BANC    := tools/dsp_banc_commun.c src/pcb-minimal.c src/verbosite.c
-dsp_tester: tools/dsp_tester.c $(BANC) tools/dsp_banc_commun.h $(COEUR) $(HDR)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc $(BANC_CPPFLAGS) -o $@ tools/dsp_tester.c $(BANC) $(COEUR) $(LDLIBS)
+dsp_tester: tools/dsp_tester.c $(BANC) tools/dsp_banc_commun.h l1rom/l1-rom.c l1rom/l1-rom.h $(COEUR) $(HDR)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc -Il1rom $(BANC_CPPFLAGS) -o $@ tools/dsp_tester.c l1rom/l1-rom.c $(BANC) $(COEUR) $(LDLIBS) -lgsm
+
+# vocodeur_test: the free ROM's FR codec (rom-libre/vocodeur.s) against libgsm, routine by routine
+vocodeur_test: tools/vocodeur_test.c $(BANC) $(COEUR) $(HDR)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Isrc $(BANC_CPPFLAGS) -o $@ tools/vocodeur_test.c $(BANC) $(COEUR) $(LDLIBS) -lgsm
+
+# l1rom/ : free rewrite of the ROM's L1 tasks (written from GSM 05.02/05.03 and the API RAM
+# contract, checked against the ROM as a black box by dsp_tester rach-c).
+l1rom/test-rach: l1rom/test-rach.c l1rom/l1-rom.c l1rom/l1-rom.h
+	$(CC) $(CFLAGS) $(CPPFLAGS) -Il1rom -o $@ l1rom/test-rach.c l1rom/l1-rom.c $(LDLIBS)
 
 clean:
-	rm -f c54x_exe dspcon isa_test tools/layer1_tester dsp_tester
+	rm -f c54x_exe dspcon isa_test tools/layer1_tester dsp_tester l1rom/test-rach
 
-# [2026-12-06] make install: dspcon and c54x_exe as commands, in $(BINDIR) (/usr/local/bin).
-# Links to this tree, not copies: a later `make` is seen at once. dspcon finds
-# c54x_exe next to its real file (/proc/self/exe), so through the link too.
+# make install: dspcon and c54x_exe as commands, in $(BINDIR) (/usr/local/bin), where the bench takes
+# them (run.sh, bench.env: /usr/local/bin then /usr/bin, never this tree). [2026-12-10] Copies, not
+# links to this tree: a `make` here no longer changes the bench under its feet. Each file is written
+# next to its target then renamed, so a running c54x_exe keeps its old file and the next start gets
+# the new one. dspcon finds c54x_exe next to its real file (/proc/self/exe): both go together.
 #   make install [BINDIR=...]       make uninstall
 PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 install: c54x_exe dspcon
 	install -d $(DESTDIR)$(BINDIR)
-	ln -sfn $(CURDIR)/dspcon   $(DESTDIR)$(BINDIR)/dspcon
-	ln -sfn $(CURDIR)/c54x_exe $(DESTDIR)$(BINDIR)/c54x_exe
+	for b in c54x_exe dspcon; do \
+	  install -m755 $$b $(DESTDIR)$(BINDIR)/.$$b.new && mv -f $(DESTDIR)$(BINDIR)/.$$b.new $(DESTDIR)$(BINDIR)/$$b || exit 1; \
+	done
 
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/dspcon $(DESTDIR)$(BINDIR)/c54x_exe

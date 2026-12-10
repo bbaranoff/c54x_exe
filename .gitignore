@@ -3,6 +3,7 @@
 /dspcon
 /isa_test
 /dsp_tester
+/vocodeur_test
 /tch_now
 /tools/rejeu_banc
 /tools/sacch_tf_decode
@@ -29,3 +30,6 @@ __pycache__/
 .avant-*/
 # run artefacts of tools/toa23/reproduce.sh
 /tools/toa23/work/
+l1rom/test-rach
+tests/vecteurs/cycles.csv
+rom-libre/images/

@@ -27,7 +27,6 @@
 #include <osmocom/core/bits.h>
 #include <osmocom/coding/gsm0503_coding.h>
 #include "calypso_c54x.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "calypso_twl3025.h"
 #include "calypso_rhea_dma.h"
@@ -1139,17 +1138,7 @@ static void apm_jamais_nul_corps(uint16_t *api_ram)
 
 static void apm_trace_done(const uint16_t *api_ram, uint16_t avant[2][4])
 {
-    if (!calypso_apm_trace_on()) return;
-    const uint16_t *w0 = &api_ram[0], *w1 = &api_ram[0x14];
-    printf("  [apmT] fn=%u dsp_page=%04x W md %04x/%04x |", g_c54x_exe_fn,
-           api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2], w0[4], w1[4]);
-    for (int pg = 0; pg < 2; pg++) {
-        const uint16_t *r = &api_ram[API_R_PAGE(pg) / 2];
-        printf(" R%d tick md=%04x pm=%04x,%04x,%04x done md=%04x pm=%04x,%04x,%04x -> %04x,%04x,%04x |", pg,
-               g_apm_tick_r[pg][0], g_apm_tick_r[pg][1], g_apm_tick_r[pg][2], g_apm_tick_r[pg][3],
-               avant[pg][0], avant[pg][1], avant[pg][2], avant[pg][3], r[12], r[13], r[14]);
-    }
-    printf("\n");
+    return;
 }
 
 /* THE RACH DATED BY ITS TRANSMISSION. RA_C = tick where the ROM TRANSMITS the burst (TSP script) + the
@@ -1335,6 +1324,17 @@ static void tx_rom_publier(const C54xState *dsp, uint32_t fn)
     if (nlog++ < 4) printf("  [rom-ul] block %u published (fn burst0=%u, L2=%02x %02x %02x..)\n", w_compte, fn0, l2[0], l2[1], l2[2]);
 }
 
+/* Frame budget in CYCLES (silicon: 4.615 ms at the DSP clock, --dsp-mhz), when the core counts
+ * them: from the TICK (g_cyc_trame0) the DSP runs until it idles or the frame's cycles reach the
+ * budget. The instruction budget (--insns) still sizes the phase A slices; the end of the frame
+ * is bounded by cycles only. Without a cycle count (--sans-cycles) the instruction budget holds. */
+double pont_dsp_mhz = 104.0;
+static uint64_t g_cyc_trame0, g_cyc_coupe_a = ~0ULL;
+static bool g_cyc_plafond;               /* set by the first TICK: the cap only applies to the live path */
+static unsigned long g_cyc_coupees;      /* frames stopped by the cycle budget */
+static uint64_t cyc_budget(void) { return (uint64_t)(pont_dsp_mhz * 1e6 * 120.0 / 26000.0); }   /* 120/26 ms */
+#define FIN_DE_TRAME (1 << 30)          /* instruction budget of the end of frame under the cycle cap */
+
 static int c54x_run_profile(C54xState *dsp, int budget)
 {
     int fait = 0;
@@ -1346,6 +1346,15 @@ static int c54x_run_profile(C54xState *dsp, int budget)
     pcc_armer();
     while (fait < budget && !dsp->idle && dsp->running) {
         int n = budget - fait;
+        if (dsp->cyc_tab && g_cyc_plafond) {
+            uint64_t c = dsp->cyc_compte - g_cyc_trame0, b = cyc_budget();
+            if (c >= b) {
+                if (g_cyc_coupe_a != g_cyc_trame0) { g_cyc_coupees++; g_cyc_coupe_a = g_cyc_trame0; }
+                break;
+            }
+            if ((uint64_t)n > (b - c + 3) / 4) n = (int)((b - c + 3) / 4);   /* 4 cycles per insn at most in a slice: no overshoot past a few cycles */
+            if (n < 1) n = 1;
+        }
         /* In the real-time path c54x_run already yields at safe boundaries.
          * Keep the short slices when a PC-triggered trace is armed. */
         if ((!libre || (g_trace_reste > 0 && g_trace_f)) && n > PROFIL_SEAU)
@@ -1522,34 +1531,84 @@ static int g_reste_b;
 static double chrono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 /* + WORST FRAME: the average cannot exceed 4.62 (the frame is paced by the
  * QEMU TICK, the wait fills the rest); only the max and the number of frames
- * over budget say whether the margin holds. dt = end of frame to end of
- * frame; trop = dt > 5.54 ms (+20 %: the frame is paced at 4.615, half the
- * frames exceed it by plain jitter); dsp_trop = TICK -> end of frame > 4.615 ms
- * (the DSP alone does not keep up with a frame). */
-static struct { double t_fin, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
-static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_done, double t_fin, uint32_t fn)
+ * over budget say whether the margin holds. The cadence is TICK to TICK (what
+ * the air sees): trop = gap > 5.54 ms (+20 %). End of frame to end of frame
+ * is NOT the cadence: it jitters by the difference between two frames' work
+ * (an idle frame then a speech frame) while the TICKs stay on time; measured
+ * during a call: 250/1000 end-to-end gaps over 5.54 ms, 0 TICK gaps.
+ * dsp_trop = TICK -> end of frame > 4.615 ms (the DSP alone does not keep up). */
+static struct { double t_fin, t_tick, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
+/* cycles of the frame (TICK to end of frame) per the core's count, against the budget of a frame
+ * at --dsp-mhz (4.615 ms x F), see cyc_budget(). */
+/* Whole-run distribution, per frame, in 0.01 ms bins up to 60 ms (the last bin holds the rest):
+ * TICK-to-TICK gap and DSP work (TICK -> end of frame). Printed cumulatively with each [chrono]
+ * line as [chrono-cumul]: p99, p99.9, max and the overrun counts since start. */
+#define CUMUL_BACS 6000
+static struct { uint32_t gap[CUMUL_BACS], dsp[CUMUL_BACS]; uint64_t n_gap, n_dsp, trop, dsp_trop; double gap_max, dsp_max; } g_cumul;
+static void cumul_mettre(uint32_t *h, double ms)
 {
+    long b = lrint(ms * 100.0);
+    h[b < 0 ? 0 : b >= CUMUL_BACS ? CUMUL_BACS - 1 : b]++;
+}
+static double cumul_pct(const uint32_t *h, uint64_t n, double p)
+{
+    uint64_t but = (uint64_t)ceil((double)n * p), c = 0;
+    for (int b = 0; b < CUMUL_BACS; b++) { c += h[b]; if (c >= but && c) return b / 100.0; }
+    return (CUMUL_BACS - 1) / 100.0;
+}
+static uint64_t g_cyc_trame[1000];
+static int cmp_u64(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+static void chrono_cycles(unsigned n)
+{
+    uint64_t budget = cyc_budget();
+    unsigned trop = 0;
+    for (unsigned i = 0; i < n; i++) trop += g_cyc_trame[i] > budget;
+    qsort(g_cyc_trame, n, sizeof g_cyc_trame[0], cmp_u64);
+    printf("  [cycles] over %u frames: max %llu, p99.9 %llu, p99 %llu, median %llu ; budget %llu at %.0f MHz, frames over %u/%u ; stopped by the budget since start %lu\n",
+           n, (unsigned long long)g_cyc_trame[n - 1], (unsigned long long)g_cyc_trame[(n * 999) / 1000 < n ? (n * 999) / 1000 : n - 1],
+           (unsigned long long)g_cyc_trame[(n * 99) / 100], (unsigned long long)g_cyc_trame[n / 2],
+           (unsigned long long)budget, pont_dsp_mhz, trop, n, g_cyc_coupees);
+}
+static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_done, double t_fin, uint32_t fn, long long cyc)
+{
+    if (cyc >= 0) g_cyc_trame[g_chrono.n] = (uint64_t)cyc;
     if (g_chrono.t_fin > 0) {
-        double dt = t_fin - g_chrono.t_fin;
+        double dt = t_tick - g_chrono.t_tick;
         g_chrono.qemu += t_tick - g_chrono.t_fin;
         if (dt > g_chrono.dt_max) g_chrono.dt_max = dt;
         if (dt > 5.538) g_chrono.trop++;
+        cumul_mettre(g_cumul.gap, dt); g_cumul.n_gap++;
+        if (dt > g_cumul.gap_max) g_cumul.gap_max = dt;
+        if (dt > 5.538) g_cumul.trop++;
     }
+    cumul_mettre(g_cumul.dsp, t_fin - t_tick); g_cumul.n_dsp++;
+    if (t_fin - t_tick > g_cumul.dsp_max) g_cumul.dsp_max = t_fin - t_tick;
+    if (t_fin - t_tick > 4.615) g_cumul.dsp_trop++;
     if (t_fin - t_tick > g_chrono.travail_max) g_chrono.travail_max = t_fin - t_tick;
     if (t_fin - t_tick > 4.615) g_chrono.dsp_trop++;
     g_chrono.a += t_done_a - t_tick; g_chrono.go += t_go - t_done_a;
     g_chrono.b += t_done - t_go; g_chrono.apres += t_fin - t_done;
-    g_chrono.t_fin = t_fin;
+    g_chrono.t_fin = t_fin; g_chrono.t_tick = t_tick;
     if (++g_chrono.n == 1000) {
         double k = 1.0 / g_chrono.n;
         printf("  [chrono] fn=%u over 1000 frames (ms): qemu %.2f | A %.2f | go %.2f | B %.2f | after DONE %.2f "
-               "| frame %.2f (real time 4.62) | worst frame %.2f, worst DSP %.2f, frames >5.54 ms %u/1000, DSP >4.62 ms %u/1000\n",
+               "| frame %.2f (real time 4.62) | worst TICK gap %.2f, worst DSP %.2f, TICK gaps >5.54 ms %u/1000, DSP >4.62 ms %u/1000\n",
                fn, g_chrono.qemu * k, g_chrono.a * k, g_chrono.go * k,
                g_chrono.b * k, g_chrono.apres * k,
                (g_chrono.qemu + g_chrono.a + g_chrono.go + g_chrono.b + g_chrono.apres) * k,
                g_chrono.dt_max, g_chrono.travail_max, g_chrono.trop, g_chrono.dsp_trop);
+        printf("  [chrono-cumul] %llu frames since start (ms, 0.01 bins): TICK gap p99 %.2f p99.9 %.2f max %.2f, >5.54 %llu "
+               "| DSP p99 %.2f p99.9 %.2f max %.2f, >4.62 %llu\n",
+               (unsigned long long)g_cumul.n_dsp, cumul_pct(g_cumul.gap, g_cumul.n_gap, 0.99), cumul_pct(g_cumul.gap, g_cumul.n_gap, 0.999),
+               g_cumul.gap_max, (unsigned long long)g_cumul.trop, cumul_pct(g_cumul.dsp, g_cumul.n_dsp, 0.99),
+               cumul_pct(g_cumul.dsp, g_cumul.n_dsp, 0.999), g_cumul.dsp_max, (unsigned long long)g_cumul.dsp_trop);
+        if (cyc >= 0) chrono_cycles(g_chrono.n);
         fflush(stdout);
-        double tf = g_chrono.t_fin; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf;
+        double tf = g_chrono.t_fin, tt = g_chrono.t_tick; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf; g_chrono.t_tick = tt;
     }
 }
 
@@ -1561,7 +1620,6 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
     static bool etait_idle_a;   /* idle state at the frame start, for PONT_DONE_API_IRQ */
 
     if (phase == 2) goto phase_b;
-    calypso_dma_tick(dsp);
 
     if (dsp->running && !*init_done) {
         if (!dsp->idle) {
@@ -1755,10 +1813,11 @@ phase_b:
             }
             /* PONT_DONE_TOT: the rest of the frame (phase B) is played AFTER the
              * PONT_DONE, while QEMU runs the ARM -- see servir(). */
-            if (g_done_tot && phase == 2) g_reste_b = (int)budget - fait;
-            else if (!dsp->idle) c54x_run_profile(dsp, (int)budget - fait);
+            int fin = (dsp->cyc_tab && g_cyc_plafond) ? FIN_DE_TRAME : (int)budget - fait;
+            if (g_done_tot && phase == 2) g_reste_b = fin;
+            else if (!dsp->idle) c54x_run_profile(dsp, fin);
         } else if (!dsp->idle) {
-            c54x_run_profile(dsp, (int)budget);
+            c54x_run_profile(dsp, (dsp->cyc_tab && g_cyc_plafond) ? FIN_DE_TRAME : (int)budget);
         }
         if (!etait_idle_a && dsp->idle) {
             drapeaux |= PONT_DONE_API_IRQ;
@@ -2124,7 +2183,9 @@ static const char *hacks_actifs(void)
         {"CALYPSO_BSP_RX_LEAD","RX_LEAD",3}, {"CALYPSO_BSP_TPU_TRACK","TPU_TRACK",1},
         {"CALYPSO_BSP_TOA_LOCK","TOA_LOCK",1},
         {"CALYPSO_BSP_IQ_PASSTHROUGH","IQ_SYNTH",2},
-        {"CALYPSO_RHEA_DMA_XFER","RHEA_DMA",1}, {"CALYPSO_BSP_RX_VEC","RX_VEC",0},
+        /* CALYPSO_RHEA_DMA_XFER is not listed: it selects the DMA2 channel of the RIF
+         * (CAL207 ch. 11), the path the hardware takes, not a departure from it. */
+        {"CALYPSO_BSP_RX_VEC","RX_VEC",0},
         {"CELLULE_SCH_ONLY","SCH_ONLY",1}, {"CELLULE_SCH_AMPDIV","SCH_AMPDIV",3},
         {"CALYPSO_FIXES","FIXES",0},
     };
@@ -2440,6 +2501,9 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             bool deux_phases = (m.b & CALYPSO_PONT_TICK_DEUX_PHASES) != 0;
             bool done_envoye = false;
             double t_tick = chrono_ms(), t_done_a = t_tick, t_go = t_tick, t_done = 0;
+            const uint64_t cyc0 = dsp->cyc_compte;
+            g_cyc_trame0 = cyc0;
+            g_cyc_plafond = true;
             m.b &= 1u;
             enreg_tick(dsp, api_ram, m.a, g_tick_irq_trame, deux_phases, insns);
             enreg_api_diff(api_ram, m.a, 0);
@@ -2776,7 +2840,8 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             if (drapeaux & PONT_DONE_API_IRQ) irqs++;
             enreg_api_prendre(api_ram);
             if (!done_envoye) { apm_jamais_nul(api_ram); ombre_descendante(api_ram, m.a); envoyer(fd, PONT_DONE, drapeaux, ninsn); }
-            { double t_fin = chrono_ms(); chrono_trame(t_tick, t_done_a, t_go, t_done > 0 ? t_done : t_fin, t_fin, m.a); }
+            { double t_fin = chrono_ms(); chrono_trame(t_tick, t_done_a, t_go, t_done > 0 ? t_done : t_fin, t_fin, m.a,
+                                                        dsp->cyc_tab ? (long long)(dsp->cyc_compte - cyc0) : -1); }
             if (!init_avant && init_done) {
                 printf("pont : DSP booted (first IDLE) fn=%u insn=%u\n", m.a, dsp->insn_count);
             }

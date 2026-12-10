@@ -1,0 +1,4 @@
+dsp_tester : ROM /tmp/tmp.wSWyekmYfN/rom (API 3606), 300000 insn/trame, BSIC 7 ; l'ARM et la BTS sont simules, rien n'est envoye au dehors
+[PASS    ] tx-l1phy   13+14 TCHT/A   parole FR montante codee par la ROM (micro sur le port voix, 37440 echantillons) : 231/231 trames sur l'air == gsm_encode (libgsm) ; lecture du micro : 231 blocs a la suite, 0 ruptures ; compteur IT 20 de la ROM faux : 0
+[PASS    ] rx-l1phy   13+14 TCHT/A   TCH/F parole FR descendante : parole 211/211 trames justes dans a_dd_0 (0 fausses ou sans B_BLUD) ; FACCH/F 0/0 blocs justes dans a_fd (0 FIRE KO ou sans B_BLUD, 0 contenu faux) ; SACCH/TF 8/8 blocs justes dans a_cd (0 FIRE KO ou sans B_BLUD, 0 contenu faux) ; mode l1phy : parametres decodes par la ROM == gsm_explode des trames recues : 210/210 blocs ; haut-parleur (DXR) : 34006/34006 echantillons == gsm_decode (libgsm) des 213 blocs de l'anneau, a la suite
+bilan : 2 PASS, 0 FAIL, 0 NON-IMPL

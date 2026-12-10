@@ -1,0 +1,416 @@
+# Coins du CPU C54x, chacun cite sa page de SPRU131G. Ecrit par tests/coins/coins_c54x.py, ne pas editer a la main.
+T 1 OVM=1 : ADD deborde vers le haut -> 00 7FFF FFFFh, OVA=1 (p. 4-5, 4-12) | ADD *AR2, A
+W 0082
+B A 7fffffff
+B AR2 1000
+B M 1000 1
+B SXM 1
+B OVM 1
+B OVA 0
+A A 7fffffff
+A OVA 1
+E
+T 2 OVM=0 : ADD deborde sans saturer -> 00 8000 0000h, OVA=1 (p. 4-5, 4-12) | ADD *AR2, A
+W 0082
+B A 7fffffff
+B AR2 1000
+B M 1000 1
+B SXM 1
+B OVM 0
+B OVA 0
+A A 80000000
+A OVA 1
+E
+T 3 OVM=1 : SUB deborde vers le bas -> FF 8000 0000h, OVA=1 (p. 4-5, 4-12) | SUB *AR2, A
+W 0882
+B A ff80000000
+B AR2 1000
+B M 1000 1
+B SXM 1
+B OVM 1
+B OVA 0
+A A ff80000000
+A OVA 1
+E
+T 4 OVA reste a 1 jusqu'a un branchement conditionnel sur AOV, qui l'efface (p. 4-12) | BC 9010h, AOV
+W f870 9010
+B A 0
+B OVA 1
+A PC 9010
+A OVA 0
+E
+T 5 SXM=1 : LD 8000h -> FF FFFF 8000h (p. 4-5, 4-11) | LD *AR2, A
+W 1082
+B A 0
+B AR2 1000
+B M 1000 8000
+B SXM 1
+A A ffffff8000
+E
+T 6 SXM=0 : LD 8000h -> 00 0000 8000h (p. 4-5, 4-11) | LD *AR2, A
+W 1082
+B A 0
+B AR2 1000
+B M 1000 8000
+B SXM 0
+A A 8000
+E
+T 7 SXM=1 : LDU ignore SXM -> 00 0000 8000h (p. 4-5) | LDU *AR2, A
+W 1282
+B A 0
+B AR2 1000
+B M 1000 8000
+B SXM 1
+A A 8000
+E
+T 8 SXM=0 : ADD 8000h << 16 -> bits 39-32 a zero, 00 8000 0000h (p. 4-11) | ADD *AR2, 16, A
+W 3c82
+B A 0
+B AR2 1000
+B M 1000 8000
+B SXM 0
+B OVM 0
+A A 80000000
+E
+T 9 SXM=1 : ADD 8000h << 16 -> bits 39-32 etendus, FF 8000 0000h (p. 4-11) | ADD *AR2, 16, A
+W 3c82
+B A 0
+B AR2 1000
+B M 1000 8000
+B SXM 1
+B OVM 0
+A A ff80000000
+E
+T 10 FRCT=0 : MPY 4000h x 4000h -> 1000 0000h (p. 4-5, 4-19) | MPY *AR2, A
+W 2082
+B A 0
+B T 4000
+B AR2 1000
+B M 1000 4000
+B FRCT 0
+B OVM 0
+A A 10000000
+E
+T 11 FRCT=1 : MPY 4000h x 4000h -> decale de 1, 2000 0000h (p. 4-5, 4-19) | MPY *AR2, A
+W 2082
+B A 0
+B T 4000
+B AR2 1000
+B M 1000 4000
+B FRCT 1
+B OVM 0
+A A 20000000
+E
+T 12 FRCT=1, OVM=0 : MPY 8000h x 8000h -> 00 8000 0000h (p. 4-5, 4-19) | MPY *AR2, A
+W 2082
+B A 0
+B T 8000
+B AR2 1000
+B M 1000 8000
+B FRCT 1
+B OVM 0
+A A 80000000
+E
+T 13 FRCT=1, OVM=1 : MPY 8000h x 8000h deborde -> 00 7FFF FFFFh, OVA=1 (p. 4-5 : additionneur du multiplieur) | MPY *AR2, A
+W 2082
+B A 0
+B T 8000
+B AR2 1000
+B M 1000 8000
+B FRCT 1
+B OVM 1
+B OVA 0
+A A 7fffffff
+A OVA 1
+E
+T 14 FRCT=1 : MAC 4000h x 4000h + 1 -> 0020 0001h (p. 4-19) | MAC *AR2, A
+W 2882
+B A 1
+B T 4000
+B AR2 1000
+B M 1000 4000
+B FRCT 1
+B OVM 0
+A A 20000001
+E
+T 15 MACR : 7FFFh + 2^15 = FFFFh, bits 15-0 effaces -> 0 (p. 4-19) | MACR *AR2, A
+W 2a82
+B A 7fff
+B T 0
+B AR2 1000
+B M 1000 1234
+B FRCT 0
+B OVM 0
+A A 0
+E
+T 16 MACR : 8000h + 2^15 = 10000h -> 1 0000h (p. 4-19) | MACR *AR2, A
+W 2a82
+B A 8000
+B T 0
+B AR2 1000
+B M 1000 1234
+B FRCT 0
+B OVM 0
+A A 10000
+E
+T 17 MACR : 3 x 5 + 1 2345h = 1 2354h, + 2^15 = 1 A354h -> 1 0000h (p. 4-19) | MACR *AR2, A
+W 2a82
+B A 12345
+B T 3
+B AR2 1000
+B M 1000 5
+B FRCT 0
+B OVM 0
+A A 10000
+E
+T 18 OVM=1 : MAC 7FFF FFFFh + 1 x 1 deborde -> 00 7FFF FFFFh, OVA=1 (p. 4-5 : additionneur du multiplieur, 4-12) | MAC *AR2, A
+W 2882
+B A 7fffffff
+B T 1
+B AR2 1000
+B M 1000 1
+B FRCT 0
+B OVM 1
+B OVA 0
+A A 7fffffff
+A OVA 1
+E
+T 19 SMUL=1, OVM=1, FRCT=1 : MAC 8000h x 8000h sature a 7FFF FFFFh avant l'addition -> 7FFF FFFEh (p. 4-23) | MAC *AR2, A
+W 2882
+B PMST ff82
+B A ffffffffff
+B T 8000
+B AR2 1000
+B M 1000 8000
+B FRCT 1
+B OVM 1
+A A 7ffffffe
+E
+T 20 SMUL=0, OVM=1, FRCT=1 : MAC 8000h x 8000h, seul le resultat final sature -> 7FFF FFFFh (p. 4-23) | MAC *AR2, A
+W 2882
+B PMST ff80
+B A ffffffffff
+B T 8000
+B AR2 1000
+B M 1000 8000
+B FRCT 1
+B OVM 1
+A A 7fffffff
+E
+T 21 SST=1, SXM=1 : STH de 01 0000 0000h sature a 7FFF FFFFh -> 7FFFh, A inchange (p. 4-15) | STH A, *AR2
+W 8282
+B PMST ff81
+B A 100000000
+B AR2 1000
+B M 1000 0
+B SXM 1
+A M 1000 7fff
+A A 100000000
+E
+T 22 SST=1, SXM=1 : STH de FE 0000 0000h sature a 8000 0000h -> 8000h (p. 4-15) | STH A, *AR2
+W 8282
+B PMST ff81
+B A fe00000000
+B AR2 1000
+B M 1000 0
+B SXM 1
+A M 1000 8000
+E
+T 23 SST=0 : STH de 01 2345 6789h sans saturation -> 2345h (p. 4-15) | STH A, *AR2
+W 8282
+B PMST ff80
+B A 123456789
+B AR2 1000
+B M 1000 0
+B SXM 1
+A M 1000 2345
+E
+T 24 C16=1 : DADD 0001 0001h + 0003 FFFFh -> deux additions 16 bits, sans retenue entre moities : 0004 0000h (p. 4-5, 4-25) | DADD *AR2, A, B
+W 5182
+B A 3ffff
+B B 0
+B AR2 1000
+B M 1000 1
+B M 1001 1
+B C16 1
+B SXM 1
+B OVM 0
+A B 40000
+E
+T 25 C16=0 : DADD 0001 0001h + 0003 FFFFh -> addition 32 bits : 0005 0000h (p. 4-5) | DADD *AR2, A, B
+W 5182
+B A 3ffff
+B B 0
+B AR2 1000
+B M 1000 1
+B M 1001 1
+B C16 0
+B SXM 1
+B OVM 0
+A B 50000
+E
+T 26 C16=1 : DADD 0002 0003h + 0001 0004h -> 0003 0007h (p. 4-25) | DADD *AR2, A, B
+W 5182
+B A 10004
+B B 0
+B AR2 1000
+B M 1000 2
+B M 1001 3
+B C16 1
+B SXM 1
+B OVM 0
+A B 30007
+E
+T 27 Circulaire BK=5 : *AR2+% a l'indice 4 revient a la base 1000h, lit 1004h (p. 5-16) | ADD *AR2+%, A
+W 00d2
+B A 0
+B BK 5
+B AR2 1004
+B M 1004 7
+B SXM 1
+A AR2 1000
+A A 7
+E
+T 28 Circulaire BK=5 : *AR2-% a l'indice 0 va a l'indice 4, 1004h (p. 5-16) | ADD *AR2-%, A
+W 00c2
+B A 0
+B BK 5
+B AR2 1000
+B M 1000 9
+B SXM 1
+A AR2 1004
+A A 9
+E
+T 29 Circulaire BK=5, AR0=3 : *AR2+0% a l'indice 3 -> 3 + 3 - 5 = 1, 1001h (p. 5-16) | ADD *AR2+0%, A
+W 00da
+B A 0
+B BK 5
+B AR0 3
+B AR2 1003
+B M 1003 2
+B SXM 1
+A AR2 1001
+A A 2
+E
+T 30 Circulaire BK=8 (N=4, base sur 16 mots) : *AR2+% a l'indice 7 -> 1000h (p. 5-16) | ADD *AR2+%, A
+W 00d2
+B A 0
+B BK 8
+B AR2 1007
+B M 1007 1
+B SXM 1
+A AR2 1000
+E
+T 31 Circulaire BK=5, base 1010h : *AR2+% a 1014h -> 1010h, les bits hauts restent (p. 5-16, 5-17) | ADD *AR2+%, A
+W 00d2
+B A 0
+B BK 5
+B AR2 1014
+B M 1014 3
+B SXM 1
+A AR2 1010
+A A 3
+E
+T 32 RPT #3 : ADD *AR2+ execute 4 fois -> 1+2+3+4 = 10 (p. 6-20) | RPT #3 ; ADD *AR2+, A
+W ec03 0092
+B A 0
+B AR2 1000
+B M 1000 1
+B M 1001 2
+B M 1002 3
+B M 1003 4
+B SXM 1
+A A a
+A AR2 1004
+E
+T 33 RPT #0 : une seule execution (p. 6-20) | RPT #0 ; ADD *AR2+, A
+W ec00 0092
+B A 0
+B AR2 1000
+B M 1000 1
+B M 1001 2
+B SXM 1
+A A 1
+A AR2 1001
+E
+T 34 RPTZ A, #3 : A mis a zero puis MAC 4 fois -> 2 x (1+2+3+4) = 14h (p. 6-20) | RPTZ A, #3 ; MAC *AR2+, A
+W f071 0003 2892
+B A 1234
+B T 2
+B AR2 1000
+B M 1000 1
+B M 1001 2
+B M 1002 3
+B M 1003 4
+B FRCT 0
+B OVM 0
+A A 14
+A AR2 1004
+E
+T 35 RPT #2 : MVDK, l'adresse absolue avance a chaque repetition (p. 6-20) | RPT #2 ; MVDK *AR2+, 2000h
+W ec02 7192 2000
+B AR2 1000
+B M 1000 a
+B M 1001 b
+B M 1002 c
+B M 2000 0
+B M 2001 0
+B M 2002 0
+B M 2003 0
+A M 2000 a
+A M 2001 b
+A M 2002 c
+A M 2003 0
+A AR2 1003
+E
+T 36 BD : les deux mots suivants sont executes, puis PC = 9010h (p. 6-7) | BD 9010h ; ADD *AR2, A ; ADD *AR2, A
+W f273 9010 0082 0082
+N 3
+B A 0
+B AR2 1000
+B M 1000 1
+B SXM 1
+A A 2
+A PC 9010
+E
+T 37 B : le mot suivant n'est pas execute, PC = 9010h (p. 6-7) | B 9010h ; ADD *AR2, A
+W f073 9010 0082
+B A 0
+B AR2 1000
+B M 1000 1
+B SXM 1
+A A 0
+A PC 9010
+E
+T 38 BC non pris : on continue a 9002h (p. 6-7) | BC 9010h, AEQ ; ADD *AR2, B
+W f845 9010 0182
+B A 5
+B B 0
+B AR2 1000
+B M 1000 1
+B SXM 1
+A PC 9002
+A B 0
+E
+T 39 BCD pris : les deux mots suivants sont executes, puis PC = 9010h (p. 6-7) | BCD 9010h, AEQ ; ADD *AR2, B ; ADD *AR2, B
+W fa45 9010 0182 0182
+N 3
+B A 0
+B B 0
+B AR2 1000
+B M 1000 1
+B SXM 1
+A B 2
+A PC 9010
+E
+T 40 BCD non pris : les deux mots suivants sont executes, puis 9004h (p. 6-7) | BCD 9010h, AEQ ; ADD *AR2, B ; ADD *AR2, B
+W fa45 9010 0182 0182
+N 3
+B A 5
+B B 0
+B AR2 1000
+B M 1000 1
+B SXM 1
+A B 2
+A PC 9004
+E

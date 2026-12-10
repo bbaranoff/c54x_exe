@@ -13,7 +13,6 @@
 #include <math.h>
 #include "qemu/thread.h"
 #include "dsp_banc_commun.h"
-#include "calypso_dma.h"
 #include "calypso_bsp.h"
 #include "calypso_rhea_dma.h"
 #include "calypso_rif.h"
@@ -25,7 +24,6 @@
 /* ---- what main.c of c54x_exe normally provides ---------------------------- */
 uint32_t g_c54x_exe_fn;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
-void calypso_inth_arm_ack(void) { }
 QemuMutex calypso_pcb_daram_lock;
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
 { (void)addr; if (!wr) memset(buf, 0, len); }
@@ -44,6 +42,24 @@ uint8_t banc_bsic = 7;
 banc_cellule_nb_fn banc_cellule_nb;
 int (*banc_crochet_l1s)(uint32_t fn);
 void (*banc_crochet_fin)(uint32_t fn);
+FILE *banc_cycles_f;
+const char *banc_cycles_nom = "";
+double banc_bruit_sigma;
+void (*banc_crochet_iq)(uint32_t fn, char type, const int16_t *iq, int n, int amp);
+/* Gaussian noise, deterministic: xorshift32 seeded by the fn and sigma, Box-Muller */
+static void bruiter(int16_t *iq, int n, uint32_t fn, double sigma)
+{
+    uint32_t x = (fn + 1u) * 2654435761u ^ (uint32_t)(sigma * 16.0) ^ 0x5bd1e995u;
+    if (!x) x = 1;
+    for (int i = 0; i < 2 * n; i += 2) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5; double u1 = (x + 1.0) / 4294967297.0;
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5; double u2 = x / 4294967296.0;
+        double r = sigma * sqrt(-2.0 * log(u1));
+        double a = iq[i] + r * cos(2 * M_PI * u2), b = iq[i + 1] + r * sin(2 * M_PI * u2);
+        iq[i]     = (int16_t)(a > 32767 ? 32767 : a < -32768 ? -32768 : lrint(a));
+        iq[i + 1] = (int16_t)(b > 32767 ? 32767 : b < -32768 ? -32768 : lrint(b));
+    }
+}
 bool banc_sur_tch;
 struct banc_ul_burst banc_ul[BANC_UL_MAX];
 struct banc_tsp_burst banc_tsp[BANC_UL_MAX];
@@ -159,7 +175,6 @@ int banc_init(void)
     { char c[512]; snprintf(c, sizeof c, "%s/calypso_dsp.Registers.bin", banc_cfg.rom_dir);
       c54x_load_registers(banc_dsp, c); }
     c54x_reset(banc_dsp);
-    calypso_dma_init();
     calypso_bsp_init(banc_dsp);
     calypso_twl3025_set_afc_dac(banc_cfg.afc_dac);
     dsp_api.ndb = (T_NDB_MCU_DSP *)&banc_api[NDB_MOT];
@@ -677,6 +692,8 @@ static void deposer(uint32_t fn)
         gmsk_moduler(bits, 148, amp, 0.0, 0.5, iq + 2 * marge);
         if (type != 'F') gmsk_elargir(iq + 2 * marge, 148, 0.3);
         if (nb_neg > 0 && nb_win) { memmove(iq, iq + 2 * nb_neg, (size_t)(2 * (512 - nb_neg)) * sizeof(int16_t)); marge = 1; }
+        if (type == 'N' && banc_bruit_sigma > 0) bruiter(iq + 2 * marge, 148, fn, banc_bruit_sigma);
+        if (type == 'N' && banc_crochet_iq) banc_crochet_iq(fn, type, iq + 2 * marge, 148, amp);
     }
     if (type == 'S' && getenv("BANC_NWIN_DBG")) { static int n; if (n++ < 3) { FILE *f = fopen(getenv("BANC_NWIN_DBG"), "a"); if (f) { fprintf(f, "[nwin] SB one_shot=%d nwin=%d marge=%d len_words=%d\n", one_shot, nwin, marge, calypso_rhea_dma_get_len_words()); fclose(f); } } }
     int total = marge > 0 ? (nwin > marge + 148 ? nwin : marge + 148) : 148;
@@ -721,19 +738,21 @@ static void sb_retenter(uint32_t tick)
 uint32_t banc_fn(void) { return banc_suivant.fn; }
 void banc_set_fn(uint32_t fn) { banc_fn2temps(&banc_suivant, fn); banc_fn2temps(&banc_courant, fn ? fn - 1 : 0); }
 
+void (*banc_crochet_phase_a)(uint32_t fn);
+
 void banc_trame(void)
 {
     C54xState *d = banc_dsp;
     const uint32_t fn = banc_suivant.fn;    /* this frame's l1_sync will have current_time = fn */
     const long budget = banc_cfg.budget;
     uint32_t i0 = d->insn_count;
+    uint64_t c0 = d->cyc_compte;
     long fait = 0;
     g_c54x_exe_fn = fn;
     banc_stats.trames++;
 
     /* phase A: frame IT (if the ARM closed a scenario), the ROM reads the W
      * page and arms its RX window */
-    calypso_dma_tick(d);
     reveil();
     if (g_irq_armee && (d->imr & (1u << C54X_IT_TPU_FRAME_BIT))) {
         c54x_interrupt_ex(d, C54X_IT_TPU_FRAME_VEC, C54X_IT_TPU_FRAME_BIT);
@@ -745,6 +764,7 @@ void banc_trame(void)
     while (!d->idle && d->running && (banc_sur_tch || !calypso_rhea_dma_rx_armed()) && fait < budget / 2)
         fait += banc_executer(256);
 
+    if (banc_crochet_phase_a) banc_crochet_phase_a(fn);
     /* the ARM: l1_sync() of frame fn; the DSP will read its page at the next frame */
     l1_sync();
     calypso_twl3025_set_afc_dac(banc_cfg.afc_dac);   /* relay of d_afc (pont.c, TICK) */
@@ -762,6 +782,8 @@ void banc_trame(void)
     if (!d->idle) banc_stats.pas_idle_fin++;
     long n = (long)(d->insn_count - i0);
     if (n > banc_stats.insn_max) banc_stats.insn_max = n;
+    if (banc_cycles_f && d->cyc_tab)
+        fprintf(banc_cycles_f, "%s,%u,%llu,%ld\n", banc_cycles_nom, fn, (unsigned long long)(d->cyc_compte - c0), n);
     banc_ul_capturer(fn);
     if (banc_crochet_fin) banc_crochet_fin(fn);
 }

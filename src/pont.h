@@ -17,6 +17,7 @@ C54xState *pont_allouer_dsp(void);
  * per sample, "cell[:bsic[:decalage[:marge]]]" = full 51-multiframe cell.
  * amp = int16 amplitude (real FCCH bursts run at ~32500 rms). Injected on every
  * frame through calypso_bsp_rx_burst(). */
+extern double pont_dsp_mhz;   /* --dsp-mhz, budget of the [cycles] line */
 int pont_serveur(C54xState *dsp, uint16_t *api_ram, const char *socket_path,
                  long insns, bool verbeux, const char *iq_mode, int amp);
 
