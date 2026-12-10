@@ -47,10 +47,12 @@ integers, I then Q) are then at 0x0CCE.
 - **FB**: done. The TOA returned follows the TI ROM convention: 18 symbols before the nominal
   position (8755 = 7 × 1250 + 5 on the bench). The firmware derives the SB frame from it by a
   truncated division (`prim_fbsb.c`); with the nominal position it aims one frame too late.
-- **SB**: done. `sb` 20/20, `fbsb` (FB0, FB1, SB) passes. Differential demodulation is not
-  enough on the bench's waveform (24 % bit errors with its three-tap filter): the ROM
-  estimates the channel on the training sequence (4 taps) and equalizes with an 8-state
-  Viterbi, then decodes the convolutional code and checks the CRC.
+- **SB**: done. `sb` 20/20, `fbsb` (FB0, FB1, SB) passes. Differential demodulation was tried
+  first and measured as not enough on the bench's waveform (24 % bit errors with its three-tap
+  filter). From that measurement, the free ROM's design choice: estimate the channel on the
+  training sequence (4 taps) and equalize with an 8-state Viterbi, then decode the
+  convolutional code and check the CRC. This is the textbook GSM receiver, not a description of
+  the TI ROM's internals, which were not studied for it.
   - SPCR: 3920h then 5922h. 7922h masks the DMA (bit 13): written before the transfer, the
     window arrives empty.
   - Page: DMA2_CTRL toggles CURRENT_PAGE (bit 4) at the end of the transfer; read back as 1 in
@@ -76,4 +78,4 @@ integers, I then Q) are then at 0x0CCE.
   `tests/COUVERTURE.md`. The other downlink tasks (NP, DDL, ADL...) are untested.
 
 The `fb0`, `sb` and `nb` tests run without noise. `rx-bruit` measures the loss of hard
-demodulation against the MLSE of the TI ROM.
+decisions against the TI ROM, output against output.

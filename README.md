@@ -17,6 +17,23 @@ SDCCH/SACCH bursts sent to the BTS are the ROM's own coded bursts (bit-exact
 with GSM 05.03). The bench's coverage step prints, per signal-processing step,
 whether the run did it in the ROM or on the host (`/opt/GSM/tests/modules/99-couverture.sh`).
 
+## The free ROM (`rom-libre/`)
+
+A free ROM for the Calypso DSP, written from the GSM specs and libgsm, interoperable with the
+firmware through an interface contract recovered by tracing the TI ROM's I/O, and tested against
+its outputs.
+
+- **Written from the specs:** the signal processing follows GSM 05.02 / 05.03 / 06.10, and the
+  FR vocoder (`rom-libre/vocodeur.s`) is a bit-exact port of libgsm 1.0.22.
+- **The interface contract:** port values, output layout and timing conventions, which the ARM
+  firmware depends on. It was observed by tracing the inputs and outputs of the TI ROM in the
+  emulator (`rom-libre/CONTRAT-RX.md`), and the API layout comes from OsmocomBB's `dsp_api.h`.
+- **Tested against TI's outputs, not its instructions:** `dsp_tester` gives the same inputs to both
+  ROMs and compares what they write. No TI code is copied or translated.
+
+This is interoperability work, not a strict two-team clean room: the project also disassembles and
+traces the TI ROM to debug the emulator itself.
+
 ## Known issues
 
 - The ROM flags some downlink speech frames as bad (BFI): 144 of 3,800 in the verdict run of 8 Nov 2026 (`[a_dd] ... seen=3800 ko=0 bfi=144`); speech is intelligible.
