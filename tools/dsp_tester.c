@@ -689,6 +689,7 @@ static int ul_comparer_xcch(int a5_algo, const uint8_t *kc, const char *quoi)
 {
     int blocs_ok = 0, bursts_ok = 0, bursts_n = 0, manquants = 0;
     char premier[600] = "";
+    int tsp_ok = 0; char premier_tsp[200] = "";
     for (int b = 0; b < g_tx.n_blocs && b < 16; b++) {
         ubit_t e[4 * 116];
         gsm0503_xcch_encode(e, g_tx.l2[b]);
@@ -707,6 +708,29 @@ static int ul_comparer_xcch(int a5_algo, const uint8_t *kc, const char *quoi)
                 ubit_t dl[114], ul[114];
                 osmo_a5(a5_algo, kc, f, dl, ul);
                 for (int j = 0; j < 57; j++) { att[j] ^= ul[j]; att[59 + j] ^= ul[57 + j]; }
+            }
+            /* the burst that reaches the air (bridge PONT_UL_RAW=1): the final normal burst of the
+             * TSP script, 3 tail, 57, hl, TSC (d_ctrl_system), hu, 57, 3 tail */
+            {
+                static const char *tsc26[8] = { "00100101110000100010010111", "00101101110111100010110111",
+                    "01000011101110100100001110", "01000111101101000100011110", "00011010111001000001101011",
+                    "01001110101100000100111010", "10100111110110001010011111", "11101111000100101110111100" };
+                char nb[149]; int p = 0;
+                memcpy(nb, "000", 3); p = 3;
+                for (int j = 0; j < 58; j++) nb[p++] = '0' + att[j];
+                memcpy(nb + p, tsc26[banc_bsic & 7], 26); p += 26;
+                for (int j = 58; j < 116; j++) nb[p++] = '0' + att[j];
+                memcpy(nb + p, "000", 3); p += 3; nb[p] = 0;
+                int vu = 0; char flux[161];
+                for (int i = 0; i < banc_n_tsp && i < BANC_UL_MAX && !vu; i++) {
+                    const struct banc_tsp_burst *t = &banc_tsp[i];
+                    for (int w = 0; w < 16; w++) for (int b2 = 0; b2 < 10; b2++) flux[10 * w + b2] = '0' + ((t->mots[w] >> (15 - b2)) & 1);
+                    flux[160] = 0;
+                    vu = strstr(flux, nb) != NULL;
+                }
+                tsp_ok += vu;
+                if (!vu && !premier_tsp[0])
+                    snprintf(premier_tsp, sizeof premier_tsp, "bloc %d burst %d (fn %u) : burst normal de 148 bits absent du script TSP", b, k, f);
             }
             unsigned d = popdiff(u->bits, att, 116);
             if (!d && u->rang == k) { bon++; bursts_ok++; continue; }
@@ -731,8 +755,10 @@ static int ul_comparer_xcch(int a5_algo, const uint8_t *kc, const char *quoi)
     }
     det("%s : %d/%d blocs identiques a gsm0503_xcch_encode%s (%d/%d bursts, %d non emis)",
         quoi, blocs_ok, g_tx.n_blocs, a5_algo ? " + A5" : "", bursts_ok, bursts_n, manquants);
+    det(" ; burst final dans le script TSP : %d/%d", tsp_ok, bursts_n);
     if (premier[0]) det("\n1er ecart : %s", premier);
-    return (g_tx.n_blocs > 0 && blocs_ok == g_tx.n_blocs) ? V_PASS : V_FAIL;
+    if (premier_tsp[0]) det("\n1er ecart TSP : %s", premier_tsp);
+    return (g_tx.n_blocs > 0 && blocs_ok == g_tx.n_blocs && tsp_ok == bursts_n) ? V_PASS : V_FAIL;
 }
 
 static int ul_bloc(uint16_t tache, int p51, int modulo, int n_blocs, int a5, const uint8_t *kc, const char *quoi)

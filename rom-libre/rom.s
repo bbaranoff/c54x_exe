@@ -134,6 +134,7 @@ V_NB_BURST      .set    2088h
 V_NB_TSC        .set    2089h
 V_NB_TACHE      .set    208Ah
 V_NB_DST        .set    208Bh
+TSP_BUF         .set    2500h           ; 160 bits du burst final, un par mot (tsp_nb)
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
 debut:
@@ -422,6 +423,80 @@ dcch_ent:
         SFTL    A, 3
         ADD     #4280h, A
         STL     A, *(UL_PTR)
+        CALL    tsp_nb
+        RET
+
+; tsp_nb : burst normal final dans le script TSP (comme tsp_rach pour l'acces). 160 bits en TSP_BUF,
+; un par mot : 8 uns, 3 queue, e(0..56), hl = 1, TSC (26, d_ctrl_system bits 0..2), hu = 1,
+; e(57..113), 3 queue, 4 uns. Le pont (PONT_UL_RAW=1) n'envoie a l'air que ce script.
+tsp_nb:
+        STM     #TSP_BUF, AR4
+        STM     #7, AR3
+tn_g1:
+        ST      #1, *AR4+
+        BANZ    tn_g1, *AR3-
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        STM     #V_E, AR2
+        STM     #56, AR3
+tn_e1:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    tn_e1, *AR3-
+        ST      #1, *AR4+               ; hl
+        LD      *(V_PAGE), A
+        ADD     #DB_CTRL_SYSTEM, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #7, A
+        STL     A, *(V_N)
+        LD      *(V_N), T
+        MPY     #26, A
+        ADD     #tab_tsc26, A
+        AND     #0FFFFh, A
+        STM     #25, AR3
+tn_tsc:
+        READA   *AR4+
+        ADD     #1, A
+        BANZ    tn_tsc, *AR3-
+        ST      #1, *AR4+               ; hu
+        STM     #V_E + 57, AR2
+        STM     #56, AR3
+tn_e2:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    tn_e2, *AR3-
+        STM     #6, AR3
+tn_g2:
+        ST      #0, *AR4+               ; 3 queue, puis 4 uns ci-dessous
+        BANZ    tn_g2, *AR3-
+        STM     #TSP_BUF + 156, AR4
+        ST      #1, *AR4+
+        ST      #1, *AR4+
+        ST      #1, *AR4+
+        ST      #1, *AR4+
+        ST      #1C0Ah, *(TSP_SCRIPT)
+        ST      #0, *(TSP_SCRIPT + 1)
+        STM     #TSP_SCRIPT + 2, AR4
+        STM     #TSP_BUF, AR2
+        STM     #15, AR3
+tn_mot:
+        LD      #0, B
+        ST      #9, *(V_MOT)
+tn_bit:
+        SFTL    B, 1
+        OR      *AR2+, B
+        LD      *(V_MOT), A
+        SUB     #1, A
+        STL     A, *(V_MOT)
+        BC      tn_bit, AGEQ
+        SFTL    B, 6
+        OR      #6, B
+        STL     B, *AR4+
+        BANZ    tn_mot, *AR3-
         RET
 
 ; mod57 : A = A mod 57 pour 0 <= A < 57 x 64
@@ -2076,6 +2151,16 @@ tab_sb:
         .word   1,1,0FFFFh,1,0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
         .word   1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh
 ; sequences d'entrainement des NB (05.02 5.2.3), bits 5..20 des 26, en +1 (bit 0) / -1 (bit 1)
+; sequences d'entrainement des NB (05.02 5.2.3), 26 bits, un par mot, lues par READA (tsp_nb)
+tab_tsc26:
+        .word   0,0,1,0,0,1,0,1,1,1,0,0,0,0,1,0,0,0,1,0,0,1,0,1,1,1
+        .word   0,0,1,0,1,1,0,1,1,1,0,1,1,1,1,0,0,0,1,0,1,1,0,1,1,1
+        .word   0,1,0,0,0,0,1,1,1,0,1,1,1,0,1,0,0,1,0,0,0,0,1,1,1,0
+        .word   0,1,0,0,0,1,1,1,1,0,1,1,0,1,0,0,0,1,0,0,0,1,1,1,1,0
+        .word   0,0,0,1,1,0,1,0,1,1,1,0,0,1,0,0,0,0,0,1,1,0,1,0,1,1
+        .word   0,1,0,0,1,1,1,0,1,0,1,1,0,0,0,0,0,1,0,0,1,1,1,0,1,0
+        .word   1,0,1,0,0,1,1,1,1,1,0,1,1,0,0,0,1,0,1,0,0,1,1,1,1,1
+        .word   1,1,1,0,1,1,1,1,0,0,0,1,0,0,1,0,1,1,1,0,1,1,1,1,0,0
 tab_tsc:
         .word   0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,1,1,1,0FFFFh,1,1
         .word   0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
