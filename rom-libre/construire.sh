@@ -16,7 +16,7 @@ OUT=${1:-$ICI/images}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 "$B/gas/as-new" -o "$T/rom.o" "$ICI/rom.s"
-# The .vect section is linked at 7F80h then placed at FF80h: ld 2.42 checks the end of a tic54x
+# The .vect section is linked at 6F80h (below .text) then placed at FF80h: ld 2.42 checks the end of a tic54x
 # section in octets, and refuses FF80h + 128 words. The vectors hold no reference to themselves.
 "$B/ld-build/ld/ld-new" -T "$ICI/rom.ld" -o "$T/rom.out" "$T/rom.o"
 for s in text boot vect; do "$B/binutils/objcopy" -O binary -j .$s "$T/rom.out" "$T/$s.bin"; done

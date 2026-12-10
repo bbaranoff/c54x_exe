@@ -154,6 +154,22 @@ V_T             .set    20CFh
 V_CDST          .set    20D0h           ; destination des 456 bits codes (dcch_coder) : V_C ou TCH_C
 TCH_C           .set    5200h           ; FACCH/F montant : 456 bits codes (le SACCH/T garde V_C
                                         ; entre ses bursts, 26 trames d'ecart)
+NDB_A_DD0       .set    NDB + 284       ; parole descendante TCH/F : en-tete + 33 octets ordre TI
+NDB_A_DU1       .set    NDB + 154       ; parole montante TCH/F (sous-canal 0)
+TCH_HL          .set    4960h           ; hl et hu de chaque burst de l'anneau TCH_RX (12 + 12)
+TCH_HU          .set    4970h
+TCH_D_UL        .set    5400h           ; parole montante : 272 bits de a_du (TI), puis d(0..259)
+TCH_U_UL        .set    5600h           ; u(0..188) : classe 1 reordonnee + parite + queue
+CRC_UL          .set    5700h           ; 53 bits : d(0..49) et le reste du CRC3
+TCH_D_DL        .set    5800h           ; parole descendante : d(0..259)
+TCH_S_DL        .set    5A00h           ; 272 bits ordre TI (182, 4 nuls, 78, 8 nuls)
+CRC_DL          .set    5B80h
+V_VN            .set    20D1h           ; Viterbi du code : paires de pas - 1, pas
+V_VSTEP         .set    20D2h
+V_PAROLE        .set    20D3h
+V_VOL           .set    20D4h           ; bits de vol a 1 du bloc TCH/F (0..8)
+V_HLB           .set    20D5h
+V_HUB           .set    20D6h
 UL_CNT          .set    3D91h           ; compte des bursts montants (le banc voit chaque burst)
 TSP_BUF         .set    2500h           ; 160 bits du burst final, un par mot (tsp_nb)
 
@@ -632,6 +648,7 @@ nbb_x:
         BANZ    nbb_x, *AR3-
         RET
 nbb_tch:
+        ST      #0, *(V_VOL)
         LD      *(V_NB_BURST), A
         ADD     #5, A                   ; t - 7 + 12
         STL     A, *(V_NS)
@@ -642,6 +659,20 @@ nbb_m:
         BC      nbb_m, AGEQ
         ADD     #12, A
         STL     A, *(V_NS)
+        ; bit de vol du bloc : hu des bursts B = 0..3 (AR3 = 7 - B >= 4), hl des bursts 4..7
+        ADD     #TCH_HU, A
+        LDM     AR3, B
+        SUB     #4, B
+        BC      nbb_hu, BGEQ
+        ADD     #TCH_HL - TCH_HU, A
+nbb_hu:
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        ADD     *(V_VOL), A
+        STL     A, *(V_VOL)
+        LD      *(V_NS), A
         STL     A, *(V_TMP)
         LD      *(V_TMP), T
         MPY     #114, A
@@ -675,12 +706,20 @@ tch_ul:
         ST      #0, *(V_H_CUR)
         LD      *(NDB_A_FU), A
         AND     #8000h, A
-        BC      tu_vide, AEQ
+        BC      tu_parole, AEQ
         ST      #NDB_A_FU + 3, *(V_SRC)
         ST      #TCH_C, *(V_CDST)
         CALL    dcch_coder
         ST      #0, *(NDB_A_FU)         ; bloc pris
         ST      #1, *(V_H_CUR)
+        B       tu_ilv
+tu_parole:
+        LD      *(NDB_A_DU1), A
+        AND     #8000h, A
+        BC      tu_vide, AEQ
+        CALL    parole_ul
+        ST      #0, *(NDB_A_DU1)        ; trame prise
+tu_ilv:
         ST      #0, *(V_NS)             ; k
         ST      #0, *(V_S)              ; 49 k mod 57
         STM     #TCH_C, AR3
@@ -762,6 +801,173 @@ tu_b:
         STL     A, *(V_HU)
         CALL    tsp_nb
         RET
+
+; ---------------------------------------------------------------------------------------------
+; Parole TCH/FS (GSM 05.03 3.1). Le tampon TI (a_du / a_dd, 33 octets apres l'en-tete, octet
+; pair en poids fort du mot) porte d(0..181), 4 bits nuls, d(182..259) : l'ordre d'importance
+; de 05.03 (le pont et gapk convertissent vers le format canonique). Classe 1a d(0..49) : CRC3
+; g(D) = D^3 + D + 1, reste inverse. u(i) = d(2i), u(184 - i) = d(2i + 1) (i < 91), u(91..93) =
+; parite, u(185..188) = 0 ; convolutif 1/2 -> c(0..377) ; c(378..455) = d(182..259).
+parole_ul:
+        ; 272 bits de a_du_1 + 3
+        STM     #NDB_A_DU1 + 3, AR2
+        STM     #TCH_D_UL, AR4
+        STM     #16, AR3
+pu_mot:
+        LD      *AR2+, A
+        AND     #0FFFFh, A
+        STL     A, *(V_MOT)
+        STM     #15, AR0
+pu_bit:
+        LD      *(V_MOT), A
+        SFTL    A, -15
+        AND     #1, A
+        STL     A, *AR4+
+        LD      *(V_MOT), A
+        SFTL    A, 1
+        STL     A, *(V_MOT)
+        BANZ    pu_bit, *AR0-
+        BANZ    pu_mot, *AR3-
+        ; d(182..259) = bits 186..263 : on les ramene de 4 rangs
+        STM     #TCH_D_UL + 186, AR2
+        STM     #TCH_D_UL + 182, AR4
+        STM     #77, AR0
+pu_cl2:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    pu_cl2, *AR0-
+        ; CRC3 : d(0..49), 3 nuls, division, parite = reste inverse
+        STM     #TCH_D_UL, AR2
+        STM     #CRC_UL, AR4
+        STM     #49, AR0
+pu_c:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    pu_c, *AR0-
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        STM     #CRC_UL, AR2
+        CALL    crc3
+        ; u
+        STM     #TCH_D_UL, AR2
+        STM     #TCH_U_UL, AR3
+        STM     #TCH_U_UL + 184, AR4
+        STM     #90, AR0
+pu_u:
+        LD      *AR2+, A
+        STL     A, *AR3+
+        LD      *AR2+, A
+        STL     A, *AR4-
+        BANZ    pu_u, *AR0-
+        LD      *(CRC_UL + 50), A
+        XOR     #1, A
+        STL     A, *(TCH_U_UL + 91)
+        LD      *(CRC_UL + 51), A
+        XOR     #1, A
+        STL     A, *(TCH_U_UL + 92)
+        LD      *(CRC_UL + 52), A
+        XOR     #1, A
+        STL     A, *(TCH_U_UL + 93)
+        ST      #0, *(TCH_U_UL + 185)
+        ST      #0, *(TCH_U_UL + 186)
+        ST      #0, *(TCH_U_UL + 187)
+        ST      #0, *(TCH_U_UL + 188)
+        ; convolutif : 189 entrees -> c(0..377) en TCH_C
+        ST      #0, *(V_H)
+        STM     #TCH_U_UL, AR2
+        STM     #TCH_C, AR4
+        STM     #188, AR3
+pu_conv:
+        LD      *AR2+, A
+        CALL    conv
+        BANZ    pu_conv, *AR3-
+        ; classe 2
+        STM     #TCH_D_UL + 182, AR2
+        STM     #77, AR0
+pu_c2:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    pu_c2, *AR0-
+        ST      #0, *(V_H_CUR)          ; parole : bit de vol 0
+        RET
+
+; crc3 : AR2 -> 53 bits ; division par D^3 + D + 1 des 50 premiers (le reste reste en 50..52)
+crc3:
+        STM     #49, AR3
+c3_pas:
+        LD      *AR2, A
+        BC      c3_suite, AEQ
+        XORM    #1, *AR2(2)
+        XORM    #1, *AR2(3)
+c3_suite:
+        MAR     *AR2+
+        BANZ    c3_pas, *AR3-
+        RET
+
+; parole_dl : u(0..188) en SB_SEG (Viterbi), d(182..259) deja en TCH_D_DL. d(0..181) et le
+; CRC3, puis a_dd_0 : en-tete (B_BLUD, B_FIRE1 si CRC faux), 33 octets ordre TI.
+parole_dl:
+        STM     #SB_SEG, AR2
+        STM     #SB_SEG + 184, AR3
+        STM     #TCH_D_DL, AR4
+        STM     #90, AR0
+pd_d:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        LD      *AR3-, A
+        STL     A, *AR4+
+        BANZ    pd_d, *AR0-
+        STM     #TCH_D_DL, AR2
+        STM     #CRC_DL, AR4
+        STM     #49, AR0
+pd_c:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    pd_c, *AR0-
+        LD      *(SB_SEG + 91), A
+        STL     A, *AR4+
+        LD      *(SB_SEG + 92), A
+        STL     A, *AR4+
+        LD      *(SB_SEG + 93), A
+        STL     A, *AR4+
+        STM     #CRC_DL, AR2
+        CALL    crc3
+        LD      *(CRC_DL + 50), A
+        ADD     *(CRC_DL + 51), A
+        ADD     *(CRC_DL + 52), A
+        SUB     #3, A
+        ST      #8000h, *(V_CRC)
+        BC      pd_crc_ok, AEQ
+        ST      #8040h, *(V_CRC)
+pd_crc_ok:
+        ; flux TI : d(0..181), 4 nuls, d(182..259), 8 nuls = 272 bits
+        STM     #TCH_D_DL, AR2
+        STM     #TCH_S_DL, AR4
+        STM     #181, AR0
+pd_s1:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    pd_s1, *AR0-
+        RPTZ    A, #3
+        STL     A, *AR4+
+        STM     #77, AR0
+pd_s2:
+        LD      *AR2+, A
+        STL     A, *AR4+
+        BANZ    pd_s2, *AR0-
+        RPTZ    A, #7
+        STL     A, *AR4+
+        STM     #NDB_A_DD0, AR4
+        LD      *(V_CRC), A
+        STL     A, *AR4+
+        ST      #0, *AR4+
+        LD      *(SB_PM), A
+        STL     A, *AR4+
+        STM     #TCH_S_DL, AR2
+        LD      #272, A
+        CALL    paquets16
+        B       dma_fin
 
 ; mod57 : A = A mod 57 pour 0 <= A < 57 x 64
 mod57:
@@ -1443,6 +1649,8 @@ nb_dst_ok:
         ST      #0, *(V_MODE)
         ST      #8, *(V_NST)
         CALL    sb_viterbi
+        LD      *(SB_SEG + 60), A
+        STL     A, *(V_HLB)             ; hl = s(60)
         LD      *(V_NB_DST), A
         STLM    A, AR3
         STM     #SB_SEG + 3, AR2
@@ -1459,6 +1667,8 @@ nb_c1:
         STL     A, *(V_PTR)
         ST      #64, *(V_NSTEP)
         CALL    sb_viterbi
+        LD      *(SB_SEG + 3), A
+        STL     A, *(V_HUB)             ; hu = s(87)
         LD      *(V_NB_DST), A
         ADD     #57, A
         STLM    A, AR3
@@ -1468,6 +1678,20 @@ nb_c2:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    nb_c2, *AR0-
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      nb_pas_vol, ANEQ
+        LD      *(V_NB_BURST), A
+        ADD     #TCH_HL, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *(V_HLB), A
+        STL     A, *AR2
+        MAR     *+AR2(16)               ; TCH_HU
+        LD      *(V_HUB), A
+        STL     A, *AR2
+nb_pas_vol:
         ; 6. page R de la commande
         LD      *(V_SB_RPAGE), A
         STLM    A, AR4
@@ -1527,6 +1751,31 @@ nb_des:
 nb_des_p:
         STL     A, *(V_S)
         BANZ    nb_des, *AR4-
+        ; TCH/F : FACCH si au moins 4 des 8 bits de vol sont a 1, sinon parole FR (05.03 3.1) :
+        ; classe 2 c(378..455) -> d(182..259), puis Viterbi de 189 pas (+ 1 pas nul : c(378..379)
+        ; = 0, l'etat 0 y reste) au lieu de 228.
+        ST      #113, *(V_VN)
+        ST      #228, *(V_VSTEP)
+        ST      #0, *(V_PAROLE)
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      nb_vit, ANEQ
+        LD      *(V_VOL), A
+        SUB     #4, A
+        BC      nb_vit, AGEQ
+        ST      #1, *(V_PAROLE)
+        ST      #94, *(V_VN)
+        ST      #190, *(V_VSTEP)
+        STM     #NB_C + 378, AR2
+        STM     #TCH_D_DL + 182, AR3
+        STM     #77, AR0
+nb_cl2:
+        LD      *AR2+, A
+        STL     A, *AR3+
+        BANZ    nb_cl2, *AR0-
+        ST      #0, *(NB_C + 378)
+        ST      #0, *(NB_C + 379)
+nb_vit:
         ; Viterbi du code : metriques sur 16 bits, etat 0 a 0, les autres a 1000. Pour les etats
         ; 2i et 2i+1 (predecesseurs i et i+8), avec d = distance de la paire recue a la sortie
         ; c(2i) du codeur : m(2i) = min(m(i) + d, m(i+8) + 2 - d), m(2i+1) = min(m(i) + 2 - d,
@@ -1539,7 +1788,8 @@ nb_vi:
         BANZ    nb_vi, *AR0-
         STM     #NB_C, AR3
         STM     #SB_HIST, AR5
-        STM     #113, AR4               ; 114 fois deux pas
+        LD      *(V_VN), A
+        STLM    A, AR4                  ; 114 (ou 95) fois deux pas
 nb_vpas:
         LD      *AR3+, A
         STL     A, *(V_XR)
@@ -1896,10 +2146,13 @@ nbv1_14:
 nbv1_15:
         MAR     *AR5+
         BANZ    nb_vpas, *AR4-
-        ST      #228, *(V_NSTEP)
+        LD      *(V_VSTEP), A
+        STL     A, *(V_NSTEP)
         ST      #1, *(V_MODE)
         ST      #16, *(V_NST)
         CALL    sbv_remontee
+        LD      *(V_PAROLE), A
+        BC      parole_dl, ANEQ
         ; FIRE : division de u(0..223) par g ; le reste, ajoute a la parite recue, vaut 40 uns
         STM     #SB_SEG, AR2
         STM     #V_U, AR3

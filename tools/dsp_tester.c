@@ -1128,7 +1128,7 @@ static void tch_fin(uint32_t fn)
         if (q != 'S' && g_tch.att[i].bloc == 0) continue;     /* first block: not counted */
         unsigned d = u ? popdiff(u->bits, g_tch.att[i].bits, 116) : 116;
         /* the final normal burst of the TSP script (what the bridge sends to air, PONT_UL_RAW=1) */
-        if (q == 'S' || g_tch.facch) {
+        {
             char nb[149], flux[161]; int p = 0, vu = 0;
             memcpy(nb, "000", 3); p = 3;
             for (int j = 0; j < 58; j++) nb[p++] = '0' + g_tch.att[i].bits[j];
@@ -1145,7 +1145,7 @@ static void tch_fin(uint32_t fn)
             g_tch.tsp_n++; g_tch.tsp_ok += vu;
             if (!vu && !g_tch.premier_tsp[0])
                 snprintf(g_tch.premier_tsp, sizeof g_tch.premier_tsp, "%s bloc %u, fn %u : burst normal absent du script TSP",
-                         q == 'S' ? "SACCH" : "FACCH", g_tch.att[i].bloc, fn);
+                         q == 'S' ? "SACCH" : q == 'F' ? "FACCH" : "parole", g_tch.att[i].bloc, fn);
         }
         if (q == 'S') { g_tch.n_s++; g_tch.ok_s += u && !d; g_tch.non_emis_s += !u; }
         else { g_tch.n++; g_tch.ok += u && !d; g_tch.non_emis += !u; }
@@ -1197,7 +1197,7 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
     if (g_tch.vf) fclose(g_tch.vf);
     det("%s : %u blocs charges ; bursts %s identiques : %u/%u (%u non emis) ; SACCH/TF : %u/%u bursts identiques a gsm0503_xcch_encode (%u non emis)",
         quoi, g_tch.k, facch ? "FACCH" : "parole", g_tch.ok, g_tch.n, g_tch.non_emis, g_tch.ok_s, g_tch.n_s, g_tch.non_emis_s);
-    det(" ; burst final dans le script TSP : %u/%u (FACCH et SACCH)", g_tch.tsp_ok, g_tch.tsp_n);
+    det(" ; burst final dans le script TSP : %u/%u", g_tch.tsp_ok, g_tch.tsp_n);
     if (g_tch.premier[0]) det("\n1er ecart : %s", g_tch.premier);
     if (g_tch.premier_tsp[0]) det("\n1er ecart TSP : %s", g_tch.premier_tsp);
     return (g_tch.n && g_tch.ok == g_tch.n && g_tch.n_s && g_tch.ok_s == g_tch.n_s && g_tch.tsp_ok == g_tch.tsp_n) ? V_PASS : V_FAIL;
@@ -1214,18 +1214,30 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
  * a_cd after SACCH burst 3 (l1s_tch_resp, l1s_tch_a_resp). The first command sets b_sync_tch_dl/ul
  * (l1s.tch_sync): without it the TI ROM never fills a_fd. The first two FACCH blocks and the first SACCH block of the run are not
  * counted (they began before the run). */
-static struct { uint32_t q0, s0; bool parti; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s; char premier[400]; FILE *vf; } g_rxt;
+static struct { uint32_t q0, s0; bool parti; int parole; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s, n_p, ok_p, ko_p;
+                char premier[400]; FILE *vf; } g_rxt;
+static void ti_vers_fr(const uint8_t ti[33], uint8_t fr[33]);
+/* rx-tch-fr: block q is a FACCH/F if q % 5 == 0, else FR speech, canonical TS 101 318 (0xd + 260
+ * bits of vecteur(32000 + q)) */
+static bool rxt_facch(uint32_t q) { return !g_rxt.parole || q % 5 == 0; }
+static int rxt_bloc(uint32_t q, uint8_t *d)
+{
+    if (rxt_facch(q)) { vecteur(30000u + q, d, 23); return 23; }
+    uint8_t v[33]; vecteur(32000u + q, v, 33);
+    memcpy(d, v, 33); d[0] = (uint8_t)(0xd0 | (v[0] & 0x0f));
+    return 33;
+}
 static char tch_cellule(uint32_t fn, uint8_t bits[148], int *amp)
 {
     (void)amp;
     uint32_t t = fn % 13, r = fn % 104;
     if (t < 12) {
         uint32_t q = (fn / 13) * 3 + t / 4, b = t % 4;
-        uint8_t l2[23];
         static ubit_t a[8 * 116], o[8 * 116];
         memset(a, 0, sizeof a); memset(o, 0, sizeof o);
-        vecteur(30000u + q, l2, 23); gsm0503_tch_fr_encode(a, l2, 23, 1);
-        vecteur(30000u + q - 1, l2, 23); gsm0503_tch_fr_encode(o, l2, 23, 1);
+        uint8_t d[33]; int n;
+        n = rxt_bloc(q, d); gsm0503_tch_fr_encode(a, d, n, 1);
+        n = rxt_bloc(q - 1, d); gsm0503_tch_fr_encode(o, d, n, 1);
         ubit_t e[116];
         for (int i = 0; i < 116; i++) e[i] = a[116 * b + i] | o[116 * (b + 4) + i];
         banc_burst_nb(e, banc_bsic & 7, bits);
@@ -1271,7 +1283,7 @@ static int rxt_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
     (void)p1; (void)p2; (void)p3;
     bool sync = !g_rxt.parti;     /* l1s.tch_sync: first TCH command after the assignment */
     if (!g_rxt.parti) { g_rxt.parti = true; g_rxt.q0 = (banc_suivant.fn / 13) * 3 + (banc_suivant.fn % 13) / 4 + 2; g_rxt.s0 = banc_suivant.fn / 104 + 1; }
-    dsp_load_tch_param(&banc_suivant, SIG_ONLY_MODE, TCH_F, 0, 0, sync, 0);
+    dsp_load_tch_param(&banc_suivant, g_rxt.parole ? TCH_FS_MODE : SIG_ONLY_MODE, TCH_F, 0, 0, sync, 0);
     dsp_load_rx_task(TCHT_DSP_TASK, 0, banc_bsic & 7);
     dsp_load_tx_task(TCHD_DSP_TASK, 0, banc_bsic & 7);
     return 0;
@@ -1282,8 +1294,35 @@ static int rxt_resp(uint8_t p1, uint8_t p2, uint16_t p3)
     uint32_t fn = banc_courant.fn - 1, q = (fn / 13) * 3 + (fn % 13) / 4;
     vlog("rxt fn=%u fn%%13=%u a_fd0=%04x a_fd3=%04x\n", fn, fn % 13, dsp_api.ndb->a_fd[0], dsp_api.ndb->a_fd[3]);
     if ((fn % 13) % 4 == 3 && q >= g_rxt.q0) {
-        rxt_verifier(dsp_api.ndb->a_fd, 30000u + q - 1, false, fn);   /* block q - 1 ends in quad q */
+        if (rxt_facch(q - 1)) rxt_verifier(dsp_api.ndb->a_fd, 30000u + q - 1, false, fn);   /* block q - 1 ends in quad q */
+        else {
+            /* speech: a_dd_0 in TI order (dsp_memcpy_from_api be=1, as l1s_tch_resp), back to canonical */
+            volatile uint16_t *tb = dsp_api.ndb->a_dd_0;
+            uint8_t ti[34], fr[33], att[33];
+            for (int i = 0; i < 17; i++) { ti[2 * i] = (uint8_t)(tb[3 + i] >> 8); ti[2 * i + 1] = (uint8_t)tb[3 + i]; }
+            ti_vers_fr(ti, fr);
+            rxt_bloc(q - 1, att);
+            bool blud = tb[0] & (1 << B_BLUD), fire = tb[0] & ((1 << B_FIRE1) | (1 << B_FIRE0)), egal = !memcmp(fr, att, 33);
+            g_rxt.n_p++;
+            if (blud && !fire && egal) g_rxt.ok_p++;
+            else {
+                g_rxt.ko_p++;
+                if (!g_rxt.premier[0]) {
+                    char h1[80], h2[80]; hex23(h1, fr, 8); hex23(h2, att, 8);
+                    snprintf(g_rxt.premier, sizeof g_rxt.premier, "parole bloc %u, burst final fn %u : a_dd_0[0]=%04x trame %s.. attendue %s..",
+                             q - 1, fn, tb[0], h1, h2);
+                }
+            }
+            if (g_rxt.vf) {
+                fprintf(g_rxt.vf, "parole %u %u %04x ", q - 1, fn, tb[0]);
+                for (int i = 0; i < 33; i++) fprintf(g_rxt.vf, "%02x", fr[i]);
+                fputc(' ', g_rxt.vf);
+                for (int i = 0; i < 33; i++) fprintf(g_rxt.vf, "%02x", att[i]);
+                fputc('\n', g_rxt.vf);
+            }
+        }
         dsp_api.ndb->a_fd[0] = (1 << B_FIRE1); dsp_api.ndb->a_fd[2] = 0xffff;
+        dsp_api.ndb->a_dd_0[0] = 0; dsp_api.ndb->a_dd_0[2] = 0xffff;
     }
     dsp_api.r_page_used = 1;
     return 0;
@@ -1314,28 +1353,35 @@ static const struct tdma_sched_item rxt_a_set[] = {
     SCHED_ITEM_DT(rxt_a_cmd, 0, 0, 0), SCHED_END_FRAME(), SCHED_END_FRAME(),
     SCHED_ITEM(rxt_a_resp, 0, 0, -4), SCHED_END_FRAME(), SCHED_END_SET()
 };
-static int t_rx_facch(void)
+static int rx_tch(int parole)
 {
     memset(&g_rxt, 0, sizeof g_rxt);
-    g_rxt.vf = vec_fichier("rx-facch");
+    g_rxt.parole = parole;
+    g_rxt.vf = vec_fichier(parole ? "rx-tch-fr" : "rx-facch");
     if (g_rxt.vf) fprintf(g_rxt.vf, "# <facch|sacch> vecteur(k) fn_burst_final mot0 l2_rom(a_fd|a_cd) l2_attendu\n");
     banc_source = tch_cellule;
     banc_sur_tch = true;
     for (int i = 0; i < 12; i++) banc_mframe_ajouter(rxt_set, 13, (uint16_t)i, 0);
     banc_mframe_ajouter(rxt_a_set, 26, 12, 0);
     uint32_t lim = banc_fn() + 1200u;
-    while (banc_fn() < lim && (g_rxt.n < 208 || g_rxt.n_s < 8)) banc_trame();
+    unsigned n_facch = parole ? 42 : 208;
+    while (banc_fn() < lim && (g_rxt.n < n_facch || g_rxt.n_s < 8)) banc_trame();
     banc_mframe_vider();
     banc_sur_tch = false;
     banc_source = banc_cellule;
     banc_courir(8);
     if (g_rxt.vf) fclose(g_rxt.vf);
-    det("TCH/F signalisation descendante : FACCH/F %u/%u blocs justes dans a_fd (%u FIRE KO ou sans B_BLUD, %u contenu faux) ; "
+    if (parole) det("TCH/F parole FR descendante : parole %u/%u trames justes dans a_dd_0 (%u fausses ou sans B_BLUD) ; ", g_rxt.ok_p, g_rxt.n_p, g_rxt.ko_p);
+    det("%sFACCH/F %u/%u blocs justes dans a_fd (%u FIRE KO ou sans B_BLUD, %u contenu faux) ; "
         "SACCH/TF %u/%u blocs justes dans a_cd (%u FIRE KO ou sans B_BLUD, %u contenu faux)",
+        parole ? "" : "TCH/F signalisation descendante : ",
         g_rxt.ok, g_rxt.n, g_rxt.fire, g_rxt.faux, g_rxt.ok_s, g_rxt.n_s, g_rxt.fire_s, g_rxt.faux_s);
     if (g_rxt.premier[0]) det("\n1er echec : %s", g_rxt.premier);
-    return (g_rxt.n >= 208 && g_rxt.ok == g_rxt.n && g_rxt.n_s >= 8 && g_rxt.ok_s == g_rxt.n_s) ? V_PASS : V_FAIL;
+    return (g_rxt.n >= n_facch && g_rxt.ok == g_rxt.n && g_rxt.n_s >= 8 && g_rxt.ok_s == g_rxt.n_s &&
+            (!parole || (g_rxt.n_p >= 160 && g_rxt.ok_p == g_rxt.n_p))) ? V_PASS : V_FAIL;
 }
+static int t_rx_facch(void) { return rx_tch(0); }
+static int t_rx_tch_fr(void) { return rx_tch(1); }
 static int t_tx_facch(void) { return tch_vecteurs(SIG_ONLY_MODE, 1, 209, 0, "tx-facch", "TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF"); }
 static int t_tx_tch_fr(void) { return tch_vecteurs(TCH_FS_MODE, 0, 209, 0, "tx-tch-fr", "TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF"); }
 static int t_tx_tch_efr(void) { return tch_vecteurs(TCH_EFR_MODE, 0, 209, 0, "tx-tch-efr", "TCH/F parole EFR, 208 trames (ordre TI) + SACCH/TF"); }
@@ -1527,6 +1573,7 @@ static const Test TESTS[] = {
     { "tx-sdcch-v","12 DUL",       "SDCCH montant : 208 blocs (zero, un, damiers, aleatoires, fin d'hypertrame) == gsm0503_xcch_encode", t_tx_sdcch_vecteurs },
     { "rx-xcch",   "24 ALLC",      "BCCH descendant sans bruit, 200 vecteurs : ROM == hote (gsm0503_xcch_decode) == vecteur emis", t_rx_xcch },
     { "rx-bruit",  "24 ALLC",      "BCCH sous bruit croissant : taux d'erreur ROM et hote, courbe CSV, sans seuil (mesure)", t_rx_bruit },
+    { "rx-tch-fr",  "13+14 TCHT/A", "TCH/F parole FR descendante, 1 bloc sur 5 en FACCH/F : a_dd_0 (ordre TI) == trame FR, a_fd == FACCH", t_rx_tch_fr },
     { "rx-facch",  "13+14 TCHT/A", "FACCH/F et SACCH/TF descendants (TCH/F en signalisation), 208 + 8 blocs : a_fd / a_cd == vecteurs", t_rx_facch },
     { "tx-facch",  "13+14 TCHT/A", "FACCH/F montant (TCH en signalisation), 208 blocs == gsm0503_tch_fr_encode ; SACCH/TF == xcch_encode", t_tx_facch },
     { "tx-tch-fr", "13+14 TCHT/A", "parole FR montante, 208 trames TI == gsm0503_tch_fr_encode (net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_fr },
