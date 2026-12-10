@@ -57,9 +57,9 @@ integers, I then Q) are then at 0x0CCE.
     window arrives empty.
   - Page: DMA2_CTRL toggles CURRENT_PAGE (bit 4) at the end of the transfer; read back as 1 in
     the IT, the window is in page 0.
-  - Cost: 208,800 cycles at most in one frame, against 27,650 for the TI ROM, i.e. 43 % of the
-    480,000 budget (380,906 with 16 states and the metric in a subroutine). Still to gain:
-    direct or indirect addressing instead of absolute addresses.
+  - Cost: 116,061 cycles at most in one frame, against 27,650 for the TI ROM, i.e. 24 % of the
+    480,000 budget (`dsp_tester --cycles`, `sb`). The SB variables share one DP page with the
+    path metrics and are read by direct addressing; the expected values through AR3.
   - Not measured: ANGLE (0), SNR (4000h), PM (not calibrated). TOA within 2 symbols.
 - **NB**: done (downlink tasks 17 to 27, tested with ALLC 24). Window of 151 samples,
   correlation on the 16 central symbols of the training sequence (TSC of `d_ctrl_system`),
@@ -71,7 +71,7 @@ integers, I then Q) are then at 0x0CCE.
     1 to 6; at 0 the free ROM returns 3, the TI ROM 2.
   - Under noise (`rx-bruit`, correct blocks out of 100): 4.9 dB 88 against 98 for TI, 3.0 dB 21
     against 57. This is the price of hard decisions; soft values are still to be done.
-  - Cost: 285,179 cycles at most (frame of the 4th burst), budget 480,000.
+  - Cost: 156,489 cycles at most (frame of the 4th burst), budget 480,000.
   - PM not calibrated; ANGLE 0 and SNR 4000h, not measured.
 - **Since then**: TCH/F (FACCH/F, SACCH/T, FR speech both ways, stealing flags read), A5/1 and
   A5/2 deciphering and ciphering, and the FR vocoder (`vocodeur.s`) are done; see `rom.s` and
