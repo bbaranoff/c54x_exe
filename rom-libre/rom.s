@@ -164,6 +164,7 @@ CRC_UL          .set    5700h           ; 53 bits : d(0..49) et le reste du CRC3
 TCH_D_DL        .set    5800h           ; parole descendante : d(0..259)
 TCH_S_DL        .set    5A00h           ; 272 bits ordre TI (182, 4 nuls, 78, 8 nuls)
 CRC_DL          .set    5B80h
+TCH_SIL         .set    5C00h           ; trame de silence FR (17 mots, ordre TI), copiee de tab_sil
 V_VN            .set    20D1h           ; Viterbi du code : paires de pas - 1, pas
 V_VSTEP         .set    20D2h
 V_PAROLE        .set    20D3h
@@ -720,6 +721,7 @@ tu_parole:
         LD      *(NDB_A_DU1), A
         AND     #8000h, A
         BC      tu_vide, AEQ
+        STM     #NDB_A_DU1 + 3, AR2
         CALL    parole_ul
         ST      #0, *(NDB_A_DU1)        ; trame prise
 tu_ilv:
@@ -759,12 +761,15 @@ tu_ent_p:
         BANZ    tu_ent, *AR4-
         B       tu_burst
 tu_vide:
-        LD      *(V_TX_CUR), A
-        STLM    A, AR2
-        NOP
-        NOP
-        RPTZ    A, #911
-        STL     A, *AR2+
+        ; pas de trame de l'ARM pour ce bloc (le mobile n'en avait pas : l1s ne pose pas B_BLUD,
+        ; la ROM TI code alors sa propre trame) : trame de silence, pour que le bloc reste un mot
+        ; de code que la BTS decode (un bloc vide donnait des bursts nuls, identiques, perdus)
+        STM     #TCH_SIL, AR2
+        RPT     #16
+        MVPD    tab_sil, *AR2+
+        STM     #TCH_SIL, AR2
+        CALL    parole_ul
+        B       tu_ilv
 tu_burst:
         LD      *(V_T), A
         AND     #3, A
@@ -813,8 +818,7 @@ tu_b:
 ; g(D) = D^3 + D + 1, reste inverse. u(i) = d(2i), u(184 - i) = d(2i + 1) (i < 91), u(91..93) =
 ; parite, u(185..188) = 0 ; convolutif 1/2 -> c(0..377) ; c(378..455) = d(182..259).
 parole_ul:
-        ; 272 bits de a_du_1 + 3
-        STM     #NDB_A_DU1 + 3, AR2
+        ; 272 bits (17 mots, ordre TI) en AR2 : a_du_1 + 3, ou la trame de silence
         STM     #TCH_D_UL, AR4
         STM     #16, AR3
 pu_mot:
@@ -2790,6 +2794,13 @@ tab_sb:
         .word   1,1,0FFFFh,1,0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,1,1,1,0FFFFh,1,0FFFFh
         .word   1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh
 ; sequences d'entrainement des NB (05.02 5.2.3), bits 5..20 des 26, en +1 (bit 0) / -1 (bit 1)
+; trame de silence FR (06.10 / 06.11 tableau 1 : LAR 42 39 21 10 9 4 3 2, par sous-trame Nc 40,
+; bc 0, Mc 1, xmaxc 0 : excitation nulle), dans l'ordre TI de a_du_1 (d(0..181), 4 bits nuls,
+; d(182..259), 05.03 tableau 2)
+tab_sil:
+        .word   08380h,005E1h,0E008h,01000h,0E200h,0B0C5h,0862Ch,03161h
+        .word   09E14h,0F3A7h,09D3Ch,0E81Eh,069B4h,029E7h,04F3Ah,079D3h,0CE00h
+
 ; sequences d'entrainement des NB (05.02 5.2.3), 26 bits, un par mot, lues par READA (tsp_nb)
 tab_tsc26:
         .word   0,0,1,0,0,1,0,1,1,1,0,0,0,0,1,0,0,0,1,0,0,1,0,1,1,1

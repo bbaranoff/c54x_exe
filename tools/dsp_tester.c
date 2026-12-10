@@ -985,7 +985,7 @@ static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5
 #include <osmocom/codec/codec.h>
 #define TCH_ATT_MAX 512
 static struct {
-    int mode, facch, parole, efr;
+    int mode, facch, parole, efr, trou;
     uint32_t n_sacch;
     uint32_t k, base, n_blocs, sacch_k;
     bool sync;
@@ -1049,6 +1049,15 @@ static int tch_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
             info[0] = (1 << B_BLUD); info[1] = 0; info[2] = 0;
             dsp_memcpy_to_api(&info[3], v, 23, 0);
             memcpy(data, v, 23); len = 23;
+        } else if (g_tch.trou && g_tch.k % 3 == 1) {
+            /* tx-tch-trou: the mobile has no frame for this block. l1s (prim_tch.c) then clears
+             * B_PLAY_UL and leaves a_du_1 without B_BLUD; the block on air must still be a speech
+             * codeword: the 06.10 silence frame (06.11 table 1, xmaxc = 0), in TI order */
+            static const uint8_t sil[34] = { 0x83,0x80,0x05,0xe1,0xe0,0x08,0x10,0x00,0xe2,0x00,0xb0,0xc5,
+                0x86,0x2c,0x31,0x61,0x9e,0x14,0xf3,0xa7,0x9d,0x3c,0xe8,0x1e,0x69,0xb4,0x29,0xe7,0x4f,0x3a,0x79,0xd3,0xce,0x00 };
+            memcpy(v, sil, 33);
+            dsp_api.ndb->d_tch_mode &= ~B_PLAY_UL;
+            ti_vers_fr(v, data); len = 33;
         } else {
             v[22] &= (uint8_t)~0x03; v[23] &= (uint8_t)~0xc0;   /* TI bits 182..185: the gap, not speech */
             if (g_tch.efr) { v[31] = 0; v[32] = 0; }   /* EFR: 244 bits + the gap = 248 bits, 31 bytes */
@@ -1173,7 +1182,9 @@ static void sacch_entree(FILE *f, uint32_t k, const uint8_t l2[23])
 }
 static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch, const char *nom, const char *quoi)
 {
+    int trou = g_tch.trou;
     memset(&g_tch, 0, sizeof g_tch);
+    g_tch.trou = trou;
     g_tch.mode = mode; g_tch.facch = facch; g_tch.parole = !facch; g_tch.n_blocs = n_blocs;
     g_tch.efr = mode == TCH_EFR_MODE; g_tch.n_sacch = n_sacch;
     g_tch.base = facch ? 3000u : 0u; g_tch.sync = true;
@@ -1400,6 +1411,11 @@ static int t_rx_tch_fr(void) { return rx_tch(1, 0); }
 static int t_rx_a5(void) { return rx_tch(1, 1); }
 static int t_tx_facch(void) { return tch_vecteurs(SIG_ONLY_MODE, 1, 209, 0, "tx-facch", "TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF"); }
 static int t_tx_tch_fr(void) { return tch_vecteurs(TCH_FS_MODE, 0, 209, 0, "tx-tch-fr", "TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF"); }
+static int t_tx_tch_trou(void)
+{
+    int r = (g_tch.trou = 1, tch_vecteurs(TCH_FS_MODE, 0, 209, 0, "tx-tch-trou", "TCH/F parole FR, un bloc sur 3 sans trame de l'ARM (silence attendu) + SACCH/TF"));
+    return r;
+}
 static int t_tx_tch_efr(void) { return tch_vecteurs(TCH_EFR_MODE, 0, 209, 0, "tx-tch-efr", "TCH/F parole EFR, 208 trames (ordre TI) + SACCH/TF"); }
 /* SACCH/TF: 200 blocks (one per 104 frames) while the TCH carries FR speech */
 static int t_tx_sacch_tch(void) { return tch_vecteurs(TCH_FS_MODE, 0, 0, 201, "tx-sacch-tch", "SACCH/TF 200 blocs (TCH/F en parole FR)"); }
@@ -1593,6 +1609,7 @@ static const Test TESTS[] = {
     { "rx-a5",      "13+14 TCHT/A + A5", "TCH/F descendant chiffre A5/1 (parole FR, FACCH/F, SACCH/TF) : dechiffre par la ROM == vecteurs", t_rx_a5 },
     { "rx-facch",  "13+14 TCHT/A", "FACCH/F et SACCH/TF descendants (TCH/F en signalisation), 208 + 8 blocs : a_fd / a_cd == vecteurs", t_rx_facch },
     { "tx-facch",  "13+14 TCHT/A", "FACCH/F montant (TCH en signalisation), 208 blocs == gsm0503_tch_fr_encode ; SACCH/TF == xcch_encode", t_tx_facch },
+    { "tx-tch-trou", "13+14 TCHT/A", "parole FR montante, un bloc sur 3 sans trame (B_PLAY_UL nul) : trame de silence 06.10 codee", t_tx_tch_trou },
     { "tx-tch-fr", "13+14 TCHT/A", "parole FR montante, 208 trames TI == gsm0503_tch_fr_encode (net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_fr },
     { "tx-tch-efr","13+14 TCHT/A", "parole EFR montante, 208 trames TI == gsm0503_tch_fr_encode (EFR, net_order 1) ; SACCH/TF == xcch_encode", t_tx_tch_efr },
     { "tx-sacch-tch","14 TCHA",    "SACCH/TF montant, 200 blocs == gsm0503_xcch_encode (TCH/F en parole FR)", t_tx_sacch_tch },
