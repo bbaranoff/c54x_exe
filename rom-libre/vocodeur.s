@@ -1,14 +1,37 @@
+; SPDX-License-Identifier: GPL-2.0-or-later AND TU-Berlin-2.0
+; Copyright (C) 2026 Bastien Baranoff
+;
 ; vocodeur.s - full-rate speech codec (GSM 06.10) of the free ROM, a port of libgsm 1.0.22
-; (Jutta Degener, Carsten Bormann; the reference used by gapk), bit-exact with it.
+; (the reference used by gapk), bit-exact with it. libgsm's notice, kept as its licence asks:
+;
+;   Copyright 1992-1994 by Jutta Degener and Carsten Bormann, Technische Universitaet Berlin
+;
+;   Any use of this software is permitted provided that this notice is not removed and that
+;   neither the authors nor the Technische Universitaet Berlin are deemed to have made any
+;   representations as to the suitability of this software for any purpose nor are held
+;   responsible for any defects of this software. THERE IS ABSOLUTELY NO WARRANTY FOR THIS
+;   SOFTWARE.
+;
+;   Permission to use, copy, modify, and distribute this software for any purpose with or
+;   without fee is hereby granted, provided that this notice is not removed and that neither
+;   the authors nor the Technische Universitaet Berlin are deemed to have made any
+;   representations as to the suitability of this software for any purpose nor are held
+;   responsible for any defects of this software. THERE IS ABSOLUTELY NO WARRANTY FOR THIS
+;   SOFTWARE.
 ;
 ; Arithmetic: SXM = 1, FRCT = 0, OVM = 0. The rest of the ROM keeps its own modes: every entry
 ; point saves ST1 and restores it.
 ;   GSM_MULT_R(a, b) : MPY (a * b on 32 bits), + 4000h, SFTA -15. libgsm's macro does not
-;                      saturate (-32768 x -32768 gives -32768 as a word); where libgsm handles
-;                      that case (short-term synthesis), sat16 follows.
-;   GSM_ADD / GSM_SUB: in the accumulator, then sat16 (16-bit saturation).
+;                      saturate (-32768 x -32768 gives -32768 as a word).
+;   GSM_ADD / GSM_SUB: in the accumulator, then a 16-bit saturation inline (OVM = 1 around
+;                      SFTA A, 15 / SFTA A, 1 / SFTA A, -16).
+;   Hot loops (short-term filters, long-term synthesis, postprocessing) work on high words:
+;   FRCT = 1 and OVM = 1, MPY + 8000h gives GSM_MULT_R in bits 31-16 (no -32768 x -32768 there)
+;   and the 32-bit saturation of ADD Smem, 16 is GSM_ADD. Loops in RPTB.
+;   gsm_asr / gsm_asl by 0..15 : one LD A, ASM, A.
 ;   SASR(x, n)       : LD / ADD with a negative shift (arithmetic, SXM).
-; Only plain instructions (no SAT, EXP, NORM, MACR): the emulated core is checked on them.
+; No SAT, EXP, NORM or MACR, and no BC on C / NC (the emulated core decodes F808h / F80Ch as
+; BANZ).
 ;
 ; State in 6000h..63FFh (decoder) and 6400h..67FFh (encoder): zeroed by voc_init, as
 ; gsm_create() does (nrp = 40).
@@ -85,6 +108,7 @@ VX_IDX          .set    6E06h
 TCH_ENC         .set    6E10h           ; 17 : the encoded frame, TI order
 VT_D2P          .set    6E30h           ; 260 : tab_d2p
 VOC_FIN_V       .set    6E30h
+VT_NSH          .set    6F40h           ; 16 : 0, -1, ..., -15 (ASM for asr_v)
 ; encoder scratch
 E_SIN           .set    6600h           ; 160 samples in
 E_SO            .set    66A0h           ; 160
@@ -151,6 +175,13 @@ voc_init:
         STM     #VT_D2P, AR2
         RPT     #259
         MVPD    tab_d2p, *AR2+
+        STM     #VT_NSH, AR2
+        LD      #0, A
+        STM     #15, AR7
+vi_n:
+        STL     A, *AR2+
+        SUB     #1, A
+        BANZ    vi_n, *AR7-
         ST      #0C8h, *(VSP_SPC)       ; port armed (the ROM unmasks IT 20)
         RET
 
@@ -173,6 +204,16 @@ s16_b:
 
 ; asr_v : A >>= *(VX_SH) (0..15), arithmetic. Uses AR0.
 asr_v:
+        BITF    *(VX_SH), #0FFF0h       ; 0..15 : one shift by ASM = -n
+        BC      av_n, TC
+        MVDM    *(VX_SH), AR0
+        NOP
+        NOP
+        LD      *AR0(VT_NSH), ASM
+        NOP
+        LD      A, ASM, A
+        RET
+av_n:
         MVDM    *(VX_SH), AR0
         NOP
         NOP
@@ -307,7 +348,11 @@ rd_x:
         ADD     #4000h, A
         SFTA    A, -15
         ADD     *(VX_T3), A             ; GSM_ADD(temp, temp3)
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         CALL    asr_v                   ; gsm_asr(temp, temp2)
         STL     A, *AR2
         MAR     *+AR2(3)
@@ -340,14 +385,17 @@ ls_nr:
         STM     #D_DRP, AR4
         STM     #39, AR7
         LD      *(VX_BRP), T
-ls_k:
+        SSBX    FRCT                    ; high words (brp > 0), OVM saturation = GSM_ADD
+        SSBX    OVM
+        STM     #39, BRC
+        RPTB    ls_fin - 1
         MPY     *AR2+, A                ; drpp = GSM_MULT_R(brp, drp[k - Nr])
-        ADD     #4000h, A
-        SFTA    A, -15
-        ADD     *AR3+, A                ; drp[k] = GSM_ADD(erp[k], drpp)
-        CALL    sat16
-        STL     A, *AR4+
-        BANZ    ls_k, *AR7-
+        ADD     #1, 15, A
+        ADD     *AR3+, 16, A            ; drp[k] = GSM_ADD(erp[k], drpp)
+        STH     A, *AR4+
+ls_fin:
+        RSBX    OVM
+        RSBX    FRCT
         STM     #D_DP0, AR2             ; drp[-120 + k] = drp[-80 + k], k = 0..119
         STM     #D_DP0 + 40, AR3
         NOP
@@ -409,11 +457,19 @@ lar_prep:
 ss_lar:
         LD      *AR2+, A                ; temp1 = GSM_ADD(LARc, MIC) << 10
         ADD     *AR4(1), A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, 10, *(VX_TMP)
         LD      *(VX_TMP), A            ; temp1 = GSM_SUB(temp1, B_TIMES_TWO)
         SUB     *AR4, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *(VX_TMP)
         LD      *AR4(2), T              ; temp1 = GSM_MULT_R(INVA, temp1)
         MPY     *(VX_TMP), A
@@ -422,7 +478,11 @@ ss_lar:
         STL     A, *(VX_TMP)
         LD      *(VX_TMP), A            ; LARpp = GSM_ADD(temp1, temp1)
         ADD     *(VX_TMP), A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR3+
         MAR     *+AR4(3)
         BANZ    ss_lar, *AR7-
@@ -434,9 +494,17 @@ co_a:
 ca_l:
         LD      *AR2, -2, A
         ADD     *AR3+, -2, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         ADD     *AR2+, -1, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR4+
         BANZ    ca_l, *AR7-
         RET
@@ -446,7 +514,11 @@ co_b:
 cb_l:
         LD      *AR2+, -1, A
         ADD     *AR3+, -1, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR4+
         BANZ    cb_l, *AR7-
         RET
@@ -456,9 +528,17 @@ co_c:
 cc_l:
         LD      *AR2+, -2, A
         ADD     *AR3, -2, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         ADD     *AR3+, -1, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR4+
         BANZ    cc_l, *AR7-
         RET
@@ -490,7 +570,11 @@ tr_l:
         RET
 tr_neg:
         NEG     A                       ; temp = LARp == MIN_WORD ? MAX_WORD : -LARp
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         CALL    tr_mag
         NEG     A
         STL     A, *AR2+
@@ -511,7 +595,11 @@ tm_1:
 tm_2:
         SFTA    A, -2
         ADD     #26112, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         RET
 
 ; st_flt : Short_term_synthesis_filtering, rrp = D_LARP, v = D_V, *(VX_K) samples from
@@ -526,28 +614,25 @@ st_flt:
         SSBX    FRCT                    ; as sa_flt : high words, OVM saturation
         SSBX    OVM
 sf_k:
-        LD      *AR3+, A
-        STL     A, *(VX_SRI)
-        STM     #D_LARP + 7, AR2
+        LD      *AR3+, 16, A            ; A(31-16) = sri, A(15-0) = FFFFh : the low word of a
+        OR      #0FFFFh, A              ; product is in [0, FFFFh], so A - product keeps the exact
+        STM     #D_LARP + 7, AR2        ; high word, and OVM saturates it as GSM_SUB
         STM     #D_V + 7, AR5
-        STM     #7, AR6
-sf_i:
+        STM     #D_V + 8, AR1
+        STM     #7, BRC
+        RPTB    sf_fin - 1
         LD      *AR2-, T                ; rrp[i] (never -32768 : gsm_mult_r needs no special case)
-        MPY     *AR5, A                 ; tmp2 = gsm_mult_r(rrp[i], v[i])
-        ADD     #1, 15, A
-        STH     A, *(VX_TMP)
-        LD      *(VX_SRI), 16, B        ; sri = GSM_SUB(sri, tmp2)
-        SUB     *(VX_TMP), 16, B
-        STH     B, *(VX_SRI)
-        MPY     *(VX_SRI), A            ; v[i + 1] = GSM_ADD(v[i], gsm_mult_r(rrp[i], sri))
-        ADD     #1, 15, A
-        ADD     *AR5, 16, A
-        STH     A, *AR5(1)
-        MAR     *AR5-
-        BANZ    sf_i, *AR6-
-        LD      *(VX_SRI), A            ; *sr++ = v[0] = sri
-        STL     A, *AR4+
-        STL     A, *(D_V)
+        MPY     *AR5, B                 ; tmp2 = gsm_mult_r(rrp[i], v[i])
+        ADD     #1, 15, B
+        SUB     B, A                    ; sri = GSM_SUB(sri, tmp2)
+        OR      #0FFFFh, A
+        MPYA    B                       ; v[i + 1] = GSM_ADD(v[i], gsm_mult_r(rrp[i], sri))
+        ADD     #1, 15, B
+        ADD     *AR5-, 16, B
+        STH     B, *AR1-
+sf_fin:
+        STH     A, *AR4+                ; *sr++ = v[0] = sri
+        STH     A, *(D_V)
         BANZ    sf_k, *AR7-
         RSBX    OVM
         RSBX    FRCT
@@ -556,21 +641,23 @@ sf_i:
 ; post : Postprocessing (deemphasis, truncation and upscaling) of D_S
 post:
         STM     #D_S, AR2
-        STM     #159, AR7
-        NOP
-pp_l:
-        LD      *(D_MSR), T             ; tmp = GSM_MULT_R(msr, 28180)
-        MPY     #28180, A
-        ADD     #4000h, A
-        SFTA    A, -15
-        ADD     *AR2, A                 ; msr = GSM_ADD(*s, tmp)
-        CALL    sat16
-        STL     A, *(D_MSR)
-        ADD     *(D_MSR), A             ; *s = GSM_ADD(msr, msr) & 0xFFF8
-        CALL    sat16
-        AND     #0FFF8h, A
-        STL     A, *AR2+
-        BANZ    pp_l, *AR7-
+        ST      #28180, *(VX_TMP)
+        LD      *(VX_TMP), T
+        SSBX    FRCT                    ; high words, OVM saturation = GSM_ADD
+        SSBX    OVM
+        STM     #159, BRC
+        RPTB    pp_fin - 1
+        MPY     *(D_MSR), A             ; tmp = GSM_MULT_R(msr, 28180)
+        ADD     #1, 15, A
+        ADD     *AR2, 16, A             ; msr = GSM_ADD(*s, tmp)
+        STH     A, *(D_MSR)
+        LD      *(D_MSR), 16, A         ; *s = GSM_ADD(msr, msr) & 0xFFF8
+        ADD     *(D_MSR), 16, A
+        AND     #0FFF8h, 16, A
+        STH     A, *AR2+
+pp_fin:
+        RSBX    OVM
+        RSBX    FRCT
         RET
 
 ; =============================================================================================
@@ -627,7 +714,11 @@ fe_sf:
 fe_dp:
         LD      *AR2+, A
         ADD     *AR3, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR3+
         BANZ    fe_dp, *AR7-
         LD      *(EX_PD), A
@@ -671,6 +762,13 @@ s32_b:
 
 ; asl_v : A <<= *(VX_SH). Uses AR0.
 asl_v:
+        BITF    *(VX_SH), #0FFF0h       ; 0..15 : one shift by ASM = n
+        BC      al_n, TC
+        LD      *(VX_SH), ASM
+        NOP
+        LD      A, ASM, A
+        RET
+al_n:
         MVDM    *(VX_SH), AR0
         NOP
         NOP
@@ -762,7 +860,11 @@ pr_l:
         STL     A, *(E_MP)
         LD      *(E_MP), A              ; *so = GSM_ADD(mp, msp)
         ADD     B, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR3+
         BANZ    pr_l, *AR7-
         RET
@@ -775,7 +877,11 @@ ac:
 ac_m:
         LD      *AR2+, A
         ABS     A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         LD      A, B
         SUB     *(EX_SMAX), B
         BC      ac_m1, BLEQ
@@ -868,7 +974,11 @@ rf_a:
 rf_n:
         LD      *(E_P + 1), A           ; temp = GSM_ABS(P[1])
         ABS     A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *(EX_NUM)
         LD      *(E_P), B               ; P[0] < temp : r[n..8] = 0
         STL     B, *(EX_DEN)
@@ -891,7 +1001,11 @@ rf_p:
         STL     A, *(EX_TMP)
         LD      *(EX_TMP), A
         ADD     *(E_P), A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *(E_P)
         STM     #E_P + 1, AR2
         STM     #E_K + 1, AR3
@@ -907,7 +1021,11 @@ rf_m:
         STL     A, *(EX_TMP)
         LD      *(EX_TMP), A
         ADD     *AR2(1), A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR2
         MPY     *AR2(1), A              ; K[m] = GSM_ADD(K[m], GSM_MULT_R(P[m + 1], r))
         ADD     #4000h, A
@@ -915,7 +1033,11 @@ rf_m:
         STL     A, *(EX_TMP)
         LD      *(EX_TMP), A
         ADD     *AR3, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR3+
         MAR     *AR2+
         BANZ    rf_m, *AR7-
@@ -942,7 +1064,11 @@ to_lar:
 tl_l:
         LD      *AR2, A
         ABS     A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         LD      A, B
         SUB     #22118, B
         BC      tl_1, BGEQ
@@ -978,9 +1104,17 @@ qu_l:
         STL     A, *(EX_TMP)
         LD      *(EX_TMP), A            ; GSM_ADD(GSM_ADD(temp, B), 256)
         ADD     *AR3(1), A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         ADD     #256, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         SFTA    A, -9
         LD      A, B                    ; temp > MAC ? MAC - MIC : temp < MIC ? 0 : temp - MIC
         SUB     *AR3(2), B
@@ -1013,26 +1147,24 @@ sa_flt:
         SSBX    FRCT                    ; 2 a b : GSM_MULT_R(a, b) = high word of 2 a b + 8000h
         SSBX    OVM                     ; 32-bit saturation = GSM_ADD on the high words
 sa_k:
-        LD      *AR4, A                 ; di = sav = *s
-        STL     A, *(EX_DI)
-        STL     A, *(EX_SAV)
+        LD      *AR4, 16, A             ; di = sav = *s ; A(15-0) = FFFFh (see sf_k)
+        OR      #0FFFFh, A
+        STH     A, *(EX_SAV)
         STM     #D_LARP, AR2
         STM     #E_U, AR3
-        STM     #7, AR6
-sa_i:
+        STM     #7, BRC
+        RPTB    sa_fin - 1
         LD      *AR2+, T                ; rpi (never -32768 : LARp_to_rp)
-        MPY     *(EX_DI), A             ; sav = GSM_ADD(ui, GSM_MULT_R(rpi, di))
-        ADD     #1, 15, A
-        ADD     *AR3, 16, A
-        MPY     *AR3, B                 ; di = GSM_ADD(di, GSM_MULT_R(rpi, ui))
+        MPYA    B                       ; sav = GSM_ADD(ui, GSM_MULT_R(rpi, di))
         ADD     #1, 15, B
-        ADD     *(EX_DI), 16, B
+        ADD     *AR3, 16, B
+        MAC     *AR3, A                 ; di = GSM_ADD(di, GSM_MULT_R(rpi, ui)) : FFFFh + 8001h = 8000h
+        ADD     #-32767, A              ; of rounding (a saturation on the way gives the same word)
+        OR      #0FFFFh, A
         MVKD    EX_SAV, *AR3+           ; u[i] = sav
-        STH     A, *(EX_SAV)
-        STH     B, *(EX_DI)
-        BANZ    sa_i, *AR6-
-        LD      *(EX_DI), A
-        STL     A, *AR4+
+        STH     B, *(EX_SAV)
+sa_fin:
+        STH     A, *AR4+                ; *s = di
         BANZ    sa_k, *AR7-
         RSBX    OVM
         RSBX    FRCT
@@ -1046,7 +1178,11 @@ ltp_par:
 lp_m:
         LD      *AR2+, A
         ABS     A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         LD      A, B
         SUB     *(EX_SMAX), B
         BC      lp_m1, BLEQ
@@ -1081,28 +1217,28 @@ lp_w:
         ST      #0, *(EX_LMAX + 1)
         ST      #40, *(EX_NC)
         ST      #40, *(EX_LAM)
+        LD      *(EX_PDP), A            ; dp[-40]
+        SUB     #40, A
+        STLM    A, AR4
+        STM     #40, AR6                ; lambda
+        STM     #80, AR7
+        LD      #0, B                   ; B = L_max
 lp_l:
-        LD      *(EX_PDP), A            ; L_result = sum wt[k] dp[k - lambda]
-        SUB     *(EX_LAM), A
-        STLM    A, AR3
+        MVMM    AR4, AR3                ; L_result = sum wt[k] dp[k - lambda]
         STM     #E_WT, AR2
-        NOP
         RPTZ    A, #39
         MAC     *AR2+, *AR3+, A
-        LD      *(EX_LMAX), 16, B       ; L_result > L_max : Nc = lambda
-        OR      *(EX_LMAX + 1), B
-        SUB     A, B
-        BC      lp_n, BGEQ
-        STH     A, *(EX_LMAX)
-        STL     A, *(EX_LMAX + 1)
-        LD      *(EX_LAM), B
-        STL     B, *(EX_NC)
+        SUB     B, A                    ; L_result > L_max (strictly) : Nc = lambda, L_max = L_result
+        BC      lp_n, ALEQ
+        ADD     B, A
+        LD      A, B
+        MVMD    AR6, EX_NC
 lp_n:
-        LD      *(EX_LAM), B
-        ADD     #1, B
-        STL     B, *(EX_LAM)
-        SUB     #120, B
-        BC      lp_l, BLEQ
+        MAR     *AR4-
+        MAR     *AR6+
+        BANZ    lp_l, *AR7-
+        STH     B, *(EX_LMAX)
+        STL     B, *(EX_LMAX + 1)
         LD      *(EX_NC), A
         STL     A, *AR5
         LD      #6, A                   ; L_max = (L_max << 1) >> (6 - scal)
@@ -1195,7 +1331,11 @@ la_k:
         STL     A, *(EX_TMP)
         LD      *AR3+, A                ; e[k] = GSM_SUB(d[k], dpp[k])
         SUB     *(EX_TMP), A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR6+
         BANZ    la_k, *AR7-
         RET
@@ -1214,7 +1354,11 @@ we_k:
         RPT     #10
         MAC     *AR2+, *AR3+, A
         SFTA    A, -13
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR4+
         LD      *(EX_K), B
         ADD     #1, B
@@ -1272,7 +1416,11 @@ gs_x:
 aq_m:
         LD      *AR2+, A
         ABS     A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         LD      A, B
         SUB     *(EX_XMAX), B
         BC      aq_m1, BLEQ
@@ -1296,7 +1444,11 @@ aq_e1:
         LD      *(EX_XMAX), A
         CALL    asr_v
         ADD     *(EX_EXP), 3, A
-        CALL    sat16
+        SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
+        SFTA    A, 15                   ; (SFTA shifts at most 15)
+        SFTA    A, 1
+        SFTA    A, -16
+        RSBX    OVM
         STL     A, *AR5(3)
         CALL    xm_em
         LD      #6, A                   ; temp1 = 6 - exp, temp2 = NRFAC[mant]
