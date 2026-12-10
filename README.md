@@ -31,8 +31,13 @@ its outputs.
 - **Tested against TI's outputs, not its instructions:** `dsp_tester` gives the same inputs to both
   ROMs and compares what they write. No TI code is copied or translated.
 
-This is interoperability work, not a strict two-team clean room: the project also disassembles and
-traces the TI ROM to debug the emulator itself.
+This is interoperability work, not a strict two-team clean room. The two halves of the project
+differ here:
+
+- **The emulator** (the C54x core and the Calypso peripherals) was built entirely against the TI
+  ROM: disassembled, traced and run until it behaved as on silicon.
+- **The free ROM's source** was not: it is written from the specs and libgsm, and the TI ROM
+  only enters as the I/O contract it must honour and the outputs it is tested against.
 
 ## Known issues
 
