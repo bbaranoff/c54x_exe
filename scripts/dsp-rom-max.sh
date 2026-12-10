@@ -57,9 +57,7 @@ MONTANT_ROM_UL=1
 MONTANT_ROM_TX=1
 UL_RAW=1
 PONT_DSP_DECHIFFRE=0
-CALYPSO_A5=1
 MONTANT_REQREF=0
-CALYPSO_C54X_BCTC_ETENDU=1
 PONT_CAN_TOA=
 PONT_CAN_SB_TOA=
 PONT_CAN_SB=
@@ -89,9 +87,9 @@ etape_profil() {
     while IFS= read -r l; do [ -n "$l" ] && sed -i "/^${l%%=*}=/d" "$DEFAULTS"; done < <(profil_lignes)
     sed -i '/^FIRMWARE_ELF=/d;/^FIRMWARE_BIN=/d;/^CALYPSO_NORM_TC=/d;/^CALYPSO_C54X_BCTC_NORM=/d;/^PONT_UL_RAW_TCH=/d;/^# parole montante ROM/d;/^BANC_VOCODEUR=/d;/^CALYPSO_VSP=/d;/^CALYPSO_C54X_BCD_CARRY=/d;/^CALYPSO_C54X_OVM_LOGIQUE=/d;/^CALYPSO_MAC=/d;/^CALYPSO_C54X_BCD_TC=/d;/^CALYPSO_C54X_BCTC_COMBO=/d;/^# vocodeur ROM/d' "$DEFAULTS"
     { profil_doc; profil_lignes
-      if [ "$PAROLE_ROM" = 1 ]; then printf '# parole montante ROM (--parole-rom, defaut)\nCALYPSO_NORM_TC=0\nCALYPSO_C54X_BCTC_NORM=1\nPONT_UL_RAW_TCH=1\n'
+      if [ "$PAROLE_ROM" = 1 ]; then printf '# parole montante ROM (--parole-rom, defaut)\nPONT_UL_RAW_TCH=1\n'
       else printf '# parole montante hote (--parole-hote)\n'; fi
-      if [ "$VOCODEUR_ROM" = 1 ]; then printf '# vocodeur ROM (--vocodeur-rom, defaut)\nBANC_VOCODEUR=rom\nCALYPSO_VSP=1\nCALYPSO_C54X_BCD_CARRY=1\nCALYPSO_C54X_OVM_LOGIQUE=1\nCALYPSO_MAC=1\nCALYPSO_C54X_BCD_TC=1\nCALYPSO_C54X_BCTC_COMBO=1\n'
+      if [ "$VOCODEUR_ROM" = 1 ]; then printf '# vocodeur ROM (--vocodeur-rom, defaut)\nBANC_VOCODEUR=rom\nCALYPSO_VSP=1\n'
       else printf '# vocodeur hote, GAPK (--vocodeur-hote)\n'; fi
       if [ "$FWGPRS" = 1 ]; then printf 'FIRMWARE_ELF=%s\nFIRMWARE_BIN=%s\n' "$FW_GPRS" "${FW_GPRS%.elf}.bin"
       else printf '# FIRMWARE_ELF=%s   # --fw-gprs : layer1 avec PDCH (L1CTL_GPRS_*)\n' "$FW_GPRS"; fi

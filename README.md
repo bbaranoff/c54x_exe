@@ -202,16 +202,7 @@ it downloads the original from freecalypso.org and every mirror, prints SHA-256 
 compares each copy byte for byte (`cmp`) and gives a verdict (`--local FILE` checks a copy
 of your own, exit code 0 when everything is identical).
 
-Two inert-by-default probes in `src/pont.c` (environment variables, `--arm` mode):
-
-- `PONT_TX_SONDE=N` — for N frames where the ARM has posted `d_task_u`/`d_task_ra`, log
-  which DSP data words the ROM wrote and dump the changed ranges to `/tmp/tx-sonde/`.
-- `PONT_TX_INJECT=FILE` — after `montant.c` has published a real uplink block (so the link
-  is untouched), overwrite `a_cu` with the next 23-byte block of FILE (one hex line each);
-  the ROM output for each block lands in `/tmp/tx-sonde/inj_<n>.txt`.
-  `PONT_TX_TRACE_BLOC=N` single-steps the ROM on injected block N and logs every write to
-  the TX buffers with its PC (`/tmp/c54x-pont/trace-tx.txt`).
-- `PONT_TX_OMBRE=1` — compares each real SDCCH block coded by the ROM with
+Shadow mode in `src/pont.c` (`--arm` mode): `PONT_TX_OMBRE=1` compares each real SDCCH block coded by the ROM with
   `gsm0503_xcch_encode` (`/tmp/tx-sonde/ombre.txt`, `reel.txt`).
 
 Uplink coding (`/opt/GSM/tests/rom-tx/README.md`): the ROM writes the

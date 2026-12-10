@@ -227,7 +227,6 @@ if [ -n "$FIRMWARE_FLASH" ]; then
     export CALYPSO_PONT_ARM_LOCK="${CALYPSO_PONT_ARM_LOCK:-1}"
     # TI L1: SB window opened at the end of the previous frame (otherwise BCCH shifted by one frame,
     export CALYPSO_BSP_SB_FIN_TRAME="${CALYPSO_BSP_SB_FIN_TRAME:-1}"
-    export CALYPSO_BSP_NB_MARGE="${CALYPSO_BSP_NB_MARGE:-1}"
     # NB TOA canned at the TI target (pont.c).
     export PONT_CAN_NB_TOA="${PONT_CAN_NB_TOA:-}"
     # fake air: noise outside the cell's ARFCN (calypso_bsp.c faux_air_*), ARFCN of the radio plan
@@ -365,33 +364,11 @@ PANNEAU_LOGS="${PANNEAU_LOGS:-/run/user/0/osmo-nitb/logs}"
 # The panel's FFT reads /tmp/iq_fft_ms.fifo, which pont.py only fills when
 # recording is active: --no-record would silence it.
 PONT_AIRREC="${PONT_AIRREC:-1}"
-# TOA of 5; the osmocom-bb layer1 wants 4 (16 qbits, layer1/toa.c) and printed "TOA AVG is not
-# 16 qbits, correcting (got 20)" every 250 bursts, for ever (moving tpu_offset moves nothing
-# Magnetite set its own value (1) above.
-export CALYPSO_BSP_NB_MARGE="${CALYPSO_BSP_NB_MARGE:-2}"
-# FIDELITY OF THE C54x CORE, BY DEFAULT FOR EVERY START.
-# execute the ROM as the silicon does: BCD on TC and on the carry evaluated for real WITH their two delay
-# slots, BC TC after a normalisation, logical OVM, MAC.
-# (14-demarrage.sh, profile --vocodeur-rom): a chain started any other way (lone firmware, run.sh by hand)
-# ran a core where `bcd X, tc` always jumped and skipped its delay slots.
-# read loop then dumped the wrong memory.
-export CALYPSO_NORM_TC="${CALYPSO_NORM_TC:-0}"
-export CALYPSO_C54X_BCTC_NORM="${CALYPSO_C54X_BCTC_NORM:-1}"
-export CALYPSO_C54X_BCD_CARRY="${CALYPSO_C54X_BCD_CARRY:-1}"
-export CALYPSO_C54X_OVM_LOGIQUE="${CALYPSO_C54X_OVM_LOGIQUE:-1}"
-export CALYPSO_MAC="${CALYPSO_MAC:-1}"
-export CALYPSO_C54X_BCD_TC="${CALYPSO_C54X_BCD_TC:-1}"
-export CALYPSO_C54X_BC_TC="${CALYPSO_C54X_BC_TC:-1}"       # real TC on every BC TC/NTC (2026-12-03, checked: SMS, USSD, call, voice)
-export CALYPSO_C54X_BCTC_COMBO="${CALYPSO_C54X_BCTC_COMBO:-1}"
-export CALYPSO_C54X_BCTC_ETENDU="${CALYPSO_C54X_BCTC_ETENDU:-1}"  # BC tc/ntc on the true TC after cmpr/bit/bitt, cmpm/bitf + ST
-export CALYPSO_A5="${CALYPSO_A5:-1}"                            # A5 coprocessor of the silicon: the ROM deciphers
 export MONTANT_EFFACE_TASK_RA="${MONTANT_EFFACE_TASK_RA:-0}"    # RACH: the ROM codes the access burst
 export MONTANT_ROM_UL="${MONTANT_ROM_UL:-1}"                    # uplink SDCCH/SACCH coded by the ROM
 export MONTANT_ROM_TX="${MONTANT_ROM_TX:-1}"                    # final ROM bursts published to the bridge
-export CALYPSO_RHEA_DMA_XFER="${CALYPSO_RHEA_DMA_XFER:-1}"      # without it: no SB, no BCCH, no SI
 export CALYPSO_BSP_STREAM="${CALYPSO_BSP_STREAM:-1}"            # one TS0 burst per frame, in FN order
 export PONT_DONE_TOT="${PONT_DONE_TOT:-1}"                      # perf.sh: DSP phase B in parallel with the ARM
-export PONT_DSP_SLICE="${PONT_DSP_SLICE:-0}"                    # perf.sh: the core chooses its yield boundaries
 export CALYPSO_REJEU_ENREG="${CALYPSO_REJEU_ENREG:-0}"          # perf.sh: TCH replay capture only when diagnosing
 # THE DEFAULT PROFILE IS "FAITHFUL DSP + ROM VOCODER" (as start-native.sh --vocodeur-rom): the ROM vocodes
 # through the modelled voice port, and its uplink TCH bursts go on the air.
@@ -587,10 +564,6 @@ etape2() {   # the ARM
     [ "$GDB" = 1 ] && dire "   gdb ARM : telnet 0 $GDB_TELNET  (stub tcp::$GDB_STUB, log $RUNDIR/gdb.log)"
     case "${QEMU_ICOUNT:-}" in ''|0|off) ;; *) dire "   icount : $QEMU_ICOUNT" ;; esac
     [ -n "${QEMU_DEBUG_FLAGS:-}" ] && [ "${ASSEMBLY_LOGS:-0}" != 1 ] && dire "   QEMU log -d $QEMU_DEBUG_FLAGS: $RUNDIR/qemu-debug.log"
-    if [ -n "${CALYPSO_MAILBOX:-}" ] && [ "${CALYPSO_MAILBOX}" != 0 ]; then
-        local _mb="${CALYPSO_MAILBOX_FILE:-${LOG_DIR:-/tmp/calypso/logs}/mailbox.log}"
-        dire "   mailbox ARM<->DSP: ${_mb} (DSP side, c54x_exe) and ${_mb%.log}-arm.log (ARM side, QEMU); CALYPSO_MAILBOX=$CALYPSO_MAILBOX"
-    fi
     [ "${ASSEMBLY_LOGS:-0}" = 1 ] && dire "   ARM asm trace: $(readlink -f "$RUNDIR/qemu-asm.log") (-d ${ASSEMBLY_LOGS_FLAGS:-in_asm}${ASSEMBLY_LOGS_FILTRE:+, -dfilter $ASSEMBLY_LOGS_FILTRE}${ASSEMBLY_LOGS_FIFO:+, via FIFO}, QEMU_LOG_BUFFERED=$QEMU_LOG_BUFFERED)$([ "${ASSEMBLY_LOGS_RING:-1}" = 1 ] && echo " ; ring of executed blocks: $(readlink -f "$RUNDIR/qemu-tbring" 2>/dev/null) (tbring-dump)")"
     return 0   # the test above is false without ASSEMBLY_LOGS: "--step 2" must not exit 1 for that
 }

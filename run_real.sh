@@ -30,8 +30,7 @@ for u in osmo-hlr osmo-stp osmo-msc osmo-mgw osmo-bsc; do systemctl is-active --
 systemctl restart osmo-bts-trx; sleep 3
 mkdir -p "$RUNDIR"; : > "$RUNDIR/mobile.log"; : > "$RUNDIR/osmocon.log"; : > "$RUNDIR/pont.log"
 export MODE=dsp PONT=1 IQ=none INSNS="${INSNS:-60000}" LOCKSTEP="${LOCKSTEP:-1}"
-export CALYPSO_RHEA_DMA_XFER=1 CALYPSO_BSP_DIRECT_FEED=1 CALYPSO_BSP_STREAM=1
-export PONT_NB_DEBUG="${PONT_NB_DEBUG:-1}"
+export CALYPSO_BSP_STREAM=1
 "$HERE/run.sh" || { echo "== run.sh failed"; exit 1; }
 echo "== observation ${SECS}s ..."
 sleep "$SECS"

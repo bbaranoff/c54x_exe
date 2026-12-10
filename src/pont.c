@@ -48,7 +48,6 @@
 #include "carte_tx.h"
 #include "hw/arm/calypso/calypso_debug.h"
 
-extern int g_toa_grille, g_toa_valeur;   /* c54x_mem.c: provenance of the TOA */
 extern uint32_t g_c54x_exe_fn;          /* main.c: value returned by calypso_trx_get_fn() */
 
 static volatile sig_atomic_t g_stop;
@@ -133,172 +132,6 @@ static bool envoyer(int fd, uint32_t type, uint32_t a, uint32_t b)
     return send(fd, &m, sizeof(m), MSG_NOSIGNAL) == (ssize_t)sizeof(m);
 }
 
-/* PC profile: c54x_run is driven in slices of 64 instructions and the PC sampled between two slices
- * is charged to a 64-word bucket. */
-#define PROFIL_SEAU 64
-static unsigned long g_profil[0x10000 / PROFIL_SEAU];
-static uint32_t g_profil_hw;     /* high-water mark: highest PC seen (boot excluded) */
-static long g_trace_reste = -1;
-static FILE *g_trace_f;
-static bool g_trace_ouverte;
-static uint32_t g_trace_pc_lo, g_trace_pc_hi;   /* PONT_TRACE_PC=lo-hi: open the trace when PC enters [lo,hi] */
-static void trace_armer(void)
-{
-    static bool fait;
-    if (fait) return;
-    fait = true;
-    const char *e = calypso_getenv("PONT_TRACE_FB");
-    const char *r = calypso_getenv("PONT_TRACE_PC");
-    if (e && *e) { g_trace_reste = atol(e); g_trace_f = fopen("/tmp/c54x-pont/trace-fb.txt", "w"); }
-    if (r && *r) {
-        char *fin = NULL; g_trace_pc_lo = (uint32_t)strtoul(r, &fin, 0);
-        g_trace_pc_hi = (fin && *fin == '-') ? (uint32_t)strtoul(fin + 1, NULL, 0) : g_trace_pc_lo;
-        if (g_trace_reste <= 0) g_trace_reste = 4000;
-        if (!g_trace_f) g_trace_f = fopen("/tmp/c54x-pont/trace-fb.txt", "w");
-    }
-}
-/* DARAM cells watched during the trace: every change is logged with the PC of the instruction that
- * made it (before/after diff on each step). */
-/* Cells watched during the trace. */
-#define CEL_W(p, off)   (uint16_t)(C54X_API_BASE + (API_W_PAGE(p) + (off)) / 2)
-#define CEL_R(p, off)   (uint16_t)(C54X_API_BASE + (API_R_PAGE(p) + (off)) / 2)
-#define CEL_NDB(off)    (uint16_t)(C54X_API_BASE + (API_NDB + (off)) / 2)
-
-static const uint16_t g_cellules[] = {
-    /* --- ARM -> DSP pages (calypso_api.h) ------------------------------- */
-    CEL_W(0, WP_D_TASK_MD), CEL_W(1, WP_D_TASK_MD),   /* 0x0804/0x0818 the posted task */
-    CEL_W(0, WP_D_TASK_D),  CEL_W(1, WP_D_TASK_D),    /* 0x0800/0x0814 */
-    CEL_W(0, WP_D_FN),      CEL_W(1, WP_D_FN),        /* 0x0808/0x081c */
-
-    /* --- NDB (calypso_api.h + calypso_fbsb.h) --------------------------- */
-    CEL_NDB(NDB_D_DSP_PAGE),                          /* 0x08d4 page toggle */
-    CEL_NDB(NDB_D_FB_DET),                            /* 0x08f8 FB found flag */
-    CEL_NDB(NDB_A_SYNC_DEMOD + 2 * D_TOA),            /* 0x08fa */
-    CEL_NDB(NDB_A_SYNC_DEMOD + 2 * D_PM),             /* 0x08fb */
-    CEL_NDB(NDB_A_SYNC_DEMOD + 2 * D_ANGLE),
-    CEL_NDB(NDB_A_SYNC_DEMOD + 2 * D_SNR),
-
-    /* --- DSP -> ARM pages: a_sch[0,1,3,4], BOTH pages -------------------- */
-    CEL_R(0, RP_A_SCH + 0), CEL_R(0, RP_A_SCH + 2),
-    CEL_R(0, RP_A_SCH + 6), CEL_R(0, RP_A_SCH + 8),   /* 0x0837 38 3a 3b */
-    CEL_R(1, RP_A_SCH + 0), CEL_R(1, RP_A_SCH + 2),
-    CEL_R(1, RP_A_SCH + 6), CEL_R(1, RP_A_SCH + 8),   /* 0x084b 4c 4e 4f */
-
-    /* --- FB correlator input, read out of the mask ROM ------ */
-    0x3fb5,
-    0x0cce,   /* buffer A, same two instructions; also the AAD the DMA uses */
-    0x0d2e,   /* buffer B, idem */
-    0x0e4e,   /* second DARAM target seen in the rhea-dma RX transfers */
-    0x2a00,
-
-    /* --- cells whose meaning is stated elsewhere in the tree ------------- */
-    0x3f92,   /* calypso_dma.h:9 source of d_error_status (0x08d5) */
-    0x43d8,   /* calypso_bsp.c:1567 poked per burst on the FB/SB mission */
-    0x43d5,   /* c54x_mem.c:2229 PROM 0xb4be stm #0x43d5 ; reada *AR1+ */
-    0x098c,   /* calypso_mailbox.c:46 mailbox poll (0xde86 ld *(0x098c)) */
-    0x435e,   /* calypso_c54x.c:4574 bit13 = DMA config lock */
-    0x4368,   /* c54x_mem.c:1835 DISPATCH-CELL-RESEED */
-    0x3fb0,   /* c54x_probes.c:505 BSP read window 0x3fb0..0x3fbf */
-    0x0000 };
-#define N_CELLULES (sizeof(g_cellules) / sizeof(g_cellules[0]))
-static uint16_t g_cell_prev[N_CELLULES];
-static uint16_t g_trace_pc_prev;
-/* Extra areas watched during an injection trace (PONT_TX_TRACE_BLOC): a_cu (coder input) and the
- * output buffer 0x4280.. */
-static uint16_t g_zone_prev[0x10000];
-static bool g_zone_active;
-static void trace_zones(C54xState *dsp, bool init)
-{
-    static const struct { unsigned a, n; } z[] = { {0x0a06, 16}, {0x4280, 32}, {0x2be4, 52}, {0x2bc0, 8}, {0x3f8a, 8} };
-    for (unsigned r = 0; r < sizeof z / sizeof z[0]; r++)
-        for (unsigned k = 0; k < z[r].n; k++) {
-            unsigned a = z[r].a + k; uint16_t v = dsp->data[a];
-            if (!init && v != g_zone_prev[a] && g_trace_f)
-                fprintf(g_trace_f, "      Z data[%04x] %04x -> %04x   (by pc=%04x)\n", a, g_zone_prev[a], v, g_trace_pc_prev);
-            g_zone_prev[a] = v;
-        }
-}
-static void trace_cellules(C54xState *dsp, bool init)
-{
-    if (g_zone_active) trace_zones(dsp, init);
-    for (unsigned i = 0; i < N_CELLULES; i++) {
-        uint16_t v = dsp->data[g_cellules[i]];
-        if (!init && v != g_cell_prev[i] && g_trace_f)
-            fprintf(g_trace_f, "      W data[%04x] %04x -> %04x   (by pc=%04x)\n",
-                    g_cellules[i], g_cell_prev[i], v, g_trace_pc_prev);
-        g_cell_prev[i] = v;
-    }
-}
-
-static inline void trace_pas(C54xState *dsp)
-{
-    if (g_trace_reste <= 0 || !g_trace_f || !g_trace_ouverte) return;
-    trace_cellules(dsp, false);
-    g_trace_pc_prev = dsp->pc & 0xffff;
-    uint16_t op = dsp->prog[dsp->pc & 0x3ffff];
-    uint16_t op2 = dsp->prog[(dsp->pc + 1) & 0x3ffff];
-    fprintf(g_trace_f, "%04x  %04x %04x  A=%010llx B=%010llx AR1=%04x AR2=%04x AR3=%04x AR4=%04x DP=%03x INTM=%d IMR=%04x IFR=%04x SP=%04x T=%04x BRC=%04x RSA=%04x REA=%04x ST0=%04x ST1=%04x insn=%u\n",
-            dsp->pc & 0xffff, op, op2,
-            (unsigned long long)(dsp->a & 0xffffffffffULL), (unsigned long long)(dsp->b & 0xffffffffffULL),
-            dsp->ar[1], dsp->ar[2], dsp->ar[3], dsp->ar[4], dsp->st0 & 0x1ff, !!(dsp->st1 & 0x800),
-            dsp->imr, dsp->ifr, dsp->sp, dsp->t, dsp->brc, dsp->rsa, dsp->rea, dsp->st0, dsp->st1, dsp->insn_count);
-    if (--g_trace_reste == 0) { fclose(g_trace_f); g_trace_f = NULL; printf("pont : FB trace done (/tmp/c54x-pont/trace-fb.txt)\n"); }
-}
-
-/* PONT_PC_COUNT=pc1,pc2,... */
-static uint16_t g_pcc[16]; static unsigned long g_pcc_n[16]; static int g_pcc_k = -1;
-static void pcc_armer(void)
-{
-    if (g_pcc_k >= 0) return;
-    g_pcc_k = 0;
-    const char *e = calypso_getenv("PONT_PC_COUNT");
-    while (e && *e && g_pcc_k < 16) {
-        char *fin = NULL; long v = strtol(e, &fin, 0);
-        if (fin == e) break;
-        g_pcc[g_pcc_k++] = (uint16_t)v;
-        e = (*fin == ',') ? fin + 1 : fin;
-    }
-}
-/* PONT_DUMP_DATA=addr:n,addr:n : DARAM words printed along with the profile. */
-static void dump_publier(C54xState *dsp)
-{
-    const char *e = calypso_getenv("PONT_DUMP_DATA");
-    while (e && *e) {
-        char *fin = NULL; long a = strtol(e, &fin, 0); long n = 8;
-        if (fin == e) break;
-        if (*fin == ':') n = strtol(fin + 1, &fin, 0);
-        printf("  data[%04lx..] :", a);
-        for (long i = 0; i < n && i < 32; i++) printf(" %04x", dsp->data[(a + i) & 0xffff]);
-        printf("\n");
-        e = (*fin == ',') ? fin + 1 : fin;
-    }
-}
-static void pcc_publier(void)
-{
-    if (g_pcc_k <= 0) return;
-    printf("  exact passes:");
-    for (int i = 0; i < g_pcc_k; i++) { printf(" %04x:%lu", g_pcc[i], g_pcc_n[i]); g_pcc_n[i] = 0; }
-    printf("\n");
-}
-
-/* ── TX PROBE: does the ROM execute the uplink tasks? */
-static uint16_t *g_tx_snap;
-static int g_tx_n = -1, g_tx_arme;
-static int tx_sonde_active(void)
-{
-    if (g_tx_n < 0) { const char *e = calypso_getenv("PONT_TX_SONDE"); g_tx_n = (e && *e) ? atoi(e) : 0; }
-    return g_tx_n > 0;
-}
-static void tx_sonde_avant(const C54xState *dsp, const uint16_t *api_ram)
-{
-    (void)api_ram;
-    g_tx_arme = 0;
-    if (!tx_sonde_active()) return;
-    if (!g_tx_snap) g_tx_snap = malloc(sizeof(uint16_t) * C54X_DATA_SIZE);
-    if (!g_tx_snap) return;
-    memcpy(g_tx_snap, dsp->data, sizeof(uint16_t) * C54X_DATA_SIZE);
-    g_tx_arme = 1;
-}
 static void sonde_dossier(const char *d)
 {
     (void)mkdir(d, 0700);
@@ -325,154 +158,10 @@ static FILE *sonde_fopen(const char *nom, const char *mode)
     return f;
 }
 
-static void tx_sonde_apres(const C54xState *dsp, const uint16_t *api_ram, uint32_t fn)
-{
-    if (!g_tx_arme || !g_tx_snap || g_tx_n <= 0) return;
-    g_tx_arme = 0;
-    /* triggers if an uplink task is posted in one of the W pages, and ALSO on the next frame (the
-     * ROM may execute it one frame later). */
-    static int suite;
-    int pose = api_ram[(API_W_PAGE(0) + WP_D_TASK_U) / 2] || api_ram[(API_W_PAGE(1) + WP_D_TASK_U) / 2] ||
-               api_ram[(API_W_PAGE(0) + 0x06u) / 2] || api_ram[(API_W_PAGE(1) + 0x06u) / 2];
-    if (!pose && !suite) return;
-    suite = pose ? 1 : 0;
-    unsigned changes = 0, a, nplages = 0, runs = 0;
-    for (a = 0; a < C54X_DATA_SIZE; a++) if (dsp->data[a] != g_tx_snap[a]) changes++;
-    /* a frame where the ROM touches nothing (task already handled, ROM at rest) does not count
-     * among the N events: it would drown the measurement. */
-    if (changes == 0) return;
-    g_tx_n--;
-    printf("  [tx-sonde] fn=%u task_u: page0=0x%04x page1=0x%04x task_ra: page0=0x%04x page1=0x%04x pc=0x%04x\n", fn,
-           api_ram[(API_W_PAGE(0) + WP_D_TASK_U) / 2], api_ram[(API_W_PAGE(1) + WP_D_TASK_U) / 2],
-           api_ram[(API_W_PAGE(0) + 0x06u) / 2], api_ram[(API_W_PAGE(1) + 0x06u) / 2], dsp->pc);
-    printf("  [tx-sonde]   %u data words modified during the frame\n", changes);
-    sonde_dossier("/tmp/tx-sonde");
-    for (a = 0; a < C54X_DATA_SIZE && nplages < 12; ) {
-        if (dsp->data[a] == g_tx_snap[a]) { a++; continue; }
-        unsigned b = a; unsigned n = 0;
-        while (b < C54X_DATA_SIZE && (dsp->data[b] != g_tx_snap[b] || (b + 1 < C54X_DATA_SIZE && dsp->data[b + 1] != g_tx_snap[b + 1]))) { b++; n++; }
-        if (n >= 8) {
-            char nom[96]; snprintf(nom, sizeof nom, "/tmp/tx-sonde/fn%u_%04x.txt", fn, a);
-            FILE *f = sonde_fopen(nom, "w");
-            if (f) { for (unsigned k = a; k < b; k++) fprintf(f, "%04x\n", dsp->data[k]); fclose(f); }
-            printf("  [tx-sonde]   modified data[0x%04x..0x%04x] (%u words) -> %s\n", a, b - 1, n, nom);
-            nplages++;
-        }
-        a = b + 1;
-    }
-    /* runs of >= 100 words holding 0 or 1, at least 40 of them modified */
-    for (a = 0; a < C54X_DATA_SIZE && runs < 4; ) {
-        if (dsp->data[a] > 1) { a++; continue; }
-        unsigned b = a, ch = 0, uns = 0;
-        while (b < C54X_DATA_SIZE && dsp->data[b] <= 1) { if (dsp->data[b] != g_tx_snap[b]) ch++; if (dsp->data[b]) uns++; b++; }
-        if (b - a >= 100 && ch >= 40 && uns > 0) {
-            printf("  [tx-sonde]   0/1 RUN data[0x%04x..0x%04x] len=%u modified=%u ones=%u :", a, b - 1, b - a, ch, uns);
-            for (unsigned k = 0; k < 24 && a + k < b; k++) printf(" %u", dsp->data[a + k]);
-            printf("\n"); runs++;
-        }
-        a = b + 1;
-    }
-    if (!runs) printf("  [tx-sonde]   no 0/1 bit run (word by word)\n");
-    fflush(stdout);
-}
-
-/* ── INJECTION OF L2 BLOCKS INTO THE ROM (linearity experiment) ────────────────
- * PONT_TX_INJECT=<file>: one line per 23-byte hex block. */
-#define TX_INJ_MAX 600
-static uint8_t g_inj_bloc[TX_INJ_MAX][23];
-static C54xState *dsp_global_tx;
-static int g_inj_n = -1, g_inj_i, g_inj_attente = -1;
-static void tx_inject_charger(void)
-{
-    const char *f = calypso_getenv("PONT_TX_INJECT");
-    g_inj_n = 0;
-    if (!f || !*f) return;
-    FILE *fp = fopen(f, "r");
-    if (!fp) { printf("  [tx-inject] %s unreadable\n", f); return; }
-    char ligne[256];
-    while (g_inj_n < TX_INJ_MAX && fgets(ligne, sizeof ligne, fp)) {
-        unsigned v[23]; int k = sscanf(ligne, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x",
-            &v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&v[6],&v[7],&v[8],&v[9],&v[10],&v[11],&v[12],&v[13],&v[14],&v[15],&v[16],&v[17],&v[18],&v[19],&v[20],&v[21],&v[22]);
-        if (k != 23) continue;
-        for (int i = 0; i < 23; i++) g_inj_bloc[g_inj_n][i] = (uint8_t)v[i];
-        g_inj_n++;
-    }
-    fclose(fp);
-    printf("  [tx-inject] %d test blocks loaded from %s\n", g_inj_n, f);
-}
-/* avant = B_BLUD of a_cu BEFORE montant_scruter(): a block has just been posted. */
-static void tx_inject_apres(uint16_t *api_ram, uint32_t fn, int avant)
-{
-    if (g_inj_n < 0) tx_inject_charger();
-    if (g_inj_n == 0 || !avant) return;
-    if (g_inj_i >= g_inj_n) {
-        if (g_inj_i == g_inj_n) { printf("  [tx-inject] fn=%u end: %d blocks injected\n", fn, g_inj_n); g_inj_i++; }
-        return;
-    }
-    uint16_t *w = &api_ram[(API_NDB + NDB_A_CU) / 2];
-    const uint8_t *b = g_inj_bloc[g_inj_i];
-    for (int i = 0; i < 23; i += 2)
-        w[3 + i / 2] = (uint16_t)(b[i] | ((i + 1 < 23 ? b[i + 1] : 0) << 8));
-    g_inj_attente = g_inj_i;   /* its output will be read at the end of the next frame */
-    { static long cible = -2;
-      if (cible == -2) { const char *e = calypso_getenv("PONT_TX_TRACE_BLOC"); cible = (e && *e) ? atol(e) : -1; }
-      if (cible == g_inj_i && !g_trace_f) {
-          const char *e = calypso_getenv("PONT_TX_TRACE_N");
-          g_trace_reste = (e && *e) ? atol(e) : 250000;
-          g_trace_f = fopen("/tmp/c54x-pont/trace-tx.txt", "w");
-          if (g_trace_f) { g_zone_active = true; g_trace_ouverte = true; trace_cellules(dsp_global_tx, true);
-              fprintf(g_trace_f, "# trace of injected block %d at fn=%u\n", g_inj_i, fn);
-              printf("  [tx-inject] trace opened (block %d, %ld instructions) -> /tmp/c54x-pont/trace-tx.txt\n", g_inj_i, g_trace_reste); }
-      } }
-    printf("  [tx-inject] fn=%u block=%d ->", fn, g_inj_i);
-    for (int i = 0; i < 23; i++) printf(" %02x", b[i]);
-    printf("\n");
-    g_inj_i++;
-}
-
-static void tx_inject_fulldump(const C54xState *dsp, int bloc, uint32_t fn, int d)
-{
-    static int actif=-1;
-    if (actif<0){const char*e=calypso_getenv("PONT_TX_FULLDUMP");actif=(e&&*e=='1');}
-    if(!actif) return;
-    if (d > 6) return;
-    sonde_dossier("/tmp/tx-full");
-    char nom[96]; snprintf(nom,sizeof nom,"/tmp/tx-full/full_%d_%d.txt",bloc,d);
-    FILE*f=sonde_fopen(nom,"w");
-    if(f){fprintf(f,"# fn=%u block=%d\n",fn,bloc);
-        for(unsigned a=0x2800;a<0x5c00;a++) fprintf(f,"%04x %04x\n",a,dsp->data[a]);
-        fclose(f);}
-}
-static void tx_inject_sortie(const C54xState *dsp, uint32_t fn)
-{
-    static int restant = 0, bloc = -1, d = 0;
-    if (g_inj_attente >= 0) { bloc = g_inj_attente; restant = 8; d = 0; }
-    if (restant <= 0) { g_inj_attente = -1; return; }
-    tx_inject_fulldump(dsp, bloc, fn, d + 1);
-    static const struct { unsigned a, n; } plages[] = {
-        {0x4280, 32}, {0x2be4, 52}, {0x2bc0, 8}, {0x3dc6, 9}, {0x5abb, 12}, {0x3f8a, 8}, {0x0809, 8}, {0x081d, 8}, {0x0a06, 15}
-    };
-    sonde_dossier("/tmp/tx-sonde");
-    d++;
-    char nom[96];
-    if (d == 1) snprintf(nom, sizeof nom, "/tmp/tx-sonde/inj_%d.txt", bloc);
-    else        snprintf(nom, sizeof nom, "/tmp/tx-sonde/injf_%d_%d.txt", bloc, d);
-    FILE *f = sonde_fopen(nom, "w");
-    if (f) {
-        fprintf(f, "# fn=%u block=%d d=%d\n", fn, bloc, d);
-        for (unsigned r = 0; r < sizeof plages / sizeof plages[0]; r++)
-            for (unsigned k = 0; k < plages[r].n; k++)
-                fprintf(f, "%04x %04x\n", plages[r].a + k, dsp->data[plages[r].a + k]);
-        fclose(f);
-    }
-    restant--;
-    g_inj_attente = -1;
-}
+static C54xState *dsp_global_tx;   /* the DSP, for the RACH dating outside the frame loop */
 
 /* ── SHADOW MODE: the ROM encodes, the host encodes, both are compared ───────── PONT_TX_OMBRE=1. */
 static int g_omb = -1, g_omb_att;
-static int g_txf_restant, g_txf_d; static uint8_t g_txf_l2[23];
-static int g_rt_restant, g_rt_d, g_rt_n; static uint8_t g_rt_l2[23];
 static uint8_t g_omb_l2[23];
 static unsigned long g_omb_blocs, g_omb_parfaits, g_omb_ok[4], g_omb_n[4];
 static void ombre_descendante(uint16_t *api_ram, uint32_t fn)
@@ -516,45 +205,9 @@ static void tx_ombre_pose(const uint16_t *api_ram, int blud_avant)
         if (i + 1 < 23) g_omb_l2[i + 1] = (uint8_t)(w[3 + i / 2] >> 8);
     }
     g_omb_att = 1;
-    { int a=-1; static int actif=-1; if(actif<0){const char*e=calypso_getenv("PONT_TX_TXFRAMES");actif=(e&&*e=='1');}
-      if(actif){ memcpy(g_txf_l2,g_omb_l2,23); g_txf_restant=10; g_txf_d=0; } (void)a; }
-    { static int ar=-1; if(ar<0){const char*e=calypso_getenv("PONT_TX_REELFULL");ar=(e&&*e=='1');}
-      if(ar){ memcpy(g_rt_l2,g_omb_l2,23); g_rt_restant=6; g_rt_d=0; } }
-}
-static void tx_txframes(const C54xState *dsp)
-{
-    static int actif=-1;
-    if(actif<0){const char*e=calypso_getenv("PONT_TX_TXFRAMES");actif=(e&&*e=='1');}
-    if(!actif||g_txf_restant<=0) return;
-    g_txf_d++;
-    sonde_dossier("/tmp/tx-sonde");
-    FILE*f=sonde_fopen("/tmp/tx-sonde/txf.txt","a");
-    if(f){for(int i=0;i<23;i++)fprintf(f,"%02x",g_txf_l2[i]);
-        fprintf(f," %d ",g_txf_d);
-        for(int w=0;w<32;w++)fprintf(f,"%04x",dsp->data[0x4280+w]);
-        fprintf(f,"\n");fclose(f);}
-    g_txf_restant--;
-}
-static void tx_reelfull(const C54xState *dsp, uint32_t fn)
-{
-    static int actif=-1;
-    if(actif<0){const char*e=calypso_getenv("PONT_TX_REELFULL");actif=(e&&*e=='1');}
-    if(!actif||g_rt_restant<=0||g_rt_n>=600) return;
-    g_rt_d++;
-    sonde_dossier("/tmp/tx-rt");
-    char nom[96]; snprintf(nom,sizeof nom,"/tmp/tx-rt/rt_%04d_%d.txt",g_rt_n,g_rt_d);
-    FILE*f=sonde_fopen(nom,"w");
-    if(f){for(int i=0;i<23;i++)fprintf(f,"%02x",g_rt_l2[i]);fprintf(f,"\n");
-        for(unsigned a=0x0800;a<0x0e00;a++)fprintf(f,"%04x %04x\n",a,dsp->data[a]);
-        for(unsigned a=0x2a00;a<0x2d00;a++)fprintf(f,"%04x %04x\n",a,dsp->data[a]);
-        for(unsigned a=0x4200;a<0x4300;a++)fprintf(f,"%04x %04x\n",a,dsp->data[a]);
-        fclose(f);}
-    g_rt_restant--; if(g_rt_restant==0) g_rt_n++;
 }
 static void tx_ombre_compare(const C54xState *dsp, uint32_t fn)
 {
-    tx_txframes(dsp);
-    tx_reelfull(dsp, fn);
     if (g_omb <= 0 || !g_omb_att) return;
     g_omb_att = 0;
     ubit_t e[1024] = {0};
@@ -1084,92 +737,34 @@ static void tx_rom_publier(const C54xState *dsp, uint32_t fn)
 }
 
 double pont_dsp_mhz = 104.0;
-static uint64_t g_cyc_trame0, g_cyc_coupe_a = ~0ULL;
+static uint64_t g_cyc_trame0;
 static bool g_cyc_plafond;               /* set by the first TICK: the cap only applies to the live path */
-static unsigned long g_cyc_coupees;      /* frames stopped by the cycle budget */
 static uint64_t cyc_budget(void) { return (uint64_t)(pont_dsp_mhz * 1e6 * 120.0 / 26000.0); }   /* 120/26 ms */
 #define FIN_DE_TRAME (1 << 30)          /* instruction budget of the end of frame under the cycle cap */
 
-static int c54x_run_profile(C54xState *dsp, int budget)
+static int c54x_run_plafond(C54xState *dsp, int budget)
 {
     int fait = 0;
-    static int libre = -1;
-    if (libre < 0) {
-        const char *e = calypso_getenv("PONT_DSP_SLICE");
-        libre = e && !strcmp(e, "0");
-    }
-    pcc_armer();
     while (fait < budget && !dsp->idle && dsp->running) {
         int n = budget - fait;
         if (dsp->cyc_tab && g_cyc_plafond) {
             uint64_t c = dsp->cyc_compte - g_cyc_trame0, b = cyc_budget();
-            if (c >= b) {
-                if (g_cyc_coupe_a != g_cyc_trame0) { g_cyc_coupees++; g_cyc_coupe_a = g_cyc_trame0; }
-                break;
-            }
-            if ((uint64_t)n > (b - c + 3) / 4) n = (int)((b - c + 3) / 4);   /* 4 cycles per insn at most in a slice: no overshoot past a few cycles */
+            if (c >= b) break;
+            if ((uint64_t)n > (b - c + 3) / 4) n = (int)((b - c + 3) / 4);   /* 4 cycles per insn at most: no overshoot past a few cycles */
             if (n < 1) n = 1;
         }
-        /* In the real-time path c54x_run already yields at safe boundaries. */
-        if ((!libre || (g_trace_reste > 0 && g_trace_f)) && n > PROFIL_SEAU)
-            n = PROFIL_SEAU;
-        static long minfn = -1;
-        if (minfn < 0) { const char *e = calypso_getenv("PONT_TRACE_MINFN"); minfn = (e && *e) ? atol(e) : 0; }
-        if (g_trace_reste > 0 && !g_trace_ouverte && g_trace_pc_hi && (long)g_c54x_exe_fn >= minfn &&
-            (dsp->pc & 0xffff) >= g_trace_pc_lo && (dsp->pc & 0xffff) <= g_trace_pc_hi && g_trace_f) {
-            g_trace_ouverte = true;
-            trace_cellules(dsp, true);
-            fprintf(g_trace_f, "# PC=%04x in [%04x,%04x] at fn=%u; IMR=%04x IFR=%04x\n",
-                    dsp->pc & 0xffff, g_trace_pc_lo, g_trace_pc_hi, g_c54x_exe_fn, dsp->imr, dsp->ifr);
-            printf("pont : trace opened on PC=%04x fn=%u\n", dsp->pc & 0xffff, g_c54x_exe_fn);
-        }
-        if (g_trace_reste > 0 && g_trace_ouverte) n = 1;
-        if (g_pcc_k > 0) {
-            n = 1;
-            uint16_t pc = dsp->pc & 0xffff;
-            for (int i = 0; i < g_pcc_k; i++) if (g_pcc[i] == pc) g_pcc_n[i]++;
-        }
-        if (n == 1) trace_pas(dsp);
         int ex = c54x_run(dsp, n);
         fait += ex;
-        g_profil[(dsp->pc & 0xffff) / PROFIL_SEAU]++;
-        if ((dsp->pc & 0xffff) > g_profil_hw) g_profil_hw = dsp->pc & 0xffff;
         if (ex <= 0) break;
     }
     return fait;
 }
 
-static void profil_publier(void)
-{
-    unsigned long tot = 0; unsigned n = 0;
-    for (unsigned i = 0; i < 0x10000 / PROFIL_SEAU; i++) tot += g_profil[i];
-    if (!tot) return;
-    printf("  PC profile (%lu slices, high-water 0x%04x):", tot, g_profil_hw);
-    /* the 12 hottest buckets, in decreasing order */
-    for (int k = 0; k < 12; k++) {
-        unsigned best = 0; unsigned long bv = 0;
-        for (unsigned i = 0; i < 0x10000 / PROFIL_SEAU; i++)
-            if (g_profil[i] > bv) { bv = g_profil[i]; best = i; }
-        if (!bv) break;
-        printf(" %04x:%lu%%", best * PROFIL_SEAU, bv * 100 / tot);
-        g_profil[best] = 0; n++;
-    }
-    printf("\n");
-    memset(g_profil, 0, sizeof(g_profil)); g_profil_hw = 0;
-}
-
 /* MID-FRAME INJECTION (PONT_RX_MODE=milieu, the default). */
 static bool g_tick_irq_trame = true;   /* TICK.b bit 16: the ARM armed the DSP frame interrupt */
-static struct { bool actif; const char *iq_mode; int amp; uint32_t fn; unsigned long *injectes; bool udp; char dernier_type; int dernier_n_iq; } g_inj;
+static struct { bool actif; const char *iq_mode; int amp; uint32_t fn; unsigned long *injectes; bool udp; } g_inj;
 static void injecter_burst(C54xState *dsp, const char *iq_mode, int amp, uint32_t fn, unsigned long *injectes);
 
-uint16_t prog_fetch(C54xState *s, uint16_t pc);
-static unsigned g_flags_entree; static uint16_t g_data_avant_b[C54X_DATA_SIZE];
-static uint16_t g_snap_2be2[148]; static int g_snap_ok;
-static uint16_t g_snap_2a00[456]; static int g_snap_2a00_ok;
-#define s_or_dsp_st0(d) ((d)->st0)
-static int16_t g_dernier_iq[2 * 256]; static int g_dernier_n_iq;
-static uint16_t g_daram_apres_dma[384]; static uint16_t g_daram_aad;
 /* TCH RECORDER (ARM side). */
 static uint16_t g_enreg_api[CALYPSO_API_WORDS];
 static bool g_enreg_api_ok;
@@ -1240,80 +835,6 @@ static void enreg_tick(const C54xState *dsp, const uint16_t *api_ram, uint32_t t
 static int g_done_tot = -1;
 static int g_reste_b;
 
-#include <time.h>
-static double chrono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
-static struct { double t_fin, t_tick, qemu, a, go, b, apres, dt_max, travail_max; unsigned n, trop, dsp_trop; } g_chrono;
-/* Whole-run distribution, per frame, in 0.01 ms bins up to 60 ms (the last bin holds the rest):
- * TICK-to-TICK gap and DSP work (TICK -> end of frame). */
-#define CUMUL_BACS 6000
-static struct { uint32_t gap[CUMUL_BACS], dsp[CUMUL_BACS]; uint64_t n_gap, n_dsp, trop, dsp_trop; double gap_max, dsp_max; } g_cumul;
-static void cumul_mettre(uint32_t *h, double ms)
-{
-    long b = lrint(ms * 100.0);
-    h[b < 0 ? 0 : b >= CUMUL_BACS ? CUMUL_BACS - 1 : b]++;
-}
-static double cumul_pct(const uint32_t *h, uint64_t n, double p)
-{
-    uint64_t but = (uint64_t)ceil((double)n * p), c = 0;
-    for (int b = 0; b < CUMUL_BACS; b++) { c += h[b]; if (c >= but && c) return b / 100.0; }
-    return (CUMUL_BACS - 1) / 100.0;
-}
-static uint64_t g_cyc_trame[1000];
-static int cmp_u64(const void *a, const void *b)
-{
-    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-    return x < y ? -1 : x > y;
-}
-static void chrono_cycles(unsigned n)
-{
-    uint64_t budget = cyc_budget();
-    unsigned trop = 0;
-    for (unsigned i = 0; i < n; i++) trop += g_cyc_trame[i] > budget;
-    qsort(g_cyc_trame, n, sizeof g_cyc_trame[0], cmp_u64);
-    printf("  [cycles] over %u frames: max %llu, p99.9 %llu, p99 %llu, median %llu ; budget %llu at %.0f MHz, frames over %u/%u ; stopped by the budget since start %lu\n",
-           n, (unsigned long long)g_cyc_trame[n - 1], (unsigned long long)g_cyc_trame[(n * 999) / 1000 < n ? (n * 999) / 1000 : n - 1],
-           (unsigned long long)g_cyc_trame[(n * 99) / 100], (unsigned long long)g_cyc_trame[n / 2],
-           (unsigned long long)budget, pont_dsp_mhz, trop, n, g_cyc_coupees);
-}
-static void chrono_trame(double t_tick, double t_done_a, double t_go, double t_done, double t_fin, uint32_t fn, long long cyc)
-{
-    if (cyc >= 0) g_cyc_trame[g_chrono.n] = (uint64_t)cyc;
-    if (g_chrono.t_fin > 0) {
-        double dt = t_tick - g_chrono.t_tick;
-        g_chrono.qemu += t_tick - g_chrono.t_fin;
-        if (dt > g_chrono.dt_max) g_chrono.dt_max = dt;
-        if (dt > 5.538) g_chrono.trop++;
-        cumul_mettre(g_cumul.gap, dt); g_cumul.n_gap++;
-        if (dt > g_cumul.gap_max) g_cumul.gap_max = dt;
-        if (dt > 5.538) g_cumul.trop++;
-    }
-    cumul_mettre(g_cumul.dsp, t_fin - t_tick); g_cumul.n_dsp++;
-    if (t_fin - t_tick > g_cumul.dsp_max) g_cumul.dsp_max = t_fin - t_tick;
-    if (t_fin - t_tick > 4.615) g_cumul.dsp_trop++;
-    if (t_fin - t_tick > g_chrono.travail_max) g_chrono.travail_max = t_fin - t_tick;
-    if (t_fin - t_tick > 4.615) g_chrono.dsp_trop++;
-    g_chrono.a += t_done_a - t_tick; g_chrono.go += t_go - t_done_a;
-    g_chrono.b += t_done - t_go; g_chrono.apres += t_fin - t_done;
-    g_chrono.t_fin = t_fin; g_chrono.t_tick = t_tick;
-    if (++g_chrono.n == 1000) {
-        double k = 1.0 / g_chrono.n;
-        printf("  [chrono] fn=%u over 1000 frames (ms): qemu %.2f | A %.2f | go %.2f | B %.2f | after DONE %.2f "
-               "| frame %.2f (real time 4.62) | worst TICK gap %.2f, worst DSP %.2f, TICK gaps >5.54 ms %u/1000, DSP >4.62 ms %u/1000\n",
-               fn, g_chrono.qemu * k, g_chrono.a * k, g_chrono.go * k,
-               g_chrono.b * k, g_chrono.apres * k,
-               (g_chrono.qemu + g_chrono.a + g_chrono.go + g_chrono.b + g_chrono.apres) * k,
-               g_chrono.dt_max, g_chrono.travail_max, g_chrono.trop, g_chrono.dsp_trop);
-        printf("  [chrono-cumul] %llu frames since start (ms, 0.01 bins): TICK gap p99 %.2f p99.9 %.2f max %.2f, >5.54 %llu "
-               "| DSP p99 %.2f p99.9 %.2f max %.2f, >4.62 %llu\n",
-               (unsigned long long)g_cumul.n_dsp, cumul_pct(g_cumul.gap, g_cumul.n_gap, 0.99), cumul_pct(g_cumul.gap, g_cumul.n_gap, 0.999),
-               g_cumul.gap_max, (unsigned long long)g_cumul.trop, cumul_pct(g_cumul.dsp, g_cumul.n_dsp, 0.99),
-               cumul_pct(g_cumul.dsp, g_cumul.n_dsp, 0.999), g_cumul.dsp_max, (unsigned long long)g_cumul.dsp_trop);
-        if (cyc >= 0) chrono_cycles(g_chrono.n);
-        fflush(stdout);
-        double tf = g_chrono.t_fin, tt = g_chrono.t_tick; memset(&g_chrono, 0, sizeof g_chrono); g_chrono.t_fin = tf; g_chrono.t_tick = tt;
-    }
-}
-
 static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32_t *insns, int phase)
 {
     uint32_t drapeaux = 0;
@@ -1340,52 +861,31 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
             c54x_interrupt_ex(dsp, 30, 14);
         if (dsp->idle && (dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800))
             dsp->idle = false;
-        static int irq_chaque = -1;
-        if (irq_chaque < 0) { const char *e = calypso_getenv("PONT_IRQ_TRAME"); irq_chaque = (e && *e == '1') ? 1 : 0; }
-        if ((dsp->imr & (1u << C54X_IT_TPU_FRAME_BIT)) && (irq_chaque || g_tick_irq_trame)) {
+        if ((dsp->imr & (1u << C54X_IT_TPU_FRAME_BIT)) && g_tick_irq_trame) {
             if (dsp->idle && montant_sur_tch() && calypso_rhea_dma_rx_armed() && calypso_rhea_dma_one_shot() &&
                 calypso_reglage("PONT_TCH_FENETRE_PENDANTE", 0)) {
                 static int16_t vide[2 * 256];
-                static unsigned long n_pend;
                 int nwin = calypso_rhea_dma_get_len_words() / 2;
                 if (nwin >= 150 && nwin < 190) {              /* a normal-burst window, not SB (191) nor PM (64) */
-                    uint32_t av = dsp->insn_count;
                     calypso_rif_flush();
                     calypso_bsp_rx_burst(0, g_c54x_exe_fn - 1, vide, 2 * nwin);
                     if (calypso_rhea_dma_irq_level() && (dsp->imr & (1u << 14)) && !(dsp->ifr & (1u << 14)))
                         c54x_interrupt_ex(dsp, 30, 14);
                     if ((dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800)) dsp->idle = false;
-                    if (!dsp->idle) c54x_run_profile(dsp, (int)budget / 2);
-                    n_pend++;
-                    if (n_pend <= 20 || n_pend % 500 == 0)
-                        printf("  [fenetre-pendante] %lu: fn=%u, the NB window (%d samples) of the previous frame was still armed "
-                               "at the frame interrupt: erasure deposited, %u insn, idle=%d, still armed=%d\n",
-                               n_pend, g_c54x_exe_fn, nwin, dsp->insn_count - av, dsp->idle, calypso_rhea_dma_rx_armed());
+                    if (!dsp->idle) c54x_run_plafond(dsp, (int)budget / 2);
                 }
             }
             tx_tsp_dater(dsp, g_c54x_exe_fn);     /* the GSM fn of the page the ROM is about to read */
             c54x_interrupt_ex(dsp, C54X_IT_TPU_FRAME_VEC, C54X_IT_TPU_FRAME_BIT);
         }
-        if (calypso_getenv("PONT_IRQ_DEBUG") && g_c54x_exe_fn > 5000 && g_c54x_exe_fn < 5012)
-            printf("  [irq] fn=%u AFTER vec28: idle=%d pc=%04x INTM=%d IMR=%04x IFR=%04x\n",
-                   g_c54x_exe_fn, dsp->idle, dsp->pc & 0xffff, !!(dsp->st1 & 0x800), dsp->imr, dsp->ifr);
         if (g_inj.actif || phase == 1) {
             int fait = 0;
-            if (!dsp->idle) fait = c54x_run_profile(dsp, (int)budget / 8);   /* the ISR arms DMA2 */
+            if (!dsp->idle) fait = c54x_run_plafond(dsp, (int)budget / 8);   /* the ISR arms DMA2 */
             /* Deliver only once the receive window is armed. */
             int tch_idle = calypso_reglage("PONT_TCH_DEPOT_IDLE", 1);   /* read live */
             bool jusqua_idle = tch_idle && montant_sur_tch();
             while (!dsp->idle && (jusqua_idle || !calypso_rhea_dma_rx_armed()) && fait < (int)budget / 2)
-                fait += c54x_run_profile(dsp, 256);
-            if (jusqua_idle) {
-                static unsigned n_tch;
-                if (n_tch++ < 200)
-                    printf("  [depot_tch] fn=%u phase A: %d insn, idle=%d, window armed=%d irq_trame=%d "
-                           "IMR=%04x IFR=%04x INTM=%d pc=%04x%s\n",
-                           g_c54x_exe_fn, fait, dsp->idle, calypso_rhea_dma_rx_armed(), g_tick_irq_trame,
-                           dsp->imr, dsp->ifr, !!(dsp->st1 & 0x800), dsp->pc & 0xffff,
-                           dsp->idle ? "" : "  <- BUDGET/2 REACHED, deposit before the end");
-            }
+                fait += c54x_run_plafond(dsp, 256);
             fait_a = fait;
             if (phase == 1) {
                 if (dsp->idle)    drapeaux |= PONT_DONE_IDLE;
@@ -1397,63 +897,16 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
 phase_b:
             fait = fait_a;
             if (dsp->api_ram) montant_capter_fu(dsp->api_ram, g_c54x_exe_fn);   /* before the ROM reads a_fu */
-            { static int on = -1; if (on < 0) on = calypso_getenv("PONT_NB_DEBUG") ? 1 : 0;
-              if (on) { g_flags_entree = ((s_or_dsp_st0(dsp) & ST0_OVA) ? 1 : 0) | ((dsp->st0 & ST0_OVB) ? 2 : 0) | ((dsp->st0 & ST0_C) ? 4 : 0) | ((dsp->st0 & ST0_TC) ? 8 : 0) | ((dsp->st1 & ST1_OVM) ? 16 : 0) | ((dsp->st1 & ST1_FRCT) ? 32 : 0) | ((dsp->st1 & ST1_SXM) ? 64 : 0);
-                        memcpy(g_data_avant_b, dsp->data, sizeof g_data_avant_b); } }
             if (g_inj.udp) calypso_bsp_service(g_inj.fn);
             if (g_inj.iq_mode) injecter_burst(dsp, g_inj.iq_mode, g_inj.amp, g_inj.fn, g_inj.injectes);
-            { uint16_t aad = calypso_rhea_dma_get_daram();
-              memcpy(g_daram_apres_dma, &dsp->data[aad], sizeof g_daram_apres_dma); g_daram_aad = aad; }
             if (dsp->idle && calypso_rhea_dma_irq_level() && (dsp->imr & (1u << 14)) && !(dsp->ifr & (1u << 14)))
                 c54x_interrupt_ex(dsp, 30, 14);
             if (dsp->idle && (dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800)) dsp->idle = false;
-            static const char *hist_dir = NULL; static int hist_init = 0; static unsigned hist_n;
-            if (!hist_init) { hist_init = 1; hist_dir = calypso_getenv("PONT_NB_HIST"); }
-            /* PONT_NB_HIST_SB=1: trace the SCH bursts (SB task, d_task_md = 6) instead */
-            static int hist_sb = -1; if (hist_sb < 0) hist_sb = calypso_getenv("PONT_NB_HIST_SB") ? 1 : 0;
-            bool tache_nb = dsp->api_ram && (dsp->api_ram[API_R_PAGE(0) / 2] == 24 || dsp->api_ram[API_R_PAGE(1) / 2] == 24);
-            bool tache_sb = dsp->api_ram && ((dsp->api_ram[API_W_PAGE(0) / 2 + 4] & 0xff) == 6 || (dsp->api_ram[API_W_PAGE(1) / 2 + 4] & 0xff) == 6);
-            if (hist_dir && hist_n < 12 && !dsp->idle && dsp->api_ram &&
-                ((!hist_sb && g_inj.dernier_type == 'B' && tache_nb) || (hist_sb && g_inj.dernier_type == 'S' && tache_sb))) {
-                static unsigned hist[65536]; memset(hist, 0, sizeof hist);
-                int reste = (int)budget - fait, k = 0;
-                static const struct { uint16_t lo, hi; } W[] = { {0x2cbb, 0x2d04}, {0x5aaa, 0x5ac8}, {0x3fa4, 0x3fa8}, {0x2b28, 0x2b58}, {0x2f00, 0x2f2c}, {0x2a00, 0x2bc8}, {0x2be0, 0x2c80} };
-                #define NW 7
-                static uint16_t prev[0x600]; int nw = 0;
-                for (unsigned r = 0; r < NW; r++) for (unsigned a = W[r].lo; a < W[r].hi; a++) prev[nw++] = dsp->data[a];
-                char nomw[256]; snprintf(nomw, sizeof nomw, "%s/watch_%u.txt", hist_dir, g_inj.fn);
-                FILE *fw = fopen(nomw, "w");
-                char nomt[256]; snprintf(nomt, sizeof nomt, "%s/trace_%u.txt", hist_dir, g_inj.fn);
-                FILE *ft = fopen(nomt, "w");
-                while (!dsp->idle && k < reste) {
-                    uint16_t w = prog_fetch(dsp, (uint16_t)dsp->pc);
-                    uint16_t pc0 = (uint16_t)dsp->pc; uint16_t ar2 = dsp->ar[2], ar3 = dsp->ar[3];
-                    hist[w]++;
-                    if (k == 12800) { memcpy(g_snap_2be2, &dsp->data[0x2be2], sizeof g_snap_2be2); g_snap_ok = 1; }
-                    if (pc0 == 0x9a78 && !g_snap_2a00_ok) { memcpy(g_snap_2a00, &dsp->data[0x2a00], sizeof g_snap_2a00); g_snap_2a00_ok = 1;
-                        char nm[256]; snprintf(nm, sizeof nm, "%s/mem_%u_9a78.bin", hist_dir, g_inj.fn); FILE *fm = fopen(nm, "wb"); if (fm) { fwrite(dsp->data, 2, C54X_DATA_SIZE, fm); fclose(fm); } }
-                    if (ft) fprintf(ft, "%04x %04x %010llx %010llx %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x\n", pc0, w,
-                                    (unsigned long long)(dsp->a & 0xFFFFFFFFFFULL), (unsigned long long)(dsp->b & 0xFFFFFFFFFFULL),
-                                    dsp->t, dsp->st0, dsp->st1, dsp->ar[1], ar2, ar3, dsp->ar[4], dsp->ar[5], dsp->ar[0],
-                                    dsp->data[ar2], dsp->data[ar3], dsp->data[dsp->ar[4]], dsp->data[dsp->ar[5]], dsp->ar[6]);
-                    c54x_run(dsp, 1); k++;
-                    if (fw) { int i = 0;
-                        for (unsigned r = 0; r < NW; r++) for (unsigned a = W[r].lo; a < W[r].hi; a++, i++)
-                            if (dsp->data[a] != prev[i]) { fprintf(fw, "%d pc=%04x op=%04x %04x: %04x -> %04x (%d) AR2=%04x AR3=%04x\n", k, pc0, w, a, prev[i], dsp->data[a], (int16_t)dsp->data[a], ar2, ar3); prev[i] = dsp->data[a]; } }
-                }
-                if (fw) fclose(fw);
-                if (ft) fclose(ft);
-                { char nm[256]; snprintf(nm, sizeof nm, "%s/mem_%u_fin.bin", hist_dir, g_inj.fn); FILE *fm = fopen(nm, "wb"); if (fm) { fwrite(dsp->data, 2, C54X_DATA_SIZE, fm); fclose(fm); } }
-                char nom[256]; snprintf(nom, sizeof nom, "%s/hist_%u.txt", hist_dir, g_inj.fn);
-                FILE *f = fopen(nom, "w");
-                if (f) { for (unsigned w = 0; w < 65536; w++) if (hist[w]) fprintf(f, "%04x %u\n", w, hist[w]); fclose(f); }
-                hist_n++;
-            }
             int fin = (dsp->cyc_tab && g_cyc_plafond) ? FIN_DE_TRAME : (int)budget - fait;
             if (g_done_tot && phase == 2) g_reste_b = fin;
-            else if (!dsp->idle) c54x_run_profile(dsp, fin);
+            else if (!dsp->idle) c54x_run_plafond(dsp, fin);
         } else if (!dsp->idle) {
-            c54x_run_profile(dsp, (dsp->cyc_tab && g_cyc_plafond) ? FIN_DE_TRAME : (int)budget);
+            c54x_run_plafond(dsp, (dsp->cyc_tab && g_cyc_plafond) ? FIN_DE_TRAME : (int)budget);
         }
         if (!etait_idle_a && dsp->idle) {
             drapeaux |= PONT_DONE_API_IRQ;
@@ -1612,14 +1065,12 @@ static int reelle_charger(const char *chemin)
 }
 
 /* Inject one burst (synthetic cell or plain signal) into the RIF/BSP path. */
-static int g_verif_sonde = -1;
 
 static void injecter_burst(C54xState *dsp, const char *iq_mode, int amp, uint32_t fn,
                            unsigned long *injectes)
 {
         int16_t iq[2 * 256];
         int n_iq = 2 * IQ_N;
-        char t_dbg = '?';
         if (!strncmp(iq_mode, "reelle", 6)) {
             static int charge = 0;
             if (!charge) { const char *p = strchr(iq_mode, ':');
@@ -1652,38 +1103,15 @@ static void injecter_burst(C54xState *dsp, const char *iq_mode, int amp, uint32_
               cellule_marge_nb = (nwin >= 150 && nwin < 190) ? m_nb : (nwin >= 190 ? marge : -1);
               cellule_fenetre_nb = nwin; }
             char t = cellule_burst(fn, (uint8_t)bsic, amp, dec, marge_eff, iq, &n_iq);
-            t_dbg = t; g_inj.dernier_type = t; g_inj.dernier_n_iq = n_iq;
             static unsigned nS, nF, nB, nC, tot;
             if (t == 'S') nS++; else if (t == 'F') nF++; else if (t == 'B') nB++; else if (t == 'C') nC++;
             if (++tot % 5000 == 1) printf("pont : bursts injected FCCH=%u SCH=%u BCCH=%u CCCH=%u (fn=%u)\n", nF, nS, nB, nC, fn);
         } else {
             iq_synthese(iq_mode, amp, fn, iq);
         }
-        static int irqdbg = -1; static unsigned irqdbg_n;
-        if (irqdbg < 0) irqdbg = calypso_getenv("PONT_IRQ_DEBUG") ? 1 : 0;
-        bool dbg = irqdbg && fn > 5000 && irqdbg_n < 12;
-        if (dbg) printf("  [irq] fn=%u BEFORE rx_burst: idle=%d pc=%04x INTM=%d IMR=%04x IFR=%04x PMST=%04x SP=%04x\n",
-                        fn, dsp->idle, dsp->pc & 0xffff, !!(dsp->st1 & 0x800), dsp->imr, dsp->ifr, dsp->pmst, dsp->sp);
-        { static int dj = -1; if (dj < 0) dj = calypso_getenv("PONT_DEBUG_INJ") ? 1 : 0;
-          int md0 = dsp->api_ram ? (dsp->api_ram[4] & 0xff) : 0, md1 = dsp->api_ram ? (dsp->api_ram[0x18] & 0xff) : 0;
-          if (dj && (calypso_rhea_dma_one_shot() || md0 == 6 || md1 == 6 || (fn >= 300 && fn <= 312)))
-              printf("  [inj] fn=%u p51=%u BEFORE: type=%c n_iq=%d dma armed=%d one_shot=%d task_md=%d/%d rif=%d words idle=%d pc=%04x"
-                     " | W0=%04x %04x %04x %04x %04x ..%04x %04x  W1=%04x %04x %04x %04x %04x ..%04x %04x  NDB page=%04x fb_mode=%04x fb_det=%04x\n",
-                     fn, fn % 51u, t_dbg, n_iq, calypso_rhea_dma_rx_armed(), calypso_rhea_dma_one_shot(), md0, md1, calypso_rif_level(), dsp->idle, dsp->pc & 0xffff,
-                     dsp->api_ram[0], dsp->api_ram[1], dsp->api_ram[2], dsp->api_ram[3], dsp->api_ram[4], dsp->api_ram[15], dsp->api_ram[16],
-                     dsp->api_ram[0x14], dsp->api_ram[0x15], dsp->api_ram[0x16], dsp->api_ram[0x17], dsp->api_ram[0x18], dsp->api_ram[0x14+15], dsp->api_ram[0x14+16],
-                     dsp->api_ram[0xd4], dsp->api_ram[0xd4+37], dsp->api_ram[0xd4+36]); }
-        memcpy(g_dernier_iq, iq, (size_t)n_iq * sizeof(int16_t)); g_dernier_n_iq = n_iq;
         calypso_bsp_rx_burst(0, fn, iq, n_iq);
-        { static int dj2 = -1; if (dj2 < 0) dj2 = calypso_getenv("PONT_DEBUG_INJ") ? 1 : 0;
-          if (dj2 && fn >= 300 && fn <= 312)
-              printf("  [inj] fn=%u AFTER: rif=%d words idle=%d IFR=%04x\n", fn, calypso_rif_level(), dsp->idle, dsp->ifr); }
-        if (dbg) { printf("  [irq] fn=%u AFTER rx_burst: idle=%d pc=%04x INTM=%d IMR=%04x IFR=%04x SP=%04x\n",
-                          fn, dsp->idle, dsp->pc & 0xffff, !!(dsp->st1 & 0x800), dsp->imr, dsp->ifr, dsp->sp); irqdbg_n++; }
         (*injectes)++;
 }
-
-/* Register of active hacks. */
 
 /* SB encoder: exact inverse of l1s_decode_sb (prim_fbsb.c), identical to shunt_encode_sb in
  * qemu-calypso. */
@@ -1701,228 +1129,6 @@ static uint32_t pont_encode_sb(uint8_t bsic, uint16_t t1, uint8_t t2, uint8_t t3
     return sb;
 }
 
-static const char *cadencement_actif(void)
-{
-    static char buf[128]; buf[0] = 0;
-    const char *s1 = calypso_getenv("CALYPSO_BSP_STREAM");
-    const char *s2 = calypso_getenv("CALYPSO_PONT_LOCKSTEP");
-    if (s1 && *s1 == '1') strcat(buf, "STREAM ");
-    if (s2 && *s2 == '1') strcat(buf, "LOCKSTEP ");
-    return buf[0] ? buf : "none (the DSP will not follow real time)";
-}
-
-static const char *hacks_actifs(void)
-{
-    static char buf[512]; buf[0] = 0;
-    struct { const char *env, *tag; int mode; } t[] = {   /* mode 0: set and non-empty; 1: =="1"; 2: =="0"; 3: integer != 0; 4: integer >= 0 */
-        {"PONT_CAN_TOA","CAN_TOA",4}, {"PONT_CAN_SB_TOA","CAN_SB_TOA",4}, {"PONT_CAN_SB","CAN_SB_FULL",0},
-        {"CALYPSO_TWL3025_AFC_HZ","AFC_HZ",3}, {"CALYPSO_TWL3025_AFC","AFC_OFF",2},
-        {"CALYPSO_TWL3025_AFC_SIGN_OLD","AFC_SIGN_OLD",0},
-        {"CALYPSO_BSP_VEC30","VEC30",1},
-        {"CALYPSO_BSP_RX_LEAD","RX_LEAD",3}, {"CALYPSO_BSP_TPU_TRACK","TPU_TRACK",1},
-        {"CALYPSO_BSP_TOA_LOCK","TOA_LOCK",1},
-        {"CALYPSO_BSP_IQ_PASSTHROUGH","IQ_SYNTH",2},
-        {"CALYPSO_BSP_RX_VEC","RX_VEC",0},
-        {"CELLULE_SCH_ONLY","SCH_ONLY",1}, {"CELLULE_SCH_AMPDIV","SCH_AMPDIV",3},
-        {"CALYPSO_FIXES","FIXES",0},
-    };
-    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
-        const char *v = calypso_getenv(t[i].env); if (!v || !*v) continue;
-        int on = 0; long n = atol(v);
-        switch (t[i].mode) { case 0: on = 1; break; case 1: on = (*v=='1'); break; case 2: on = (*v=='0'); break;
-                             case 3: on = (n != 0); break; case 4: on = (n >= 0); break; }
-        if (!on) continue;
-        size_t l = strlen(buf);
-        if (t[i].mode == 3 || t[i].mode == 4) snprintf(buf + l, sizeof buf - l, "%s%s=%ld", l ? "," : "", t[i].tag, n);
-        else snprintf(buf + l, sizeof buf - l, "%s%s", l ? "," : "", t[i].tag);
-    }
-    static const char *fx[] = {"NORM_SD","F7_DELAYED","MPY_MAC_LK","MACP_MACD","PAR_ST_DSTBAR","STL_STH_SHFT","XCCD","ADDSUB_XSHFT","FIRS_RPT","RPT_COUNT"};
-    for (unsigned i = 0; i < sizeof fx / sizeof fx[0]; i++) {
-        char e[64]; snprintf(e, sizeof e, "CALYPSO_FIX_%s", fx[i]); const char *v = calypso_getenv(e);
-        if (v && *v == '0') { size_t l = strlen(buf); snprintf(buf + l, sizeof buf - l, "%sFIX_%s=0", l ? "," : "", fx[i]); }
-    }
-    return buf[0] ? buf : "none";
-}
-
-/* PONT_NB_DEBUG=1: pages as seen at one instant of the frame (A = end of the ROM's frame ISR, G =
- * PONT_GO received i.e. */
-static void sonde_pages(const char *quand, uint32_t fn, C54xState *dsp, const uint16_t *api_ram)
-{
-    static int on = -1; static unsigned n;
-    if (on < 0) on = calypso_getenv("PONT_NB_DEBUG") ? 1 : 0;
-    if (!on || n >= 240) return;
-    const uint16_t *w0 = &api_ram[API_W_PAGE(0) / 2], *w1 = &api_ram[API_W_PAGE(1) / 2];
-    const uint16_t *r0 = &api_ram[API_R_PAGE(0) / 2], *r1 = &api_ram[API_R_PAGE(1) / 2];
-    if (!(w0[0] == 24 || w1[0] == 24 || r0[0] == 24 || r1[0] == 24)) return;
-    n++;
-    printf("  [pg%s] fn=%u p51=%u W0=%u/%u W1=%u/%u R0=%u/%u R1=%u/%u dsp_page=%04x idle=%d pc=%04x IFR=%04x IMR=%04x INTM=%d irq_trame=%d dma_armee=%d\n",
-           quand, fn, fn % 51u, w0[0], w0[1], w1[0], w1[1], r0[0], r0[1], r1[0], r1[1],
-           api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2], dsp->idle, dsp->pc & 0xffff, dsp->ifr, dsp->imr,
-           !!(dsp->st1 & 0x800), g_tick_irq_trame, calypso_rhea_dma_rx_armed());
-}
-
-/* PONT_NB_DEBUG=1, after a normal burst: look for the demodulated bits in the DSP data memory. */
-static uint32_t g_insn_a, g_insn_b;
-static void sonde_bits(uint32_t fn, C54xState *dsp, uint8_t bsic)
-{
-    static int on = -1; static unsigned n;
-    if (on < 0) on = calypso_getenv("PONT_NB_DEBUG") ? 1 : 0;
-    if (!on || n >= 40) return;
-    uint8_t bits[148];
-    if (cellule_bits_attendus(fn, bsic, bits) < 0) return;
-    uint8_t t116[116]; memcpy(t116, bits + 3, 58); memcpy(t116 + 58, bits + 87, 58);
-    const struct { const uint8_t *t; int len; const char *nom; } tpl[2] = { { t116, 116, "116 data" }, { bits, 148, "148 burst" } };
-    n++;
-    printf("  [scan] fn=%u p51=%u burst %d :", fn, fn % 51u, (int)((fn % 51u % 10 - 2) & 3));
-    for (int k = 0; k < 2; k++) {
-        int best[3] = {0,0,0}; unsigned bad[3] = {0,0,0};
-        for (unsigned a = 0x60; a + tpl[k].len < C54X_DATA_SIZE; a++) {
-            int m0 = 0, m1 = 0, m2 = 0;
-            for (int i = 0; i < tpl[k].len; i++) {
-                int16_t v = (int16_t)dsp->data[a + i];
-                int neg = v < 0, one = (v == 1), zero = (v == 0);
-                if ((v < 0) == (tpl[k].t[i] != 0)) m0++;
-                if ((v > 0) == (tpl[k].t[i] != 0)) m1++;
-                if ((one && tpl[k].t[i]) || (zero && !tpl[k].t[i])) m2++;
-            }
-            if (m0 > best[0]) { best[0] = m0; bad[0] = a; }
-            if (m1 > best[1]) { best[1] = m1; bad[1] = a; }
-            if (m2 > best[2]) { best[2] = m2; bad[2] = a; }
-        }
-        printf("  %s: neg=1 %d/%d @%04x  pos=1 %d/%d @%04x  hard %d/%d @%04x |", tpl[k].nom,
-               best[0], tpl[k].len, bad[0], best[1], tpl[k].len, bad[1], best[2], tpl[k].len, bad[2]);
-    }
-    { char map[160]; int k = 0, err = 0;
-      for (int i = 0; i < 148; i++) {
-          if (i == 3 || i == 61 || i == 87 || i == 145) map[k++] = '|';
-          int16_t v = (int16_t)dsp->data[0x2be2 + i];
-          int ok = ((v > 0) == (bits[i] != 0)); if (!ok) err++;
-          map[k++] = ok ? '.' : 'x';
-      }
-      map[k] = 0;
-      int e1 = -1, e2 = -1; uint8_t pb[148];
-      if (cellule_bits_attendus(fn - 1, bsic, pb) == 0) { e1 = 0; for (int i = 0; i < 148; i++) if ((((int16_t)dsp->data[0x2be2 + i]) > 0) != (pb[i] != 0)) e1++; }
-      if (cellule_bits_attendus(fn - 2, bsic, pb) == 0) { e2 = 0; for (int i = 0; i < 148; i++) if ((((int16_t)dsp->data[0x2be2 + i]) > 0) != (pb[i] != 0)) e2++; }
-      /* regions of the data memory the demod wrote during phase B (beyond the DARAM burst buffer
-       * and the API pages), with a few values each */
-      { char z[900]; int k = 0; unsigned a = 0x60;
-        while (a < C54X_DATA_SIZE && k < 800) {
-            if (dsp->data[a] != g_data_avant_b[a]) {
-                unsigned b = a; while (b < C54X_DATA_SIZE && b - a < 4096 && (dsp->data[b] != g_data_avant_b[b] || (b + 1 < C54X_DATA_SIZE && dsp->data[b+1] != g_data_avant_b[b+1]))) b++;
-                k += snprintf(z + k, sizeof z - k, " %04x+%u", a, b - a); a = b;
-            } else a++;
-        }
-        { const char *d = calypso_getenv("PONT_NB_HIST"); static unsigned nz;
-          if (d && nz < 12) { char nom[256]; snprintf(nom, sizeof nom, "%s/zones_%u.txt", d, fn); FILE *f = fopen(nom, "w");
-              if (f) { for (unsigned q = 0x60; q < C54X_DATA_SIZE; q++) if (dsp->data[q] != g_data_avant_b[q]) fprintf(f, "%04x %04x %04x\n", q, g_data_avant_b[q], dsp->data[q]); fclose(f); nz++; } } }
-        printf("  [zones] fn=%u flags(OVA=%d OVB=%d C=%d TC=%d OVM=%d FRCT=%d SXM=%d) written:%s\n", fn,
-               g_flags_entree & 1, !!(g_flags_entree & 2), !!(g_flags_entree & 4), !!(g_flags_entree & 8), !!(g_flags_entree & 16), !!(g_flags_entree & 32), !!(g_flags_entree & 64), z); }
-      if (g_snap_ok) { int es = 0; for (int i = 0; i < 148; i++) if ((((int16_t)g_snap_2be2[i]) > 0) != (bits[i] != 0)) es++;
-                       printf("  [scan] fn=%u 2be2 at step 12800 (before the decoder): errors=%d\n", fn, es); g_snap_ok = 0; }
-      printf("  [scan] fn=%u margin=%d tsc=%d dec=%.2f phase=%.1f rif=%d 2be2 errors=%d (vs N-1: %d, N-2: %d) insnA=%u insnB=%u %s  v[0..3]=%d %d %d %d\n", fn, cellule_marge_nb, cellule_tsc_force, cellule_dec_nb, cellule_phase_nb, calypso_rif_level(), err, e1, e2, g_insn_a, g_insn_b, map,
-             (int16_t)dsp->data[0x2be2], (int16_t)dsp->data[0x2be3], (int16_t)dsp->data[0x2be4], (int16_t)dsp->data[0x2be5]); }
-    /* after burst 3: the decoder's vectors. */
-    { uint8_t code[456], info[184];
-      if (((fn % 51u) % 10u - 2) % 4 == 3 && cellule_bloc_attendu(fn, bsic, code, info) == 0) {
-          const struct { const uint8_t *t; int len; const char *nom; } tp[2] = { { code, 456, "456 codes" }, { info, 184, "184 info" } };
-          printf("  [bloc] fn=%u:", fn);
-          for (int k = 0; k < 2; k++) {
-              int best[3] = {0,0,0}; unsigned bad[3] = {0,0,0};
-              for (unsigned a = 0x60; a + tp[k].len < C54X_DATA_SIZE; a++) {
-                  int m0 = 0, m1 = 0, m2 = 0;
-                  for (int i = 0; i < tp[k].len; i++) {
-                      int16_t v = (int16_t)dsp->data[a + i];
-                      if ((v < 0) == (tp[k].t[i] != 0)) m0++;
-                      if ((v > 0) == (tp[k].t[i] != 0)) m1++;
-                      if ((v == 1 && tp[k].t[i]) || (v == 0 && !tp[k].t[i])) m2++;
-                  }
-                  if (m0 > best[0]) { best[0] = m0; bad[0] = a; }
-                  if (m1 > best[1]) { best[1] = m1; bad[1] = a; }
-                  if (m2 > best[2]) { best[2] = m2; bad[2] = a; }
-              }
-              printf("  %s: neg=1 %d/%d @%04x  pos=1 %d/%d @%04x  hard %d/%d @%04x |", tp[k].nom,
-                     best[0], tp[k].len, bad[0], best[1], tp[k].len, bad[1], best[2], tp[k].len, bad[2]);
-          }
-          /* also the coded bits packed 16 per word (MSB first) */
-          { int bestp = 0; unsigned badp = 0;
-            for (unsigned a = 0x60; a + 29 < C54X_DATA_SIZE; a++) {
-                int m = 0;
-                for (int i = 0; i < 456; i++) { int bit = (dsp->data[a + i / 16] >> (15 - i % 16)) & 1; if (bit == code[i]) m++; }
-                if (m > bestp) { bestp = m; badp = a; } }
-            printf("  packed %d/456 @%04x", bestp, badp);
-            int pb[4] = {0,0,0,0};
-            for (int i = 0; i < 456; i++) { int bit = (dsp->data[badp + i / 16] >> (15 - i % 16)) & 1; if (bit == code[i]) pb[i & 3]++; }
-            printf(" per burst %d %d %d %d /114", pb[0], pb[1], pb[2], pb[3]); }
-          printf("\n");
-          /* the decoder input at 0x2a00 (the trellis loop reads pairs from AR1 = 0x2a00) */
-          if (g_snap_2a00_ok) { const char *d = calypso_getenv("PONT_NB_HIST"); if (d) { char nom[256]; snprintf(nom, sizeof nom, "%s/entree_%u.txt", d, fn); FILE *f = fopen(nom, "w"); if (f) { for (int i = 0; i < 456; i++) fprintf(f, "%d\n", (int16_t)g_snap_2a00[i]); fclose(f); } } }
-          if (g_snap_2a00_ok) { int mp = 0, mn = 0, m1 = 0, nz = 0; g_snap_2a00_ok = 0;
-            for (int i = 0; i < 456; i++) { int16_t v = (int16_t)g_snap_2a00[i]; if (v) nz++;
-                if ((v > 0) == (code[i] != 0)) mp++;
-                if ((v < 0) == (code[i] != 0)) mn++;
-                if ((v == 1) == (code[i] != 0)) m1++; }
-            printf("  [entree] fn=%u 0x2a00..+456: nonzero=%d  pos=1 %d/456  neg=1 %d/456  one=1 %d/456 | first:", fn, nz, mp, mn, m1);
-            for (int i = 0; i < 48; i++) printf(" %d", (int16_t)g_snap_2a00[i]);
-            printf("\n  [entree] expected:"); for (int i = 0; i < 48; i++) printf(" %d", code[i]); printf("\n");
-            /* per-burst view: bits k with k%4==b */
-            for (int b = 0; b < 4; b++) { int m = 0, n = 0; for (int i = b; i < 456; i += 4) { int16_t v = (int16_t)g_snap_2a00[i]; if (v) { n++; if ((v < 0) == (code[i] != 0)) m++; } }
-                printf("  [entree] burst %d: neg=1 %d/%d\n", b, m, n); } }
-          /* the 228 decoder output bits: best match over memory, hard words and LSB */
-          { uint8_t u[228];
-            if (cellule_u228_attendu(fn, bsic, u) == 0) {
-                int best[2] = {0,0}; unsigned bad[2] = {0,0};
-                for (unsigned a = 0x60; a + 228 < C54X_DATA_SIZE; a++) {
-                    int m0 = 0, m1 = 0;
-                    for (int i = 0; i < 228; i++) { uint16_t v = dsp->data[a + i];
-                        if ((v == 1 && u[i]) || (v == 0 && !u[i])) m0++;
-                        if ((v & 1) == u[i]) m1++; }
-                    if (m0 > best[0]) { best[0] = m0; bad[0] = a; } if (m1 > best[1]) { best[1] = m1; bad[1] = a; } }
-                printf("  [u228] fn=%u hard %d/228 @%04x  lsb %d/228 @%04x | ", fn, best[0], bad[0], best[1], bad[1]);
-                /* mismatch map at 0x2d66 (hard) */
-                unsigned a = 0x2d66; int e = 0; char map[240]; int k = 0;
-                for (int i = 0; i < 228; i++) { uint16_t v = dsp->data[a + i]; int ok = (v == u[i]); if (!ok) e++; if (i == 184 || i == 224) map[k++] = '|'; map[k++] = ok ? '.' : (v > 1 ? '?' : 'x'); }
-                map[k] = 0; printf("2d66: %d wrong %s\n", e, map);
-                /* packed forms of the 228 bits anywhere in memory: 16 per word MSB first, LSB
-                 * first, and the same with each word bit-reversed */
-                { const char *nm[4] = { "msb", "lsb", "msb-rev", "lsb-rev" }; printf("  [u228] fn=%u packed:", fn);
-                  for (int f = 0; f < 4; f++) { int best = 0; unsigned bad = 0;
-                    for (unsigned a = 0x60; a + 15 < C54X_DATA_SIZE; a++) { int m = 0;
-                        for (int i = 0; i < 228; i++) { uint16_t w = dsp->data[a + i / 16]; int bi = i % 16;
-                            int bit = (f == 0) ? (w >> (15 - bi)) & 1 : (f == 1) ? (w >> bi) & 1 : (f == 2) ? (w >> bi) & 1 : (w >> (15 - bi)) & 1;
-                            if (bit == u[i]) m++; }
-                        if (m > best) { best = m; bad = a; } }
-                    printf(" %s %d/228 @%04x", nm[f], best, bad); }
-                  printf(" | 2c3c:"); for (int i = 0; i < 16; i++) printf(" %04x", dsp->data[0x2c3c + i]); printf("\n"); } } }
-          } }
-    /* where did the delivered samples land in DARAM (AAD)? */
-    { uint16_t aad = calypso_rhea_dma_get_daram(); int best = 0, boff = 0;
-      for (int off = -8; off <= 8; off++) {
-          int m = 0;
-          for (int i = 0; i < g_dernier_n_iq; i++) {
-              int a = (int)aad + off + i; if (a < 0 || a >= C54X_DATA_SIZE) continue;
-              if ((int16_t)dsp->data[a] == g_dernier_iq[i]) m++;
-          }
-          if (m > best) { best = m; boff = off; }
-      }
-      int p0 = -1; for (int i = 0; i < 40; i++) if ((int16_t)dsp->data[aad + i] != 0) { p0 = i; break; }
-      {
-        char runs[256]; int k = 0, i = 0;
-        while (i < g_dernier_n_iq && k < 200) {
-            if ((int16_t)dsp->data[aad + i] != g_dernier_iq[i]) {
-                int j = i; while (j < g_dernier_n_iq && (int16_t)dsp->data[aad + j] != g_dernier_iq[j]) j++;
-                k += snprintf(runs + k, sizeof runs - k, " %d+%d(%d)", i, j - i, (int16_t)dsp->data[aad + i]); i = j;
-            } else i++;
-        }
-        runs[k] = 0;
-        int d_dma = 0; for (int q = 0; q < g_dernier_n_iq && q < 384; q++) if ((int16_t)g_daram_apres_dma[q] != g_dernier_iq[q]) d_dma++;
-        printf("  [daram] fn=%u differences after the frame (word+length(value)):%s | right after the DMA, before the ROM: %d words differ (aad=%04x)\n", fn, runs, d_dma, g_daram_aad); }
-      printf("  [daram] fn=%u aad=%04x delivered=%d words, identical=%d at offset %d, first non-zero word at +%d, words 0..7: %d %d %d %d %d %d %d %d\n",
-             fn, aad, g_dernier_n_iq, best, boff, p0,
-             (int16_t)dsp->data[aad], (int16_t)dsp->data[aad+1], (int16_t)dsp->data[aad+2], (int16_t)dsp->data[aad+3],
-             (int16_t)dsp->data[aad+4], (int16_t)dsp->data[aad+5], (int16_t)dsp->data[aad+6], (int16_t)dsp->data[aad+7]); }
-    printf("\n");
-}
-
 static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool verbeux,
                    const char *iq_mode, int amp)
 {
@@ -1930,14 +1136,10 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
     unsigned long injectes = 0;
     const uint16_t *a_sync = &api_ram[(API_NDB + NDB_A_SYNC_DEMOD) / 2];
     bool init_done = false;
-    if (g_verif_sonde < 0) g_verif_sonde = calypso_getenv("CALYPSO_BSP_VERIF") ? 1 : 0;
     unsigned long trames = 0, irqs = 0, resets = 0;
     uint64_t insns_total = 0;
     const uint16_t *d_fb_det = &api_ram[(API_NDB + NDB_D_FB_DET) / 2];
-    const uint16_t *a_sch_pg[2] = {
-        &api_ram[(API_R_PAGE(0) + RP_A_SCH) / 2],
-        &api_ram[(API_R_PAGE(1) + RP_A_SCH) / 2] };
-    const uint16_t *a_sch0   = a_sch_pg[0];
+    const uint16_t *a_sch0 = &api_ram[(API_R_PAGE(0) + RP_A_SCH) / 2];
 
     CalypsoPontMsg m;
     if (recv(fd, &m, sizeof(m), 0) != (ssize_t)sizeof(m) || m.type != PONT_HELLO ||
@@ -2003,42 +1205,17 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             apm_trace_tick(api_ram, m.a, m.b);
             bool deux_phases = (m.b & CALYPSO_PONT_TICK_DEUX_PHASES) != 0;
             bool done_envoye = false;
-            double t_tick = chrono_ms(), t_done_a = t_tick, t_go = t_tick, t_done = 0;
-            const uint64_t cyc0 = dsp->cyc_compte;
-            g_cyc_trame0 = cyc0;
+            g_cyc_trame0 = dsp->cyc_compte;
             g_cyc_plafond = true;
             m.b &= 1u;
             enreg_tick(dsp, api_ram, m.a, g_tick_irq_trame, deux_phases, insns);
             enreg_api_diff(api_ram, m.a, 0);
-            tx_sonde_avant(dsp, api_ram);
             calypso_bsp_set_tpu_offset((int)m.c);   /* firmware RX window */
             /* AFC relay, closing the loop. */
             { unsigned wp = m.b & 1u;
               int16_t dac = (int16_t)api_ram[(wp ? 0x14u : 0x00u) + 15u];
               static int16_t prev; static int first = 1;
-              { static unsigned na;
-                int16_t d0 = (int16_t)api_ram[0x00u + 15u], d1 = (int16_t)api_ram[0x14u + 15u];
-                static int16_t p0 = 0x7fff, p1 = 0x7fff;
-                if ((d0 != p0 || d1 != p1) && na++ < 40)
-                    printf("  [afc] fn=%u w_page=%u relayed=%d | page0=%d page1=%d\n",
-                           m.a, wp, dac, d0, d1);
-                p0 = d0; p1 = d1; }
               if (first || dac != prev) { calypso_twl3025_set_afc_dac(dac); prev = dac; first = 0; } }
-            { static unsigned _to=0; if (calypso_getenv("PONT_TPU_DEBUG") && (_to<5 || _to%2000==0)) printf("  [tpu] fn=%u tpu_offset=%u\n", m.a, m.c); _to++; }
-            trace_armer();
-            if (g_trace_reste > 0 && g_trace_f && !g_trace_ouverte && !g_trace_pc_hi) {
-                /* wait for the first FB task posted by the ARM (W page 0 or 1) */
-                static int md_cible = -1;
-                if (md_cible < 0) { const char *e = calypso_getenv("PONT_TRACE_MD"); md_cible = (e && *e) ? atoi(e) : 5; }
-                if (api_ram[(API_W_PAGE(0) + WP_D_TASK_MD) / 2] == md_cible ||
-                    api_ram[(API_W_PAGE(1) + WP_D_TASK_MD) / 2] == md_cible) {
-                    g_trace_ouverte = true;
-                    trace_cellules(dsp, true);
-                    fprintf(g_trace_f, "# d_task_md=%d seen at fn=%u page=%u; IMR=%04x IFR=%04x pc=%04x\n",
-                            md_cible, m.a, m.b, dsp->imr, dsp->ifr, dsp->pc & 0xffff);
-                    printf("pont : FB trace opened at fn=%u\n", m.a);
-                }
-            }
             static int rx_mode = -1;   /* 0 = milieu, 1 = apres, 2 = avant */
             if (rx_mode < 0) { const char *e = calypso_getenv("PONT_RX_MODE"); const char *a = calypso_getenv("PONT_RX_APRES");
                                rx_mode = (e && !strcmp(e, "apres")) ? 1 : (e && !strcmp(e, "avant")) ? 2
@@ -2057,7 +1234,6 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             if (deux_phases) {
                 /* Phase A done: the ROM's frame ISR has written the R page (previous burst) and
                  * armed the window. */
-                sonde_pages("A", m.a, dsp, api_ram);
                 enreg_api_prendre(api_ram);
                 ombre_descendante(api_ram, m.a);
                 {
@@ -2066,7 +1242,6 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                 }
                 apm_jamais_nul(api_ram);
                 envoyer(fd, PONT_DONE, drapeaux & ~PONT_DONE_API_IRQ, ninsn);
-                t_done_a = chrono_ms();
                 bool go = false;
                 while (!g_stop && !go) {
                     struct pollfd pg = { .fd = fd, .events = POLLIN };
@@ -2074,76 +1249,30 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                     CalypsoPontMsg g;
                     ssize_t ng = recv(fd, &g, sizeof(g), 0);
                     if (ng != (ssize_t)sizeof(g)) { printf("pont : ARM disconnected while waiting for GO (%zd)\n", ng); arm_perdu = true; break; }
-                    if (g.type == PONT_GO) { go = true; t_go = chrono_ms(); }
+                    if (g.type == PONT_GO) go = true;
                     else if (g.type == PONT_RESET) { reset_differe = 1; reset_differe_dl = g.a; }
                     else { static unsigned nx; if (nx++ < 3) printf("pont : message %u received while waiting for GO, ignored\n", g.type); }
                 }
                 if (!go) break;
-                sonde_pages("G", m.a, dsp, api_ram);
                 enreg_api_diff(api_ram, m.a, 1);
-                if (calypso_getenv("PONT_NB_DEBUG") && ((m.a % 51u) % 10u - 2) % 4 == 3 && m.a % 51u <= 5 &&
-                    (api_ram[API_R_PAGE(0) / 2] == 24 || api_ram[API_R_PAGE(1) / 2] == 24)) {
-                    static unsigned nq;
-                    if (nq++ < 8) {
-                        printf("  [garde] fn=%u before burst 3, previous bursts in memory:", m.a);
-                        for (int b = 1; b <= 3; b++) {
-                            uint8_t bits[148]; if (cellule_bits_attendus(m.a - b, 42, bits) < 0) continue;
-                            uint8_t t116[116]; memcpy(t116, bits + 3, 58); memcpy(t116 + 58, bits + 87, 58);
-                            int best[3] = {0,0,0}; unsigned bad[3] = {0,0,0};
-                            for (unsigned a = 0x60; a + 116 < C54X_DATA_SIZE; a++) {
-                                int m0 = 0, m1 = 0, m2 = 0;
-                                for (int i = 0; i < 116; i++) { int16_t v = (int16_t)dsp->data[a + i];
-                                    if ((v < 0) == (t116[i] != 0)) m0++;
-                                    if ((v > 0) == (t116[i] != 0)) m1++;
-                                    if ((v == 1 && t116[i]) || (v == 0 && !t116[i])) m2++; }
-                                if (m0 > best[0]) { best[0] = m0; bad[0] = a; } if (m1 > best[1]) { best[1] = m1; bad[1] = a; } if (m2 > best[2]) { best[2] = m2; bad[2] = a; }
-                            }
-                            /* packed 16 per word too */
-                            int bestp = 0; unsigned badp = 0;
-                            for (unsigned a = 0x60; a + 8 < C54X_DATA_SIZE; a++) { int mm = 0;
-                                for (int i = 0; i < 116; i++) { int bit = (dsp->data[a + i / 16] >> (15 - i % 16)) & 1; if (bit == t116[i]) mm++; }
-                                if (mm > bestp) { bestp = mm; badp = a; } }
-                            printf(" b%d(fn %u): neg %d@%04x pos %d@%04x hard %d@%04x packed %d@%04x |", 3 - b, m.a - b, best[0], bad[0], best[1], bad[1], best[2], bad[2], bestp, badp);
-                        }
-                        printf("\n");
-                    }
-                }
                 uint32_t n2 = 0;
-                g_insn_a = ninsn;
                 if (g_done_tot < 0) { const char *e = calypso_getenv("PONT_DONE_TOT"); g_done_tot = !(e && *e == '0'); }
                 g_reste_b = 0;
                 drapeaux = jouer_trame(dsp, insns, &init_done, &n2, 2);
-                ninsn += n2; g_insn_b = n2;
+                ninsn += n2;
                 if (g_done_tot) {
                     ombre_descendante(api_ram, m.a);
                     envoyer(fd, PONT_DONE, drapeaux & ~PONT_DONE_API_IRQ, ninsn);
                     done_envoye = true;
-                    t_done = chrono_ms();
                     if (g_reste_b > 0 && !dsp->idle && dsp->running) {
                         uint32_t av = dsp->insn_count;
-                        c54x_run_profile(dsp, g_reste_b);
+                        c54x_run_plafond(dsp, g_reste_b);
                         ninsn += dsp->insn_count - av;
                     }
                     g_reste_b = 0;
                 }
             }
             g_inj.actif = false;
-            sonde_pages("B", m.a, dsp, api_ram);
-            if (g_inj.dernier_type == 'B' && (api_ram[API_R_PAGE(0) / 2] == 24 || api_ram[API_R_PAGE(1) / 2] == 24)) sonde_bits(m.a, dsp, 42);
-            if (g_verif_sonde) {
-                uint32_t vfn = 0; uint16_t vad = 0; int vn = 0, vage = 0;
-                int ident = calypso_bsp_verif_compare(&vfn, &vad, &vn, &vage);
-                if (ident >= 0 && vn > 0) {
-                    static unsigned nv;
-                    if (nv++ < 4000) {
-                        uint16_t vpg = calypso_bsp_verif_last_page();
-                        printf("  [verif] fn=%u p51=%u age=%d page=0x%04x w_page=%d : "
-                               "%d/%d at 0x%04x %s\n",
-                               vfn, vfn % 51u, vage, vpg, (int)(vpg & 1u),
-                               ident, vn, vad, ident == vn ? "VALID" : "partial");
-                    }
-                }
-            }
             if (rx_apres && injecter && init_done && dsp->running) {
                 injecter_burst(dsp, iq_mode, amp, m.a, &injectes);
                 /* DMA completion inside the same frame: wake on the held INT10n line, then let the
@@ -2153,7 +1282,7 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                     !(dsp->ifr & (1u << 14)))
                     c54x_interrupt_ex(dsp, 30, 14);
                 if (dsp->idle && (dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800)) dsp->idle = false;
-                if (!dsp->idle) c54x_run_profile(dsp, (int)insns);
+                if (!dsp->idle) c54x_run_plafond(dsp, (int)insns);
                 ninsn += dsp->insn_count - avant;
             }
             /* STREAM PUMP (same as rejouer.c). */
@@ -2163,40 +1292,13 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                 if (!calypso_rhea_dma_pump(dsp) && !relivre) break;
                 if (dsp->idle && (dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800)) dsp->idle = false;
                 uint32_t av2 = dsp->insn_count;
-                if (!dsp->idle) c54x_run_profile(dsp, (int)insns / 4);
+                if (!dsp->idle) c54x_run_plafond(dsp, (int)insns / 4);
                 ninsn += dsp->insn_count - av2;
                 drapeaux = (drapeaux & ~PONT_DONE_IDLE) | (dsp->idle ? PONT_DONE_IDLE : 0);
             }
             if (init_done && dsp->running)
-                ninsn += calypso_vsp_trame(dsp, c54x_run_profile, m.a);
+                ninsn += calypso_vsp_trame(dsp, c54x_run_plafond, m.a);
             drapeaux = (drapeaux & ~PONT_DONE_IDLE) | (dsp->idle ? PONT_DONE_IDLE : 0);
-            {
-                static int nbdbg = -1; static unsigned nbn;
-                if (nbdbg < 0) nbdbg = calypso_getenv("PONT_NB_DEBUG") ? 1 : 0;
-                if (nbdbg && nbn < 20000) {
-                    static uint16_t prev[2][4];
-                    for (int pg = 0; pg < 2; pg++) {
-                        const uint16_t *r = &api_ram[API_R_PAGE(pg) / 2];
-                        uint16_t cur[4] = { r[RP_D_TASK_D/2], r[RP_D_BURST_D/2], r[RP_A_SERV_DEMOD/2 + D_TOA], r[RP_A_SERV_DEMOD/2 + D_PM] };
-                        if (r[RP_D_TASK_D/2] && memcmp(cur, prev[pg], sizeof cur)) {
-                            const uint16_t *w0 = &api_ram[API_W_PAGE(0) / 2], *w1 = &api_ram[API_W_PAGE(1) / 2];
-                            printf("  [nb] fn=%u p51=%u R%d task_d=%u burst_d=%u TOA=%d PM=%d ANGLE=%d SNR=%u | W0 task_d=%u burst=%u W1 task_d=%u burst=%u | delivered=%c n_iq=%d one_shot=%d len=%u words",
-                                   m.a, m.a % 51u, pg, r[RP_D_TASK_D/2], r[RP_D_BURST_D/2],
-                                   (int16_t)r[RP_A_SERV_DEMOD/2 + D_TOA], (int16_t)r[RP_A_SERV_DEMOD/2 + D_PM],
-                                   (int16_t)r[RP_A_SERV_DEMOD/2 + D_ANGLE], r[RP_A_SERV_DEMOD/2 + D_SNR],
-                                   w0[0], w0[1], w1[0], w1[1], g_inj.dernier_type, g_inj.dernier_n_iq,
-                                   calypso_rhea_dma_one_shot(), calypso_rhea_dma_get_len_words());
-                            if (r[RP_D_BURST_D/2] == 3) {
-                                const uint16_t *cd = &api_ram[(API_NDB + NDB_A_CD) / 2];
-                                printf(" | a_cd=%04x %04x %04x :", cd[0], cd[1], cd[2]);
-                                for (int k = 3; k < 15; k++) printf(" %04x", cd[k]);
-                            }
-                            printf("\n"); nbn++;
-                        }
-                        memcpy(prev[pg], cur, sizeof cur);
-                    }
-                }
-            }
             /* Canned results: scaffolding to prove the pipeline through to the LU, not an end
              * state. */
             {
@@ -2240,124 +1342,28 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                             a[4] = (uint16_t)(sb >> 16);
                         }
                         static int nlog = 0;
-                        if (nlog < 8) { printf("  [can-sb] fn=%u -> sb=0x%08x BSIC=%d (T1=%u T2=%u T3=%u)  hacks=%s\n",
-                                                bfn, sb, can_sb_bsic, bfn/1326, bfn%26, bfn%51, hacks_actifs()); nlog++; }
+                        if (nlog < 8) { printf("  [can-sb] fn=%u -> sb=0x%08x BSIC=%d (T1=%u T2=%u T3=%u)\n",
+                                                bfn, sb, can_sb_bsic, bfn/1326, bfn%26, bfn%51); nlog++; }
                     }
                 }
             }
             if (*d_fb_det) calypso_bsp_toa_feedback((int)(int16_t)a_sync[0]);  /* native TOA tracking loop */
             /* UPLINK. */
-            tx_inject_sortie(dsp, m.a);
             tx_ombre_compare(dsp, m.a);
             tx_rom_publier(dsp, m.a);
             tx_tsp_publier(dsp, m.a);
-            tx_sonde_apres(dsp, api_ram, m.a);
             dsp_global_tx = dsp;
             { int blud_avant = (api_ram[(API_NDB + NDB_A_CU) / 2] & B_BLUD) != 0;
               montant_scruter(api_ram, m.a, m.b & 1u);
-              tx_inject_apres(api_ram, m.a, blud_avant);
-              tx_ombre_pose(api_ram, blud_avant && g_inj_n <= 0);
+              tx_ombre_pose(api_ram, blud_avant);
               tx_rom_pose(api_ram, blud_avant); }
             trames++;
             insns_total += ninsn;
             if (drapeaux & PONT_DONE_API_IRQ) irqs++;
             enreg_api_prendre(api_ram);
             if (!done_envoye) { apm_jamais_nul(api_ram); ombre_descendante(api_ram, m.a); envoyer(fd, PONT_DONE, drapeaux, ninsn); }
-            { double t_fin = chrono_ms(); chrono_trame(t_tick, t_done_a, t_go, t_done > 0 ? t_done : t_fin, t_fin, m.a,
-                                                        dsp->cyc_tab ? (long long)(dsp->cyc_compte - cyc0) : -1); }
             if (!init_avant && init_done) {
                 printf("pont : DSP booted (first IDLE) fn=%u insn=%u\n", m.a, dsp->insn_count);
-            }
-            /* frame at which the ARM posts the FB/SB task (W0 word 4, W1 word 0x18) */
-            { static int prev5 = -1, prev6 = -1, ncmd = 0;
-              int md0 = api_ram[4] & 0xff, md1 = api_ram[0x18] & 0xff;
-              int has5 = (md0 == 5 || md1 == 5), has6 = (md0 == 6 || md1 == 6);
-              if (has5 && prev5 != 1 && ncmd < 24) { printf("  [cmd] fn=%u FB task posted by the ARM\n", m.a); ncmd++; }
-              { static int ncmd6; if (has6 && prev6 != 1 && ncmd6 < 60) { printf("  [cmd] fn=%u SB task posted by the ARM (W0 md=%d W1 md=%d)\n", m.a, md0, md1); ncmd6++; } }
-              if (has6 && prev6 != 1 && ncmd < 24) { printf("  [cmd] fn=%u SB task posted by the ARM\n", m.a); ncmd++; }
-              if (has6 && prev6 != 1) calypso_bsp_sb_trace(8);   /* and around every SB task */
-              prev5 = has5; prev6 = has6; }
-            { static int fb_prev = 0; if (*d_fb_det && !fb_prev) { printf("  [jalon] fn=%u d_fb_det=1  hacks=%s\n", m.a, hacks_actifs());
-                                                                  calypso_bsp_sb_trace(60); }   /* every SCH traced up to the SB attempts */
-              fb_prev = *d_fb_det != 0; }
-            static int lat_toa, lat_pm, lat_ang; static uint32_t lat_fn;
-            { static int fbl = 0;
-              if (*d_fb_det && !fbl) {
-                  lat_toa = (int)(int16_t)a_sync[0]; lat_pm = a_sync[1];
-                  lat_ang = (int)(int16_t)a_sync[2]; lat_fn = m.a;
-              }
-              fbl = *d_fb_det != 0; }
-            { static int sb_prev = 0;
-              int md_0 = api_ram[4] & 0xff, md_1 = api_ram[0x18] & 0xff;
-              int sb_now = (md_0 == 6 || md_1 == 6);
-              if (sb_now && !sb_prev) {
-                  static unsigned nsb;
-                  if (nsb++ < 4000)
-                      printf("  [sb] fn=%u p51=%u | FB at fn=%u toa=%d pm=%u ang=%d "
-                             "| TOA-ROM=%d src=%s "
-                             "| a_sch=%04x %s\n",
-                             m.a, m.a % 51u, lat_fn, lat_toa, lat_pm, lat_ang,
-                             g_toa_valeur,
-                             g_toa_grille < 0 ? "?" : (g_toa_grille ? "GRID(0x0cce)" : "fine"),
-                             a_sch0[0],
-                             ((a_sch0[0] & 0x8100) == 0x8000) ? "CRC_OK" : "crc_ko");
-              }
-              sb_prev = sb_now; }
-            /* CRC watched on BOTH R pages, and the page reported: reading page 0 alone cannot tell
-             * a real decode from stale content. */
-            /* Who writes a_sch at all? */
-            /* Who maintains d_dsp_page? */
-            { static uint16_t dpp; static int dfirst = 1; static unsigned ndp;
-              uint16_t dp = api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2];
-              if (!dfirst && dp != dpp && ndp < 40) {
-                  printf("  [page] fn=%u d_dsp_page %04x -> %04x  (%s)\n", m.a, dpp, dp,
-                         (dp & 0x0002) ? ((dp & 1) ? "armed page 1" : "armed page 0")
-                                       : "NOT ARMED (reset state)");
-                  ndp++;
-              }
-              dpp = dp; dfirst = 0; }
-            { static uint16_t prev[2][5]; static int first = 1; static unsigned nch;
-              for (int pg = 0; pg < 2; pg++) {
-                  const uint16_t *a = a_sch_pg[pg];
-                  /* ceiling 600 and TOA of the R page: this is the SB framing measurement (a
-                   * well-placed SCH reads TOA=23). */
-                  if (!first && nch < 600 &&
-                      (a[0] != prev[pg][0] || a[3] != prev[pg][3] || a[4] != prev[pg][4])) {
-                      const uint16_t *rp = &api_ram[API_R_PAGE(pg) / 2];
-                      printf("  [a_sch] fn=%u page=%d : %04x %04x %04x %04x -> "
-                             "%04x %04x %04x %04x  (d_dsp_page=%04x) TOA=%d PM=%d SNR=%u %s\n",
-                             m.a, pg, prev[pg][0], prev[pg][1], prev[pg][3], prev[pg][4],
-                             a[0], a[1], a[3], a[4],
-                             api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2],
-                             (int16_t)rp[RP_A_SERV_DEMOD/2 + D_TOA], (int16_t)rp[RP_A_SERV_DEMOD/2 + D_PM],
-                             rp[RP_A_SERV_DEMOD/2 + D_SNR],
-                             ((a[0] & 0x8100) == 0x8000) ? "CRC_OK" : (a[0] & 0x0100) ? "crc_ko" : "");
-                      nch++;
-                  }
-                  prev[pg][0]=a[0]; prev[pg][1]=a[1]; prev[pg][3]=a[3]; prev[pg][4]=a[4];
-              }
-              first = 0; }
-            { static int crc_prev[2] = {1, 1};
-              for (int pg = 0; pg < 2; pg++) {
-                  const uint16_t *a = a_sch_pg[pg];
-                  uint32_t _sb = (uint32_t)a[3] | ((uint32_t)a[4] << 16);
-                  unsigned _t2  = (_sb >> 18) & 0x1f;
-                  unsigned _t3p = ((_sb >> 24) & 1) | ((_sb >> 15) & 6);
-                  int _plausible = (_t2 <= 25) && (_t3p <= 4);
-                  int crc_ok = ((a[0] & 0x8100) == 0x8000) && _plausible;
-                  if (crc_ok && !crc_prev[pg]) {
-                      uint32_t sb = (uint32_t)a[3] | ((uint32_t)a[4] << 16);
-                      printf("  [jalon] fn=%u SB PLAUSIBLE page=%d BSIC=%u "
-                             "a_sch=%04x %04x %04x %04x  hacks=%s\n",
-                             m.a, pg, (unsigned)((sb >> 2) & 0x3f),
-                             a[0], a[1], a[3], a[4], hacks_actifs());
-                  }
-                  crc_prev[pg] = crc_ok;
-              } }
-            if ((trames % 217) == 0) {
-                profil_publier();
-                pcc_publier();
-                dump_publier(dsp);
             }
             if (verbeux || (trames % 217) == 0) {
                 printf("  fn=%-7u page=%u insn=%-7u %s%s%s  d_fb_det=%-5u a_sch=%04x %04x %04x %04x"
@@ -2368,8 +1374,6 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                        (drapeaux & PONT_DONE_INIT) ? "" : "boot ",
                        *d_fb_det, a_sch0[0], a_sch0[1], a_sch0[2], a_sch0[3],
                        a_sync[0], a_sync[1], a_sync[2], trames, irqs, injectes);
-                if ((trames % (217*8)) == 0) printf("  active hacks: %s; clocking: %s; stimulus: %s\n",
-                                                     hacks_actifs(), cadencement_actif(), iq_mode ? iq_mode : "none");
             }
             fflush(stdout);
             break;

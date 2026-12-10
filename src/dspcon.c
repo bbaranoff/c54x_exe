@@ -294,7 +294,6 @@ static const char *const profil_banc[][2] = {
 	{ "CALYPSO_PONT_LOCKSTEP", "1" },
 	{ "CALYPSO_BSP_STREAM", "1" },
 	{ "PONT_DONE_TOT", "1" },
-	{ "PONT_DSP_SLICE", "0" },
 	{ "CALYPSO_REJEU_ENREG", "0" },
 };
 
