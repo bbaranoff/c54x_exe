@@ -157,7 +157,13 @@ MAILBOX.md  ARM <-> DSP API RAM map and who writes what
 
 ## License
 
-GPL-2.0-or-later, see `LICENSE`.
+The source files are GPL-2.0-or-later (their `SPDX-License-Identifier` line). `LICENSE` holds
+the text of the GPL version 3, one of the versions "or later" allows: the whole can be
+distributed under GPL-3.0, each file also under GPL-2.0 if you prefer.
+
+`rom-libre/vocodeur.s` is a port of libgsm 1.0.22 and also carries libgsm's notice
+(Jutta Degener and Carsten Bormann, Technische Universitaet Berlin; SPDX `TU-Berlin-2.0`),
+which must be kept with it.
 
 ## ROM and uplink probes
 

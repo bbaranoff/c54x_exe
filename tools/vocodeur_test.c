@@ -20,6 +20,7 @@
 #include "calypso_c54x.h"
 
 static C54xState *dsp;
+static uint64_t *g_prof;   /* VOCODEUR_PROFIL=file: instructions (cycles with a table) per PC */
 static struct { char nom[64]; uint32_t adr; } g_sym[2048];
 static int g_nsym;
 
@@ -67,6 +68,7 @@ static long appeler(const char *nom)
     uint32_t avant = dsp->insn_count;
     for (long n = 0; n < 20000000; n++) {
         if (dsp->pc == r) return (long)(dsp->insn_count - avant);
+        if (g_prof) { uint64_t c0 = dsp->cyc_compte; uint16_t pc = (uint16_t)dsp->pc; c54x_run(dsp, 1); g_prof[pc] += dsp->cyc_tab ? (dsp->cyc_compte - c0) : 1; continue; }
         c54x_run(dsp, 1);
     }
     fprintf(stderr, "%s : pas de retour (pc=%04x)\n", nom, (unsigned)dsp->pc);
@@ -222,6 +224,8 @@ int main(int argc, char **argv)
     }
     if (!rep) { fprintf(stderr, "vocodeur_test --rom-dir DIR [dec] [--frames N] [--vecteurs FICHIER]\n"); return 2; }
     if (charger(rep) < 0) return 2;
+    const char *pf = getenv("VOCODEUR_PROFIL");
+    if (pf) g_prof = calloc(65536, sizeof *g_prof);
     FILE *vf = vec ? fopen(vec, "w") : NULL;
     if (vf) fprintf(vf, "# vocodeur_test %s, graine 12345 : trame k, 33 octets (format libgsm), verdict\n", quoi);
     int r = 1;
@@ -229,5 +233,6 @@ int main(int argc, char **argv)
     else if (!strcmp(quoi, "enc")) r = t_enc(n, vf);
     else fprintf(stderr, "test inconnu : %s\n", quoi);
     if (vf) fclose(vf);
+    if (g_prof) { FILE *f = fopen(pf, "w"); for (int i = 0; i < 65536; i++) if (g_prof[i]) fprintf(f, "%x %llu\n", i, (unsigned long long)g_prof[i]); fclose(f); }
     return r;
 }

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 Bastien Baranoff */
-/* Compare l1_rach_encode a libosmocoding sur les 256 x 64 cas (RA x BSIC). */
+/* Compares l1_rach_encode with libosmocoding on the 256 x 64 cases (RA x BSIC). */
 #include <stdio.h>
 #include <string.h>
 #include <osmocom/coding/gsm0503_coding.h>
@@ -18,11 +18,11 @@ int main(void)
 			gsm0503_rach_ext_encode(ref, ra, bsic, false);
 			if (memcmp(mine, ref, 36)) {
 				if (!bad)
-					printf("premier ecart : ra=0x%02x bsic=%d\n", ra, bsic);
+					printf("first mismatch: ra=0x%02x bsic=%d\n", ra, bsic);
 				bad++;
 			}
 		}
 	}
-	printf("%d cas, %d ecarts\n", 256 * 64, bad);
+	printf("%d cases, %d mismatches\n", 256 * 64, bad);
 	return bad != 0;
 }

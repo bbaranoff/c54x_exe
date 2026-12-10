@@ -1,2 +1,2 @@
-[PASS    ] dec : 5000/5000 trames de 160 echantillons identiques a gsm_decode (libgsm) ; 29065 instructions au plus par trame
-[PASS    ] enc : 5000/5000 trames codees comme gsm_encode (libgsm), 76 parametres ; 63511 instructions au plus par trame
+[PASS    ] dec : 5000/5000 trames de 160 echantillons identiques a gsm_decode (libgsm) ; 18130 instructions au plus par trame
+[PASS    ] enc : 5000/5000 trames codees comme gsm_encode (libgsm), 76 parametres ; 50727 instructions au plus par trame
