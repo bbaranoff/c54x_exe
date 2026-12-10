@@ -1,15 +1,15 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 Bastien Baranoff
  * API RAM contract of the Calypso DSP, from OsmocomBB's dsp_api.h. */
 #pragma once
 #include <stdint.h>
 
-/*
- * API RAM contract, in 16-bit words, relative to the start of the API RAM
- * (0x0800 in the DSP data space).
- * Checked against OsmocomBB's dsp_api.h (offsetof, 2026-12-09); tools/dsp_tester.c
- * checks it again at compile time (_Static_assert).
- */
+/* API RAM contract, in 16-bit words, relative to the start of the API RAM (0x0800 in the DSP data
+ * space). */
 #define L1_API_W_PAGE_0		0x0000	/* MCU -> DSP, page 0 */
 #define L1_API_W_PAGE_1		0x0014	/* MCU -> DSP, page 1 */
 #define L1_API_R_PAGE_0		0x0028	/* DSP -> MCU, page 0 */
@@ -39,8 +39,7 @@
 #define L1_RACH_DSP_TASK	10	/* RACH_DSP_TASK, l1_environment.h */
 #define L1_AUL_DSP_TASK		11	/* uplink SACCH */
 #define L1_DUL_DSP_TASK		12	/* uplink SDCCH */
-/* dsp_task_iq_swap() (calypso/dsp.c) may set bit 15 of a task: it is not part
- * of the task number */
+/* dsp_task_iq_swap() (calypso/dsp.c) may set bit 15 of a task: it is not part of the task number */
 #define L1_TASK_MASK		0x7fff
 
 #define L1_RACH_CODED_BITS	36

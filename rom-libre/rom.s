@@ -1,5 +1,7 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
 ; Copyright (C) 2026 Bastien Baranoff
+; Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+; Not affiliated with or endorsed by Osmocom.
 ;
 ; rom.s - free ROM of the Calypso DSP (C54x), written from scratch: boot, loader, IDLE loop,
 ; frame interrupt, FB / SB / NB reception, RACH, SDCCH / SACCH, TCH/F (FACCH, FR speech), A5,
@@ -28,8 +30,6 @@ W_PAGE1         .set    0814h
 DB_TASK_RA      .set    7
 D_RACH          .set    NDB + 358       ; (ra << 8) | (bsic << 2), prim_rach.c
 RACH_DSP_TASK   .set    10
-; Uplink outputs read by the bench (c54x_exe pont.c, tools/dsp_banc_commun.c): these are the
-; buffers of the TI ROM, kept as they are so that the bench finds them.
 UL_CODE         .set    3F8Ah           ; coded bits, MSB first
 TSP_SCRIPT      .set    3CC1h           ; 1C0Ah, 0, then 16 words of 10 bits (bits 15..6) | 06h
 ; Variables (DARAM)
@@ -143,7 +143,7 @@ TCHT_DSP_TASK   .set    13
 TCHA_DSP_TASK   .set    14
 TCH_RX          .set    4400h           ; downlink TCH/F: 12 bursts of 114 bits, index fn % 13
 TX_IB_A         .set    4A00h           ; uplink TCH/F: 8 x 114 interleaved bits, current block
-TX_IB_B         .set    4E00h           ;   and previous block (swapped at each block)
+TX_IB_B         .set    4E00h           ; and previous block (swapped at each block)
 V_TBASE         .set    20C0h           ; 8 addresses: burst B (0..7) of the block to deinterleave
 V_TX_CUR        .set    20C8h
 V_TX_PREV       .set    20C9h
@@ -178,7 +178,7 @@ NDB_A_KC        .set    NDB + 359       ; Kc, 4 words (dsp_load_ciph_param)
 DB_A5FN         .set    12              ; a_a5fn[0] = T3 << 5 | T2, a_a5fn[1] = T1
 A5_FLUX         .set    3F93h           ; A5 stream: 8 downlink words, 8 uplink (as the TI ROM;
                                         ; the bridge reads the uplink back at 3F9Bh)
-UL_CNT          .set    3D91h           ; count of uplink bursts (the bench sees each burst)
+UL_CNT          .set    3D91h
 TSP_BUF         .set    2500h           ; 160 bits of the final burst, one per word (tsp_nb)
 
         .sect   ".text"                 ; PROM0, 7000h: DSP_START entry point
@@ -353,11 +353,9 @@ pas_dcch:
         POPM    ST0
         RETE
 
-
-; ---------------------------------------------------------------------------------------------
 ; RACH (GSM 05.03 4.6, 05.02 5.2.7): 8 info bits -> 6 parity bits g(D) = D^6+D^5+D^3+D^2+D+1
 ; (inverted remainder) XOR BSIC -> 4 tail bits -> rate 1/2 convolutional (G0 = 1+D^3+D^4,
-; G1 = 1+D+D^3+D^4) -> 36 bits. Burst: 8 extended tail, 41 sync, 36, 3 tail.
+; G1 = 1+D+D^3+D^4) -> 36 bits.
 rach:
         LD      *(D_RACH), A
         AND     #0FFFFh, A
@@ -444,11 +442,10 @@ conv_q:
         CALL    tsp_rach
         RET
 
-; ---------------------------------------------------------------------------------------------
 ; Uplink SDCCH / SACCH (GSM 05.03 4.1): at burst 0, the 23-byte block of a_cu is encoded
 ; (Fire 40 bits g(D) = D^40+D^26+D^23+D^17+D^3+1 inverted remainder, 4 tail bits, rate 1/2);
 ; at each burst b, interleaving c(k) -> burst k mod 4, position 2((49k) mod 57) + ((k mod 8) div 4),
-; stealing flags set to 1. A5 ciphering: see a5_ul.
+; stealing flags set to 1.
 dcch_ul:
         ST      #NDB_A_CU + 3, *(V_SRC)
         ST      #V_C, *(V_CDST)
@@ -510,9 +507,9 @@ dcch_ent:
         CALL    tsp_nb
         RET
 
-; tsp_nb: final normal burst in the TSP script (as tsp_rach for access). 160 bits in TSP_BUF,
+; tsp_nb: final normal burst in the TSP script (as tsp_rach for access).
 ; one per word: 8 ones, 3 tail, e(0..56), hl (V_HL), TSC (26, d_ctrl_system bits 0..2), hu (V_HU),
-; e(57..113), 3 tail, 4 ones. The bridge (PONT_UL_RAW=1) only sends this script on the air.
+; e(57..113), 3 tail, 4 ones.
 tsp_nb:
         LD      *(UL_CNT), A
         ADD     #1, A
@@ -532,7 +529,7 @@ tn_e1:
         STL     A, *AR4+
         BANZ    tn_e1, *AR3-
         LD      *(V_HL), A
-        STL     A, *AR4+                ; hl
+        STL     A, *AR4+
         LD      *(V_PAGE), A
         ADD     #DB_CTRL_SYSTEM, A
         STLM    A, AR2
@@ -551,7 +548,7 @@ tn_tsc:
         ADD     #1, A
         BANZ    tn_tsc, *AR3-
         LD      *(V_HU), A
-        STL     A, *AR4+                ; hu
+        STL     A, *AR4+
         STM     #V_E + 57, AR2
         STM     #56, AR3
 tn_e2:
@@ -588,10 +585,9 @@ tn_bit:
         BANZ    tn_mot, *AR3-
         RET
 
-; ---------------------------------------------------------------------------------------------
-; TCH/F (GSM 05.02 7 table 1, 05.03 4.2 and 4.3; firmware prim_tch.c). The firmware sets TCHT (13)
+; TCH/F (GSM 05.02 7 table 1, 05.03 4.2 and 4.3; firmware prim_tch.c).
 ; at each TCH frame (fn % 13 = 0..11) and TCHA (14) at SACCH frames; d_fn carries fn % 104 (bits
-; 8..15) and fn_report = (fn - 13 tn) mod 104 (bits 0..7). FACCH/F blocks: 8 bursts diagonal,
+; 8..15) and fn_report = (fn - 13 tn) mod 104 (bits 0..7).
 ; a new block every 4 bursts (t mod 4 = 0), the previous one finished at burst t mod 4 = 3.
 ; tch_t: V_T = t = (fn % 104) % 13
 tch_t:
@@ -634,8 +630,8 @@ tb_fin:
         STL     A, *(V_T)
         RET
 
-; nb_bases: V_TBASE[B], B = 0..7, address of burst B of the block to deinterleave. xCCH and SACCH/T:
-; NB_BITS + 114 (B mod 4). FACCH/F, block finished at index t: TCH_RX + 114 ((t - 7 + B) mod 12).
+; nb_bases: V_TBASE[B], B = 0..7, address of burst B of the block to deinterleave.
+; NB_BITS + 114 (B mod 4).
 nb_bases:
         STM     #V_TBASE, AR4
         STM     #7, AR3
@@ -693,10 +689,10 @@ nbb_hu:
         BANZ    nbb_t, *AR3-
         RET
 
-; tch_ul: uplink TCH/F, signalling. At index t mod 4 = 0, new block: the current one becomes the
+; tch_ul: uplink TCH/F, signalling.
 ; previous one; if a_fu carries B_BLUD, it is encoded (FIRE, convolutional: dcch_coder) and interleaved over
 ; 8 bursts, c(k) -> iB[(k mod 8) 114 + 2 ((49 k) mod 57) + ((k mod 8) div 4)], stealing flag 1, and
-; B_BLUD is cleared; otherwise speech (parole_ul), stealing flag 0. Burst
+; B_BLUD is cleared; otherwise speech (parole_ul), stealing flag 0.
 ; b = t mod 4: even positions from the current block (its burst b), odd from the previous one (its burst b + 4);
 ; hl = stealing flag of the previous block, hu = that of the current one (05.03 4.2.5, gsm0503_tch_burst_map).
 tch_ul:
@@ -728,7 +724,7 @@ tu_parole:
         CALL    parole_ul
         ST      #0, *(NDB_A_DU1)        ; frame taken
 tu_ilv:
-        ST      #0, *(V_NS)             ; k
+        ST      #0, *(V_NS)
         ST      #0, *(V_S)              ; 49 k mod 57
         STM     #TCH_C, AR3
         STM     #455, AR4
@@ -764,9 +760,7 @@ tu_ent_p:
         BANZ    tu_ent, *AR4-
         B       tu_burst
 tu_vide:
-        ; no frame from the ARM for this block (l1s does not set B_BLUD): the microphone is encoded here
         ; (vocodeur.s, l1phy mode), unless the ARM muted the encoder (B_MUTE_VOCODEC_UL, gapk
-        ; mode: the mobile had no frame); then a silence frame, so that the block stays
         ; a codeword the BTS decodes (an empty block gave null, identical bursts, lost)
         LD      *(NDB_TCH_MODE), A
         AND     #B_MUTE_UL, A
@@ -822,11 +816,10 @@ tu_b:
         CALL    tsp_nb
         RET
 
-; ---------------------------------------------------------------------------------------------
-; TCH/FS speech (GSM 05.03 3.1). The TI buffer (a_du / a_dd, 33 bytes after the header, even
+; TCH/FS speech (GSM 05.03 3.1).
 ; byte in the high half of the word) carries d(0..181), 4 zero bits, d(182..259): the importance order
-; of 05.03 (the bridge and gapk convert to the canonical format). Class 1a d(0..49): CRC3
-; g(D) = D^3 + D + 1, inverted remainder. u(i) = d(2i), u(184 - i) = d(2i + 1) (i < 91), u(91..93) =
+; of 05.03 (the bridge and gapk convert to the canonical format).
+; g(D) = D^3 + D + 1, inverted remainder.
 ; parity, u(185..188) = 0; rate 1/2 convolutional -> c(0..377); c(378..455) = d(182..259).
 parole_ul:
         ; 272 bits (17 words, TI order) at AR2: a_du_1 + 3, or the silence frame
@@ -847,7 +840,6 @@ pu_bit:
         STL     A, *(V_MOT)
         BANZ    pu_bit, *AR0-
         BANZ    pu_mot, *AR3-
-        ; d(182..259) = bits 186..263: moved back by 4 positions
         STM     #TCH_D_UL + 186, AR2
         STM     #TCH_D_UL + 182, AR4
         STM     #77, AR0
@@ -868,7 +860,6 @@ pu_c:
         ST      #0, *AR4+
         STM     #CRC_UL, AR2
         CALL    crc3
-        ; u
         STM     #TCH_D_UL, AR2
         STM     #TCH_U_UL, AR3
         STM     #TCH_U_UL + 184, AR4
@@ -924,7 +915,7 @@ c3_suite:
         BANZ    c3_pas, *AR3-
         RET
 
-; parole_dl: u(0..188) in SB_SEG (Viterbi), d(182..259) already in TCH_D_DL. d(0..181) and the
+; parole_dl: u(0..188) in SB_SEG (Viterbi), d(182..259) already in TCH_D_DL.
 ; CRC3, then a_dd_0: header (B_BLUD, B_FIRE1 if the CRC is wrong), 33 bytes, TI order.
 parole_dl:
         STM     #SB_SEG, AR2
@@ -989,12 +980,11 @@ pd_s2:
         CALL    voc_dl                  ; and the loudspeaker (vocodeur.s)
         B       dma_fin
 
-; ---------------------------------------------------------------------------------------------
 ; A5 (GSM 03.20, 05.03 5) through the Calypso coprocessor, ports 2800h..2818h (qosmo
 ; calypso_a5.c): at each frame IT, if d_a5mode (1: A5/1, 2: A5/2) is not zero, Kc and
 ; COUNT (a_a5fn of the W page: the frame of the task) are given to the coprocessor, which returns
 ; 114 downlink bits and 114 uplink bits (bit 15 of the first word first): copied to A5_FLUX.
-; The IT bit 11 it raises is not served (IMR): it is cleared. d_a5mode zero: zero stream.
+; The IT bit 11 it raises is not served (IMR): it is cleared.
 a5_prog:
         STM     #A5_FLUX, AR4
         LD      *(NDB_A5MODE), A
@@ -1047,7 +1037,7 @@ a5_nul:
         RET
 
 ; a5_ul: V_E(0..113) XOR the uplink stream; a5_dl: the 114 bits of the received burst (V_NB_DST) XOR
-; the downlink stream. Nothing if d_a5mode is zero.
+; the downlink stream.
 a5_ul:
         STM     #A5_FLUX + 8, AR2
         STM     #V_E, AR4
@@ -1129,7 +1119,6 @@ dc_div:
 dc_div_suite:
         MAR     *AR2+
         BANZ    dc_div, *AR3-
-        ; u(184..223) = inverted remainder; but u(0..183) was modified by the division: a_cu is read again
         STM     #V_U + 184, AR2
         STM     #39, AR3
 dc_inv:
@@ -1179,7 +1168,6 @@ dc_conv:
         BANZ    dc_conv, *AR3-
         RET
 
-; ---------------------------------------------------------------------------------------------
 ; Checksum (calypso/dsp.c dsp_checksum_task): in the R page, d_task_md = 33, a_pm[0] = code
 ; version (F001h), a_pm[1] = 16-bit sum of the program words from 7000h to fin_code.
 checksum:
@@ -1208,16 +1196,14 @@ cs_mot:
         ST      #CHECKSUM_DSP_TASK, *AR4
         RET
 
-; ---------------------------------------------------------------------------------------------
 ; FB: FCCH search (GSM 05.02 5.2.4: 148 zero bits, a sine wave at +1625/24 kHz, i.e.
-; +pi/2 of phase per symbol). DMA2 delivers the continuous stream of samples (I, Q); for
-; each, c = z[n] conj(z[n-1]). On the FCCH, Im(c) > 0 over the whole burst; on GMSK
-; data, the sign changes with the bits. FB_SUITE consecutive samples with Im(c) > 0: FCCH.
+; +pi/2 of phase per symbol).
+; each, c = z[n] conj(z[n-1]).
+; data, the sign changes with the bits.
 ; Frequency offset: arg(c) - pi/2 ~ -Re(c)/Im(c), averaged over the run; ANGLE in fx1.15
-; (ANGLE_TO_FREQ of the firmware: angle x 86208 / 65536 Hz, i.e. angle = 32768 x radians/symbol).
+; (ANGLE_TO_FREQ of the firmware: angle x 86208 / 65536 Hz, i.e.
 ; TOA: 23 + index of the start of the run since arming (the first sample delivered is the
-; start of the frame after the command). PM: high word of the sum of Im(c), not calibrated.
-; SNR: not measured, 4000h.
+; start of the frame after the command).
 fb_armer:
         ST      #1, *(V_FB)
         ST      #0, *(V_FB_TR)
@@ -1280,10 +1266,9 @@ it_dma:
         SUB     #2, A
         BC      fen_unique, AGEQ
         B       fb_page
-        ; SB OR NB WINDOW (ONE_SHOT): nothing to read until the transfer is finished. The DMA
+        ; SB OR NB WINDOW (ONE_SHOT): nothing to read until the transfer is finished.
         ; resets ENABLE to 0 at the end of a ONE_SHOT transfer; an IT that still finds it at 1
-        ; is not the window's. Measured on the bench (BCCH, bursts 0 and 3): DMA2_CTRL read back
-        ; as 00A1h, the ROM processed page 1, frozen since an FB window, then armed nothing
+        ; is not the window's.
         ; for the real burst arriving next: 60 wrong bits per block, no SI read.
 fen_unique:
         LD      *(V_TMP), B
@@ -1292,7 +1277,7 @@ fen_unique:
         BC      sb_traiter, AEQ         ; V_FB = 2: SB window
         SUB     #1, A
         BC      nb_traiter, AEQ         ; V_FB = 3: NB window
-        ; one IT per page of 48 samples, the two pages alternating. Measured on the bench:
+        ; one IT per page of 48 samples, the two pages alternating.
         ; the CURRENT_PAGE read in DMA2_CTRL does not follow the pages delivered (read as 0), so
         ; the ROM keeps track of the page itself.
 fb_page:
@@ -1385,13 +1370,11 @@ fb_pos:
         LD      *(V_DEB), A
         ADD     #4, A                           ; 23 - 19: the TI ROM returns the FCCH 18 symbols before
                                                 ; the nominal position (8755 = 7 x 1250 + 5 on the
-                                                ; bench), and the firmware derives the SB frame from it by
                                                 ; a truncated division (prim_fbsb.c); the run
-                                                ; starts here one sample after the FCCH
         STL     A, *(NDB_SYNC_DEMOD)            ; TOA
         LD      *(V_SIM + 0), A                 ; high word of the sum of Im(c)
         STL     A, *(NDB_SYNC_DEMOD + 1)        ; PM (not calibrated)
-        ST      #4000h, *(NDB_SYNC_DEMOD + 3)   ; SNR (not measured)
+        ST      #4000h, *(NDB_SYNC_DEMOD + 3)
         ST      #1, *(NDB_FB_DET)
         CALL    fb_arreter
         B       dma_fin
@@ -1419,23 +1402,15 @@ dma_fin:
         POPM    ST0
         RETE
 
-; ---------------------------------------------------------------------------------------------
-; SB: SCH reading (GSM 05.02 5.2.5, 05.03 4.7). DMA2 delivers a window of 191 samples.
-;  1. scaling (>> 6) and derotation: r[n] = z[n] (-j)^n; GMSK becomes a two-state
-;     modulation a = 1 - 2 bit, seen through a channel h.
-;  2. correlation with the 48 central symbols of the 64-bit training sequence:
-;     C[m] = (1/48) sum r[m + n] a[n], n = 8..55, for m = 41..88. C[m] is the coefficient of the
-;     channel at delay m - T0 (T0: index of the first training symbol).
-;  3. the 4 consecutive coefficients with the highest energy: channel h[0..3], T0 = 42 + index.
-;  4. 8-state Viterbi equalizer (metric |r - sum h a|^2) on each half-burst, free
-;     start: one starts 2 symbols before the data, the other 4 symbols before the end of the
-;     training sequence.
-;  5. Viterbi of the convolutional code (78 -> 39 bits, start and end in state 0), 10-bit CRC
-;     g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, inverted remainder.
-;  6. a_sch and a_serv_demod in the R page of the command. TOA: index of the channel window
-;     + 2, i.e. the start of the burst + 2 as the TI ROM (23 for an aligned SCH: the firmware subtracts 23,
-;     and a smaller TOA makes it add a frame to its clock, prim_fbsb.c). PM: high word of the channel energy, not calibrated. ANGLE: 0, not
-;     measured. SNR: 4000h, not measured.
+; SB: SCH reading (GSM 05.02 5.2.5, 05.03 4.7).
+; modulation a = 1 - 2 bit, seen through a channel h.
+; C[m] = (1/48) sum r[m + n] a[n], n = 8..55, for m = 41..88.
+; channel at delay m - T0 (T0: index of the first training symbol).
+; start: one starts 2 symbols before the data, the other 4 symbols before the end of the
+; training sequence.
+; g(D) = D^10+D^8+D^6+D^5+D^4+D^2+1, inverted remainder.
+; + 2, i.e.
+; and a smaller TOA makes it add a frame to its clock, prim_fbsb.c).
 sb_armer:
         ST      #02FCh, *(V_XR)         ; ALGTH: 764 bytes = 191 complex samples
         ST      #2, *(V_FB)
@@ -1471,8 +1446,6 @@ fen_ports:
 
 sb_traiter:
         ST      #0, *(V_FB)
-        ; 1. scaling and derotation. The page written: DMA2_CTRL toggles CURRENT_PAGE (bit 4) at the
-        ; end of the transfer and keeps it from one window to the next; read back here as 1, the window is in
         ; page 0 (AAD); read as 0, in page 1 (AAD + ALGTH).
         STM     #DMA_BUF, AR2
         LD      *(V_TMP), A
@@ -1483,7 +1456,6 @@ sb_page_ok:
         STM     #SB_R, AR3
         STM     #SB_N - 1, AR4
         CALL    derot
-        ; 2. correlations
         STM     #SB_A, AR2
         RPT     #63
         MVPD    tab_sb, *AR2+
@@ -1531,10 +1503,8 @@ sb_p:
         DST     A, *AR3
         MAR     *+AR3(2)
         BANZ    sb_p, *AR0-
-        ; 3. window of 5 coefficients with the highest energy
         ST      #43, *(V_CNT)
         CALL    canal
-        ; 4. first half-burst: start at sample m0, 43 steps, bits 2..40
         LD      *(V_M0), A
         SFTL    A, 1
         ADD     #SB_R, A
@@ -1565,7 +1535,6 @@ sb_c2:
         LD      *AR2+, A
         STL     A, *AR3+
         BANZ    sb_c2, *AR0-
-        ; 5. convolutional code
         STM     #SB_CT, AR2
         RPT     #63
         MVPD    tab_conv, *AR2+
@@ -1609,11 +1578,10 @@ sb_par:
         XOR     #3FFh, A
         AND     #3FFh, A
         SUB     B, A
-        ST      #8000h, *(V_CRC)        ; B_BLUD: a SCH was demodulated (TI ROM: 8000h)
+        ST      #8000h, *(V_CRC)
         BC      sb_crc_ok, AEQ
         ST      #8100h, *(V_CRC)        ; B_BLUD + B_SCH_CRC: demodulated, CRC wrong (TI ROM: 8100h)
 sb_crc_ok:
-        ; 6. results in the R page of the command
         LD      *(V_SB_RPAGE), A
         ADD     #8, A
         STLM    A, AR4
@@ -1624,8 +1592,8 @@ sb_crc_ok:
         STL     A, *AR4+                ; a_serv_demod: TOA
         LD      *(V_BEST), A
         STL     A, *AR4+                ; PM (not calibrated)
-        ST      #0, *AR4+               ; ANGLE (not measured)
-        ST      #4000h, *AR4+           ; SNR (not measured)
+        ST      #0, *AR4+
+        ST      #4000h, *AR4+
         MAR     *+AR4(3)                ; a_pm[3]
         LD      *(V_CRC), A
         STL     A, *AR4+                ; a_sch[0]
@@ -1649,22 +1617,15 @@ sb_m4:
         STL     B, *AR4+
         B       dma_fin
 
-; ---------------------------------------------------------------------------------------------
-; NB: xCCH block reading (GSM 05.02 5.2.3, 05.03 4.1). One window of 151 samples per
+; NB: xCCH block reading (GSM 05.02 5.2.3, 05.03 4.1).
 ; burst, four bursts per block (d_burst_d 0..3).
-;  1. scaling and derotation, as for the SB.
-;  2. correlation with the 16 central symbols of the training sequence (TSC of
-;     d_ctrl_system): C[k] = (1/16) sum r[61 + k + n] a[n], n = 5..20, k = 0..10.
-;  3. the 4 consecutive coefficients with the highest energy: channel h[0..3], symbol s of the burst
-;     is seen at sample s + m0.
-;  4. 8-state Viterbi equalizer on each half-burst (free start): symbols 0..64 then
-;     84..147; 2 x 57 DECIDED bits (no soft value) stored per burst.
-;  5. at the 4th burst: deinterleaving (c(k) = burst k mod 4, position 2 (49 k mod 57) + (k mod 8) / 4),
-;     Viterbi of the convolutional code (456 -> 228, start and end in state 0) unrolled into 8 butterflies,
-;     FIRE check g(D) = D^40+D^26+D^23+D^17+D^3+1 (inverted remainder), then a_cd: [0] B_BLUD and
-;     FIRE1 on error, [2] number of corrected coded bits, [3..14] the 23 bytes.
-;  6. in the R page of the command: d_task_d, d_burst_d, a_serv_demod (TOA: index of the channel
-;     window + 3, i.e. the start of the burst + 2 as the TI ROM; PM not calibrated; ANGLE 0 and SNR 4000h, not measured).
+; d_ctrl_system): C[k] = (1/16) sum r[61 + k + n] a[n], n = 5..20, k = 0..10.
+; is seen at sample s + m0.
+; 84..147; 2 x 57 DECIDED bits (no soft value) stored per burst.
+; Viterbi of the convolutional code (456 -> 228, start and end in state 0) unrolled into 8 butterflies,
+; FIRE check g(D) = D^40+D^26+D^23+D^17+D^3+1 (inverted remainder), then a_cd: [0] B_BLUD and
+; FIRE1 on error, [2] number of corrected coded bits, [3..14] the 23 bytes.
+; window + 3, i.e.
 nb_armer:
         ST      #3, *(V_FB)
         ST      #0, *(V_FB_TR)
@@ -1699,7 +1660,6 @@ nb_page_ok:
         STM     #SB_R, AR3
         STM     #NB_N - 1, AR4
         CALL    derot
-        ; 2. correlations
         LD      *(V_NB_TSC), A
         SFTL    A, 4
         ADD     #tab_tsc, A
@@ -1741,10 +1701,8 @@ nb_p:
         DST     A, *AR3
         MAR     *+AR3(2)
         BANZ    nb_p, *AR0-
-        ; 3. channel
         ST      #7, *(V_CNT)
         CALL    canal
-        ; 4. first half-burst: sample m0, 65 steps, symbols 0..64; e[0..56] = s[3..59]
         LD      *(V_NB_BURST), T
         MPY     #114, A
         ADD     #NB_BITS, A
@@ -1806,7 +1764,6 @@ nb_c2:
         LD      *(V_HUB), A
         STL     A, *AR2
 nb_pas_vol:
-        ; 6. R page of the command
         LD      *(V_SB_RPAGE), A
         STLM    A, AR4
         NOP
@@ -1821,16 +1778,15 @@ nb_pas_vol:
         STL     A, *AR4+                ; a_serv_demod: TOA
         LD      *(V_BEST), A
         STL     A, *AR4+                ; PM (not calibrated)
-        ST      #0, *AR4+               ; ANGLE (not measured)
-        ST      #4000h, *AR4+           ; SNR (not measured)
+        ST      #0, *AR4+
+        ST      #4000h, *AR4+
         LD      *(V_NB_BURST), A
         AND     #3, A                   ; xCCH, SACCH/T: burst 3; TCH/F: t mod 4 = 3
         SUB     #3, A
         BC      dma_fin, ANEQ
         CALL    nb_bases
-        ; 5. deinterleaving: c(k) = burst B(k) at 2 ((49 k) mod 57) + ((k mod 8) div 4), B(k)
-        ;    = k mod 4 (xCCH, 4 bursts) or k mod 8 (FACCH/F, 8 diagonal bursts), via V_TBASE
-        ST      #0, *(V_NS)             ; k
+        ; = k mod 4 (xCCH, 4 bursts) or k mod 8 (FACCH/F, 8 diagonal bursts), via V_TBASE
+        ST      #0, *(V_NS)
         ST      #0, *(V_S)              ; 49 k mod 57
         STM     #NB_C, AR3
         STM     #455, AR4
@@ -1890,10 +1846,10 @@ nb_cl2:
         ST      #0, *(NB_C + 378)
         ST      #0, *(NB_C + 379)
 nb_vit:
-        ; Code Viterbi: 16-bit metrics, state 0 at 0, the others at 1000. For states
+        ; Code Viterbi: 16-bit metrics, state 0 at 0, the others at 1000.
         ; 2i and 2i+1 (predecessors i and i+8), with d = distance of the received pair to the output
         ; c(2i) of the encoder: m(2i) = min(m(i) + d, m(i+8) + 2 - d), m(2i+1) = min(m(i) + 2 - d,
-        ; m(i+8) + d). The state's bit in the decision word: 1 if the predecessor is i+8.
+        ; m(i+8) + d).
         STM     #SB_PM, AR2
         ST      #0, *AR2+
         STM     #14, AR0
@@ -2335,7 +2291,7 @@ nb_wb:
         BANZ    nb_w, *AR3-
         B       dma_fin
 
-; derot: AR2 window (I, Q), AR3 output, AR4 number of samples - 1. r[n] = (z[n] >> 6) (-j)^n
+; derot: AR2 window (I, Q), AR3 output, AR4 number of samples - 1.
 derot:
         ST      #0, *(V_NS)
 sb_rot:
@@ -2359,20 +2315,20 @@ sb_rot:
         STL     A, *AR3+
         B       sb_rn
 sb_r0:
-        LD      *(V_I), A               ; (I, Q)
+        LD      *(V_I), A
         STL     A, *AR3+
         LD      *(V_Q), A
         STL     A, *AR3+
         B       sb_rn
 sb_r1:
-        LD      *(V_Q), A               ; (Q, -I)
+        LD      *(V_Q), A
         STL     A, *AR3+
         LD      *(V_I), A
         NEG     A
         STL     A, *AR3+
         B       sb_rn
 sb_r2:
-        LD      *(V_I), A               ; (-I, -Q)
+        LD      *(V_I), A
         NEG     A
         STL     A, *AR3+
         LD      *(V_Q), A
@@ -2472,10 +2428,10 @@ sb_ev:
 
 ; Metric of a branch, inline in the loop: A = v (0..2 V_NST - 1); returns in A
 ; pm[v >> 1] + branch metric.
-; sb_viterbi: V_NST states (8 or 16), two branches per state. V_PTR: address of the input pairs (one per
+; sb_viterbi: V_NST states (8 or 16), two branches per state.
 ; step), V_NSTEP: number of steps, V_MODE: 0 equalizer (free start, end at the best state),
-; 1 convolutional code (start and end in state 0). State: the last 3 or 4 bits, the most recent
-; in bit 0; v = (state << 1) | incoming bit. Decided bits in SB_SEG[0..V_NSTEP - 1].
+; 1 convolutional code (start and end in state 0).
+; in bit 0; v = (state << 1) | incoming bit.
 sb_viterbi:
         STM     #SB_PM, AR2
         LD      #0, A
@@ -2636,7 +2592,6 @@ sbv_suiv:
 ; sbe: the equalizer (V_MODE = 0, V_NST = 8) unrolled, same decisions as the loop of sbv_etat:
 ; per step, sbe_bm computes the 16 branch metrics once, then each state takes the smaller of
 ; pm[ns >> 1] + bm[ns] and pm[4 + (ns >> 1)] + bm[ns + 8] (branch 1 only if strictly smaller).
-; The metric arrays alternate between SB_PM and SB_NPM with two copies of the step (a, b).
 sbe_pas_a:
         CALL    sbe_bm
         DLD     *(SB_PM + 0), A
@@ -3087,7 +3042,7 @@ sbv_dec_fin:
         BC      sbv_tb_pas, AGT
         RET
 
-; conv: A = u (0/1). Updates V_H (bit 0 = u(k), 1 = u(k-1), 3 = u(k-3), 4 = u(k-4)) and writes
+; conv: A = u (0/1).
 ; c(2k) = u(k)^u(k-3)^u(k-4), c(2k+1) = u(k)^u(k-1)^u(k-3)^u(k-4) to *AR4+.
 conv:
         LD      *(V_H), B
@@ -3274,14 +3229,14 @@ attente:
         B       it_trame                ; 28: INT8, TPU frame IT
         NOP
         NOP
-        RETE                            ; 29
+        RETE
         NOP
         NOP
         NOP
         B       it_dma                  ; 30: INT10n, end of DMA2 transfer
         NOP
         NOP
-        RETE                            ; 31
+        RETE
         NOP
         NOP
         NOP

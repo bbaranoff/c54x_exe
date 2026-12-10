@@ -1,23 +1,21 @@
 #!/bin/sh
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # harvard.sh - "Harvard" shell for the Calypso's TMS320C54x DSP (POSIX sh, dash is enough).
-#
 # The C54x is a Harvard machine: the P space (program, the opcodes) and the D space (data,
-# registers, API RAM) are separate. This shell keeps both side by side:
-#   - P side: type an instruction (mnemonic assembled by gas tic54x, or hex words),
-#             disassemble the TI ROM (PROM0 at 0x7000, PDROM at 0xE000, pages 1..3 via XPC);
-#   - D side: a state (registers + data memory words) that is read, set, and that every
-#             executed instruction advances; the DROM (0x9000) and the PDROM can be read.
-# Executing an instruction goes through ./isa_test (the real qosmo C54x core, pcb-minimal):
-# it is given the "before" state and the words, it returns the "after" state. Nothing is
-# simulated here. The "run" commands launch the bench tools as they are (c54x_exe,
-# dsp_tester, isa_test, run.sh).
-#
-#   ./harvard.sh                interactive menu
-#   ./harvard.sh repl           direct command prompt
-#   ./harvard.sh pas 'LD #0x1234, A'    one command then exit (any REPL command)
-#   ./harvard.sh aide
+# registers, API RAM) are separate.
+# - P side: type an instruction (mnemonic assembled by gas tic54x, or hex words),
+# disassemble the TI ROM (PROM0 at 0x7000, PDROM at 0xE000, pages 1..3 via XPC);
+# - D side: a state (registers + data memory words) that is read, set, and that every
+# executed instruction advances; the DROM (0x9000) and the PDROM can be read.
+# it is given the "before" state and the words, it returns the "after" state.
+# ./harvard.sh interactive menu
+# ./harvard.sh repl direct command prompt
+# ./harvard.sh pas 'LD #0x1234, A' one command then exit (any REPL command)
+# ./harvard.sh aide
 # Variables: HARVARD_DIR (state, default ~/.local/state/harvard-c54x), ROM_DIR (default ./rom),
-#            ISA_TEST, OBJDUMP, GAS (tool paths).
+# ISA_TEST, OBJDUMP, GAS (tool paths).
 
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -176,8 +174,7 @@ executer() { # executer <keep 0|1> <title> <hex words...> [D addresses to read..
     "$ISA_TEST" "$t" 2>> "$LOG" > "$DIR/pas.out"
     grep -q '^FAIL' "$DIR/pas.out" || { rouge "isa_test returned nothing:"; cat "$DIR/pas.out"; return 1; }
     grep -q '\[[0-9a-f ]*?\]' "$DIR/pas.out" && rouge "  (a register of the state is unknown to isa_test, ignored)"
-    # "  A: attendu deadbeef1, obtenu 12  data[0100]: attendu 1ffff, obtenu 0000" -> "A 12" / "M 0100 0000"
-    # (the two words are matched as [a-z]*: works with isa_test's French "attendu/obtenu" or English "expected/got")
+    # " A: attendu deadbeef1, obtenu 12 data[0100]: attendu 1ffff, obtenu 0000" -> "A 12" / "M 0100 0000"
     sed -n 's/^FAIL[^]]*\]//p' "$DIR/pas.out" | sed 's/  /\n/g' | sed -n \
         's/^data\[\([0-9a-f]*\)\]: [a-z]* [0-9a-f]*, [a-z]* \([0-9a-f]*\)$/M \1 \2/p;
          s/^prog\[\([0-9a-f]*\)\]: [a-z]* [0-9a-f]*, [a-z]* \([0-9a-f]*\)$/P \1 \2/p;
@@ -242,7 +239,6 @@ cmd_charge() { [ $# -ge 1 ] && [ -r "$1" ] || { echo "usage: charge <file>"; ret
 # ---------------------------------------------------------------- cours / arret: run inside the ROM (shell state)
 # "arret" sets breakpoints (linear P addresses, 1:8000 = page 1); "cours" starts from the current PC
 # (ff80 = reset vector if the state is empty), reads each instruction from the ROM (or from the P words
-# set, which take priority), executes it through isa_test like "pas", and stops on: a breakpoint,
 # IDLE, an address outside the ROM (RAM without a word set), a PC that does not move, or the step budget.
 # All of this acts on the SHELL STATE, never on the running c54x_exe (for that: stop / go / dsp).
 # Limits (the core restarts from a "registers + words" state at each step): the delay slot of a
@@ -297,14 +293,13 @@ cmd_cours() { # cours [N steps]: run from the current PC until a stop
 
 # ---------------------------------------------------------------- RUNNING DSP: stop / go / dsp on the c54x_exe --arm
 # Here the LIVE PROCESS (the one run.sh launched) is acted upon, never the shell state:
-#   stop   pauses the DSP. Binary with src/pont.c SIGUSR1 support: cooperative pause at the next frame
-#          boundary (DONE returned, DSP in IDLE, the ARM waits for its next DONE); otherwise: SIGSTOP.
-#          In both cases nothing is written into the API RAM or the core: the firmware only sees a
-#          longer frame. The registers are read from the process memory (/proc/PID/mem, C54xState
-#          offsets given by gdb on the executable), and THE ADDRESSES are shown: PC (where the DSP
-#          stopped, IDLE) and the armed vectors (where it will resume: IPTR of PMST, frame IT vec 28 = bit 12).
-#   go     resumes (SIGUSR2 or SIGCONT), then a snapshot 0.3 s later to see that it resumed.
-#   dsp    snapshot without stopping (read while it runs: consistent to within one instruction).
+# stop pauses the DSP.
+# boundary (DONE returned, DSP in IDLE, the ARM waits for its next DONE); otherwise: SIGSTOP.
+# In both cases nothing is written into the API RAM or the core: the firmware only sees a
+# longer frame.
+# offsets given by gdb on the executable), and THE ADDRESSES are shown: PC (where the DSP
+# stopped, IDLE) and the armed vectors (where it will resume: IPTR of PMST, frame IT vec 28 = bit 12).
+# dsp snapshot without stopping (read while it runs: consistent to within one instruction).
 PAUSE_FICHIER=${PAUSE_FICHIER:-/dev/shm/calypso_dsp_pause}
 VIVANT=$DIR/vivant.txt
 IRQ_NOMS="12=IT_trame_TPU(vec28) 14=DMA_INT10n(vec30)"   # c54x_irq.c:44-60; the other bits: not named here
@@ -512,8 +507,8 @@ lac_parametre() { # Read, or compare and set, the host emulator's existing setti
 lac_marque() { stat -Lc '%d:%i %s' -- "$1" 2>/dev/null; }  # run.sh may symlink mobile.log
 lac_dernier() { # The LAST SI3 of the log, if it carries <cible> and was decoded at/after <debut>.
     # The mobile can log the SI3 of the new LAC and lose coverage in the same second
-    # ("Cell changes location area. This is not good!"), before the marker: no new SI3
-    # follows. This late check accepts that SI3, but not an old one from a previous run.
+    # ("Cell changes location area.
+    # follows.
     local log=$1 cible=$2 depuis=$3 ligne lai horodate
     ligne=$(grep -a 'New SYSTEM INFORMATION 3' -- "$log" 2>/dev/null | tail -1)
     [ -n "$ligne" ] || return 1
@@ -601,7 +596,7 @@ demo_lac() ( # lac [value]: old live demo, using the DSP setting before the next
     done
     # The mobile may have decoded the new LAC and lost coverage in the same second
     # (SI3 "lai=...-$cible" followed by "Cell changes location area"), with no SI3
-    # after the marker. Accept that last SI3 if it is recent, not one from an old run.
+    # after the marker.
     if vu=$(lac_dernier "$log" "$cible" "$((debut - 5))"); then
         vert "       Mobile decoded SI3 lai=$vu (LAC $cible confirmed; last SI3 before the marker)."
         exit 0
@@ -660,11 +655,9 @@ demo_dsp() { # Keep the original sequence: live LAC, mobile proof, then stop/go.
     return "$lac_rc"
 }
 arm_tourne() { # after the gdb session: does the ARM write its pages for the DSP again? (measured, not assumed)
-    # gdb only lets the ARM go once the command returns: measured here, outside gdb, in the shared API RAM.
     # W pages = ARM 0xffd00000..0xffd0004f (BASE_API_W_PAGE_0/1, 2 x 20 words) = DSP 0x0800..0x0827.
     [ -r "$API_SHM" ] || { rouge "  cannot measure: $API_SHM unreadable"; return 1; }
-    # In idle mode the ARM writes its W pages only on some frames: one 0.5 s window can be quiet (measured on
-    # 2026-11-08: 9, 13, 1, 0, 2 words per window). Up to 6 windows (3 s): running as soon as one shows a change.
+    # 2026-11-08: 9, 13, 1, 0, 2 words per window).
     sleep 0.5
     t=$(mktemp); n=0; k=0
     while [ "$k" -lt 6 ] && [ "$n" -eq 0 ]; do
@@ -694,8 +687,8 @@ API_SHM=${API_SHM:-/dev/shm/calypso_api_ram}   # = data[0x0800..0x27ff] of the c
 API_BASE=$(( 0x0800 )); API_MOTS=8192
 CARTE=${CARTE:-$HERE/docs/carte-memoire.md}    # the "API RAM - all fields" table (generated from the ELF: scalars only)
 # Double pages (osmocom-bb include/calypso/dsp_api.h:18-23): DSP word = 0x0800 + (ARM address - 0xFFD00000)/2
-#   W0 0x0800..0x0813  W1 0x0814..0x0827  (T_DB_MCU_TO_DSP, 17 useful words + 3 padding, dsp_api.h:32-80)
-#   R0 0x0828..0x083b  R1 0x083c..0x084f  (T_DB_DSP_TO_MCU, 20 words, dsp_api.h:82-107)   NDB 0x08d4.. (268)  PARAM 0x0c31.. (57)
+# W0 0x0800..0x0813 W1 0x0814..0x0827 (T_DB_MCU_TO_DSP, 17 useful words + 3 padding, dsp_api.h:32-80)
+# R0 0x0828..0x083b R1 0x083c..0x084f (T_DB_DSP_TO_MCU, 20 words, dsp_api.h:82-107) NDB 0x08d4..
 api_page() { # api_page <DSP word> -> W0|W1|R0|R1|NDB|PARAM|API
     a=$1; if [ $a -lt $(( 0x0814 )) ]; then echo W0; elif [ $a -lt $(( 0x0828 )) ]; then echo W1
     elif [ $a -lt $(( 0x083c )) ]; then echo R0; elif [ $a -lt $(( 0x0850 )) ]; then echo R1
@@ -723,7 +716,7 @@ api_nom() { api_table | awk -v a="$(printf '0x%04x' $1)" '$2==a {print $3 " " $1
 api_vivant() { [ -r "$API_SHM" ] || { rouge "no segment $API_SHM (start ./run.sh or ./c54x_exe --arm)"; return 1; }
     pgrep -f 'c54x_exe.*--arm' > /dev/null || echo "  (no c54x_exe --arm running: frozen content of the last run)"; }
 # Field decoding (sources: dsp_api.h:46-79 for the bits, l1_environment.h:36-80 for the tasks,
-# :339-353 and :370-386 for d_ctrl_tch, :355-367 for d_ctrl_abb / d_ctrl_system). Nothing is guessed.
+# :339-353 and :370-386 for d_ctrl_tch, :355-367 for d_ctrl_abb / d_ctrl_system).
 TACHES="0=NO 1=IDLE1 5=FB 6=SB 8=TCH_FB 9=TCH_SB 10=RACH 11=AUL 12=DUL 13=TCHT 14=TCHA 15=TCH_DTX_UL 17=NBN 18=EBN 19=NBS 20=EBS 21=NP 22=EP 24=ALLC 25=CB 26=DDL 27=ADL 28=TCHD 30=PNP 31=PEP 32=PALLC 33=CHECKSUM/PBS 35=TST_NDB 36=TST_DB 37=INIT_VEGA 38=DSP_LOOP_C"
 MODES="0=SIG_ONLY 1=TCH_FS 2=TCH_HS 3=TCH_96 4=TCH_48F 5=TCH_48H 6=TCH_24F 7=TCH_24H 8=TCH_EFR 9=TCH_144"
 TYPES="0=INVALID 1=TCH_F 2=TCH_H 3=SDCCH_4 4=SDCCH_8"
@@ -776,7 +769,6 @@ cmd_d_chaud_ecrire() { # d@! <addr|name> <words...>: write into the API RAM of t
         printf '    [%04x] <- %04x  %s\n' $a $v "$(api_nom $a)"; a=$(( a + 1 )); done
     echo "  (written into the running DSP; the ARM sees the same segment)"
 }
-# ---------------------------------------------------------------- "run": the bench tools as they are
 lancer() { # lancer <cmd...>: run, log, show the tail
     gras "  \$ $*"; "$@" > "$DIR/dernier_run.log" 2>&1; rc=$?
     n=$(wc -l < "$DIR/dernier_run.log")
@@ -802,7 +794,7 @@ cmd_ombre() { # ombre [cell_id|off]: restart the WHOLE chain (run_si.sh: BTS + s
     : > "$DIR/run_ombre.log"
     # avoid stacking: kill any ghost launcher (run_si.sh/run.sh) BEFORE restarting, otherwise
     # several chains fight over the DSP socket/the shm/the BTS and the mobile never acquires
-    # (FBSB result=255). ONLY the launchers are killed, not this shell.
+    # (FBSB result=255).
     for q in $(pgrep -f 'run_si\.sh|c54x_exe/run\.sh' 2>/dev/null); do [ "$q" = "$$" ] || kill "$q" 2>/dev/null; done
     ( cd "$HERE" && ./run.sh --stop ) >/dev/null 2>&1; sleep 1
     if [ "$mode_full" = 1 ]; then
@@ -824,7 +816,6 @@ cmd_ombre() { # ombre [cell_id|off]: restart the WHOLE chain (run_si.sh: BTS + s
 }
 cmd_statut() { (cd "$HERE" && lancer ./run.sh --status); }
 
-# ---------------------------------------------------------------- REPL
 aide() {
     cat <<'FIN'
   P side (program)                            D side (data)

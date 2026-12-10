@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * isa_test.c - replay the SPRU172C worked examples against the C54x core.
  *
  * Reads tools/isa_tests.txt (written by tools/isa_examples.py): for every
@@ -28,10 +33,6 @@
 uint32_t g_c54x_exe_fn;
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 
-/* Program word at a 16-bit address as the core will fetch it: 0x8000-0xDFFF is
- * banked by XPC (c54x_prog_xlate), so write the word in every page; an example
- * that starts with XPC != 0 (FBACCD B) or changes XPC before its delay slots
- * otherwise fetches 0x0000. */
 static void poser_prog(C54xState *s, uint16_t a, uint16_t w)
 {
     s->prog[a] = w;
@@ -182,8 +183,8 @@ int main(int argc, char **argv)
             /* the instruction after, so a delayed branch has something to execute */
             poser_prog(s, (uint16_t)(pc0 + nmots), 0xF495); poser_prog(s, (uint16_t)(pc0 + nmots + 1), 0xF495);
             for (int k = 0; k < npas; k++) c54x_run(s, 1);
-            /* RPT arms a counter and returns 0 executed words: run the repeated
-             * instruction as well so the example's "After" is observable. */
+            /* RPT arms a counter and returns 0 executed words: run the repeated instruction as well
+             * so the example's "After" is observable. */
             { int _g = 70000; while (s->rpt_active && _g--) c54x_run(s, 1); }
             for (int k = 0; k < 4 && s->delay_slots; k++) c54x_run(s, 1);
             char detail[2048] = ""; int d = 0; bool echec = false;

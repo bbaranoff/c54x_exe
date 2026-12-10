@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # decoder_add.py - decode with libgsm the FR frames recorded by montant.c and look for a tone.
-#
-#   /dev/shm/calypso_add_dl.bin   downlink speech returned by the ROM (a_dd), converted TI -> FR
-#   /dev/shm/calypso_add_ul.bin   uplink speech (a_du): type 1 = raw TI, type 0 = converted FR
-#
+# /dev/shm/calypso_add_dl.bin downlink speech returned by the ROM (a_dd), converted TI -> FR
+# /dev/shm/calypso_add_ul.bin uplink speech (a_du): type 1 = raw TI, type 0 = converted FR
 # 48-byte records: fn u32, type u8, n u8, state u16, err u16, [12..12+n] data.
 # The downlink a_dd is bit-exact with what the BTS transmits (comparer_parole.py): if it
 # does not carry the tone injected at the microphone, the uplink (or the echo) lost it.
-#
 # Usage: tools/decoder_add.py [dl|ul] [--ton 1000] [--out file.raw]
 import argparse, ctypes, math, struct, sys
 import numpy as np

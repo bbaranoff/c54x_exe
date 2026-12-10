@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
-# =====================================================================
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # GSM 05.03 xCCH block interleaving — REFERENCE
 # Applies to BCCH / CCCH (PCH/AGCH) / SDCCH / SACCH.
 # One 456-bit coded block -> 4 normal bursts of 114 data bits each,
 # NO cross-block overlap (block-rectangular, unlike the 8-burst TCH).
-#
 # Byte-for-byte identical to libosmocore:
-#     gsm0503_xcch_interleave() / gsm0503_xcch_deinterleave()
-#         B = k & 3
-#         j = 2*((49*k) % 57) + ((k % 8) >> 2)
-#         iB[B*114 + j] = cB[k]        (deinterleave: cB[k] = iB[B*114+j])
-#
+# gsm0503_xcch_interleave() / gsm0503_xcch_deinterleave()
+# B = k & 3
+# j = 2*((49*k) % 57) + ((k % 8) >> 2)
+# iB[B*114 + j] = cB[k] (deinterleave: cB[k] = iB[B*114+j])
 # Burst data layout for j:
-#     j =  0..56  -> first  57-bit half  (before the 26-bit midamble)
-#     j = 57..113 -> second 57-bit half  (after  the midamble)
-#   The 2 stealing flags are NOT part of these 114 bits.
-# =====================================================================
+# j = 0..56 -> first 57-bit half (before the 26-bit midamble)
+# j = 57..113 -> second 57-bit half (after the midamble)
+# The 2 stealing flags are NOT part of these 114 bits.
 import csv
 import random
 from collections import Counter
@@ -26,7 +25,7 @@ def fwd_map():
     """k -> (k, B, j, iB_index)."""
     rows = []
     for k in range(N):
-        B = k & 3                                   # burst 0..3  (k mod 4)
+        B = k & 3                                   # burst 0..3 (k mod 4)
         j = 2 * ((49 * k) % 57) + ((k % 8) >> 2)    # position 0..113
         rows.append((k, B, j, B * 114 + j))
     return rows
@@ -43,8 +42,8 @@ def verify(rows):
     return True
 
 # ---- rate-1/2 K=5 convolutional code (GSM 05.03 4.1.3) --------------------
-# G0 = 1 + D^3 + D^4   (0b10011 = 0x13)  -> even coded index  c(2k)
-# G1 = 1 + D + D^3 + D^4 (0b11011 = 0x1B) -> odd  coded index  c(2k+1)
+# G0 = 1 + D^3 + D^4 (0b10011 = 0x13) -> even coded index c(2k)
+# G1 = 1 + D + D^3 + D^4 (0b11011 = 0x1B) -> odd coded index c(2k+1)
 def conv_encode(u):
     assert len(u) == 228                 # 184 info + 40 Fire parity + 4 tail(=0)
     U = lambda i: u[i] if 0 <= i < 228 else 0
@@ -66,7 +65,6 @@ def deinterleave(iB):
         c[k] = iB[idx]
     return c
 
-# =========================================================================
 if __name__ == "__main__":
     rows = fwd_map()
     verify(rows)
@@ -80,7 +78,6 @@ if __name__ == "__main__":
     print("OK  per-burst j fully covers 0..113")
     print("OK  conv-encode -> interleave -> deinterleave round-trip exact\n")
 
-    # ---- main table: k -> (burst, pos), plus the two bug variants ----
     with open("cch_interleave_ref.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["k", "lane_G(0=G0/c0,1=G1/c1)", "burst_B", "pos_j",
@@ -103,7 +100,6 @@ if __name__ == "__main__":
             k = inv[idx]
             w.writerow([idx, idx // 114, idx % 114, k, k & 1])
 
-    # ---- deinterleave with a deliberate bug, for stage isolation ----
     def deinterleave_mode(iB, mode):
         c = [0] * N
         for k in range(N):
@@ -118,9 +114,8 @@ if __name__ == "__main__":
             c[k] = iB[B * 114 + j]
         return c
 
-    # Known test vector. u is pseudo-random (dense in 1s) on purpose:
+    # Known test vector.
     # any interleaver error then shows up massively at the cB level.
-    # Fire is NOT needed here - this isolates interleaver + conv-decoder only.
     random.seed(1)
     u_tv = [random.randint(0, 1) for _ in range(224)] + [0, 0, 0, 0]
     c_tv = conv_encode(u_tv)                 # 456 coded bits, correct order
@@ -157,7 +152,6 @@ if __name__ == "__main__":
     print(f"test vector written: cB differs from correct in "
           f"{dd}/456 (dropped) and {di}/456 (inverted) positions\n")
 
-    # ---- how big / what shape is the LSB bug ----
     diff = [k for (k, B, j, idx) in rows
             if (B * 114 + j) != (B * 114 + 2 * ((49 * k) % 57) + (1 - ((k % 8) >> 2)))]
     print(f"LSB-inverted bug moves {len(diff)}/456 coded bits to a wrong burst slot")

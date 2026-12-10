@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * rejouer.c - deterministic replay of FB/SB acquisition on the real DSP.
  *
  * Two identical runs of the full bench (QEMU + osmocon + mobile) diverged: the
@@ -46,24 +51,6 @@
 #define NDB_FB_MODE   (NDB + 37u)
 #define NDB_SYNC      (NDB + 38u)   /* a_sync_demod[TOA,PM,ANGLE,SNR] */
 #define R_SERV        8u            /* a_serv_demod[4] */
-/* [2026-09-18] SYMBOL SAMPLING OFFSET. Replay sampled the GMSK at 0.0, i.e. on
- * the symbol BOUNDARY, while the bridge uses 0.5, the CENTER. With the gaussian
- * pulse of gmsk.c (BT=0.3), the weight of the target symbol in the phase
- * difference between two consecutive samples is:
- *
- *   offset   target symbol   previous neighbour   next neighbour
- *    0.0         0.454            0.023               0.492
- *    0.25        0.590            0.069               0.333
- *    0.5         0.653            0.158               0.189
- *
- * At 0.0 the NEXT neighbour outweighs the symbol being read: the offset is not
- * noisy, it is UNDETERMINED, and the demodulator may latch onto either one. That
- * accounts for offset=22 at margin=21, midamble at 56/63, data at 71-73/78 with
- * otherwise perfect samples, and the correlation peak jumping between adjacent
- * lags. */
-/* Tunable for sweeps: 0.5 (symbol center) is argued above, but it is a
- * hypothesis and the bench must be able to test it.
- * REJEU_DECALAGE_SYMB=<x>, default 0.5. */
 static double decalage_symb(void)
 {
     static double d = -1.0;
@@ -141,13 +128,6 @@ static int      trace;
 static unsigned long hit_7c31, hit_9841, hit_84a1, hit_770a, hit_b219, hit_7a16;
 static unsigned long hit_8478, hit_8492, hit_8493, hit_8497;
 static unsigned long hit_7d1c, hit_7d1d, hit_7d1e, hit_81e4;
-/* [2026-09-19] SB PATH OPCODE INVENTORY. The fault is confined to the window
- * 0x84a1..0x8497, but which instruction is mis-emulated is unknown. Record the
- * distinct opcodes executed inside the SB demod with their pass count and one
- * witness PC: that gives a finite list to audit against SPRU172C instead of an
- * intuition. REJEU_OPCODES=1. */
-/* Environment flags read ONCE in rejouer(): calypso_getenv() inside the per-instruction
- * loop was a linear scan of environ per emulated instruction. */
 static int env_div, env_softs_continu, env_firs, env_probe_t, env_decodeur;
 static uint16_t g_ad_avant;
 static uint32_t g_vie_fn; static uint16_t g_vie_ad;
@@ -159,13 +139,6 @@ static unsigned long g_n_dec;           /* number of decodes (passes at 0x9841) 
 static uint16_t      g_op_pc[65536];
 static unsigned long g_op_tous[65536];   /* every executed opcode word, both paths */
 
-/* [2026-09-18] REAL SCH BURSTS. Until now the DSP only ever saw our own
- * fixture, a synthetic GMSK SCH at 1 sample/symbol, so "is the ROM sound, or is
- * the fixture too poor for a coherent equalizer?" stayed open. Inject SCH bursts
- * extracted from a REAL capture (ptrkrysik/test_data, ARFCN 725, USRP decimation
- * 174 -> 574712.6 Hz) whose answer is known: BSIC=32, Viterbi decode with 0
- * errors, valid CRC. REJEU_SCH_REEL=<file>. The framing is unchanged -- same
- * margins, same timing -- ONLY the burst content differs. */
 static int16_t (*g_reels)[296];
 static uint8_t (*g_reels_code)[78];      /* the 78 bits actually transmitted */
 static uint32_t *g_reels_fn; static uint16_t *g_reels_bsic;
@@ -197,9 +170,6 @@ static int reels_charger(const char *chemin)
            n, chemin, n ? g_reels_bsic[0] : 0);
     return n ? 0 : -1;
 }
-/* Read PROGRAM space the way the core does: with OVLY set, DARAM 0x0060..0x27FF
- * is aliased into program space, so reading dsp->prog[] directly misses the
- * alias -- exactly the trap the FIRS probe must avoid. */
 static uint16_t prog_ovly(C54xState *d, uint16_t a)
 {
     if ((d->pmst & (1u << 5)) && a >= 0x0060 && a < 0x2800) return d->data[a];
@@ -217,14 +187,12 @@ static void sched_reset(void) { n_sched = 0; }
 static uint16_t *dbw(void) { return &api[W_PAGE(w_page)]; }
 static uint16_t *dbr(void) { return &api[R_PAGE(r_page)]; }
 
-/* ---- callbacks: faithful copy of prim_fbsb.c ---------------------------- */
 static void fbdet_cmd(int unused);
 static void fbdet_resp(int attempt);
 static void sbdet_cmd(int attempt);
 
-/* calypso_getenv("X") alone is TRUE even for X=0, so a line written
- * `REJEU_SCH_PARTOUT=0 REJEU_SB_FORCE=0` enabled every hack instead of cutting
- * them. Here "0", "", "non", "no" and "off" are false. */
+/* calypso_getenv("X") alone is TRUE even for X=0, so a line written `REJEU_SCH_PARTOUT=0
+ * REJEU_SB_FORCE=0` enabled every hack instead of cutting them. */
 static int drapeau_env(const char *nom)
 {
     const char *e = calypso_getenv(nom);
@@ -250,19 +218,11 @@ static int sb_uniq(void)
     if (u < 0) u = drapeau_env("REJEU_SB_UNIQUE") ? 1 : 0;
     return u;
 }
-/* Last scheduled SB attempt: that one must restart an acquisition. Hardcoding
- * it to "attempt == 2" leaves the bench silent under a single command, where
- * that attempt does not exist. */
+/* Last scheduled SB attempt: that one must restart an acquisition. */
 static int sb_dernier_essai(void) { return sb_uniq() ? 1 : 2; }
 
 static void plan_sb_set(int delay)
 {
-/* [2026-09-18] The DSP demodulates the burst of the frame FOLLOWING the command
-     * (measured by perturbation: command at fn=11 -> only a perturbation at fn=12
-     * changes the softs). Posting on TWO consecutive frames therefore consumes f and
-     * f+1; SCH frames are 10 apart, so the second attempt always reads a DUMMY
-     * burst, which is half the measurements taken on a constant input.
-     * REJEU_SB_UNIQUE=1 posts a single command so every attempt sees a real SCH. */
     plan(delay + 0, sbdet_cmd, 1);
     if (!sb_uniq()) plan(delay + 1, sbdet_cmd, 2);
     plan(delay + 3, sbdet_resp, 1);
@@ -327,26 +287,14 @@ static void fbdet_resp(int attempt)
         if (abs(fb.freq_diff) < THRESH2) {
             if (delay < 0) delay = 0;
             if (delay > 20) delay = 20;
-            /* REJEU_SB_FORCE=1: aim at the NEXT SCH frame (p51 in {1,11,21,31,41})
-             * instead of the computed delay. Separates the DEMODULATOR from the
-             * TIMING: a CRC passing here means only the timing (ntdma) is at
-             * fault; a failure means the SB demodulation really is wrong. */
+            /* REJEU_SB_FORCE=1: aim at the NEXT SCH frame (p51 in {1,11,21,31,41}) instead of the
+             * computed delay. */
             static int force = -1;
             if (force < 0) force = drapeau_env("REJEU_SB_FORCE") ? 1 : 0;
             if (force) {
                 uint32_t f = fn_cur + 1;
                 while (!((f % 51) % 10 == 1 && (f % 51) <= 41)) f++;
                 delay = (int)(f - fn_cur);
-                /* [2026-09-18] THE CONSUMED FRAME IS NOT THE FIRST COMMAND.
-                 * plan_sb_set posts the task on TWO frames (delay+0 and delay+1) and the
-                 * DSP demodulates the SECOND: measured by perturbing one raw sample,
-                 * frame by frame, over fn 9..15 -- only fn=12 changes the soft bits read
-                 * at fn=14/15, while [force] aimed at fn=11. The SCH was thus placed on
-                 * frame 11 while the DSP demodulated frame 12, which carries a DUMMY
-                 * burst (fixed pattern, 45.002 5.2.6), hence a CONSTANT input: frozen
-                 * softs, identical range from frame to frame, and CRC OKs all returning
-                 * the same word tens of frames apart. Stepping back one frame aligns the
-                 * CONSUMED frame with the SCH. REJEU_SB_DECALAGE=<n> (default -1). */
                 { static int d = -2; if (d == -2) { const char *e = calypso_getenv("REJEU_SB_DECALAGE");
                                                     d = e ? atoi(e) : -1; }
                   delay += d; if (delay < 0) delay = 0; }
@@ -374,12 +322,8 @@ static void sbdet_resp(int attempt)
     n_sb_try++;
     r_page_used = 1;
     if (trace) {
-        /* SB demodulator internals (RE 9.4 and 9.19):
-         * 0x2f06 = correlation peak index
-         * 0x2bf8 = internal CRC flag
-         * 0x2c72 = THE 78 SOFT BITS. 0x2a00 is the 296-word FB correlator buffer, so
-         * reading it there yields only 0x0000 and 0xffff; the real softs at 0x2c72
-         * have varied magnitudes. Their range is printed too. */
+        /* SB demodulator internals (RE 9.4 and 9.19): 0x2f06 = correlation peak index 0x2bf8 =
+         * internal CRC flag 0x2c72 = THE 78 SOFT BITS. */
         {
             int16_t mn = 32767, mx = -32768, nnul = 0;
             for (int k = 0; k < 78; k++) {
@@ -388,11 +332,6 @@ static void sbdet_resp(int attempt)
                 if (v < mn) mn = v;
                 if (v > mx) mx = v;
             }
-            /* THE FEED. Does the buffer the DSP demodulates really hold the
-             * delivered samples, and at which shift? Compare the BSP drop word by word
-             * with the last delivered burst and look for the best alignment: a maximum
-             * away from 0 means the burst is shifted; low everywhere means it is not
-             * our burst at all. */
             if (calypso_getenv("REJEU_FEED")) {
                 uint16_t ad = calypso_bsp_get_daram_addr();
                 int nl = g_livre_niq;
@@ -411,17 +350,8 @@ static void sbdet_resp(int attempt)
                        fn_cur, g_livre_fn, g_livre_type ? g_livre_type : '?', ad,
                        calypso_bsp_get_daram_len(), nl, n0, nl, best, bestn, nl);
             }
-            /* [2026-09-18] PER-POSITION ERROR PROFILE. An aggregate percentage hides
-             * what discriminates: WHERE the errors fall. The 78 coded bits occupy
-             * symbols [3..41] and [106..144], the midamble sits at [42..105]. Errors at
-             * the EDGES = channel estimate right at the midamble and drifting away from
-             * it (phase ramp / too short an estimate). Uniform errors = wrong equalizer.
-             * ~0 errors under one polarity = good softs and a bug downstream. Compared
-             * against the frame ACTUALLY demodulated (last SB command), not the current
-             * frame. */
-            /* [2026-09-19] FIRS reads its input at 0x2a8e..0x2a9a (zone 0x2a00) while
-             * the BSP drops the burst at 0x0cce. Is that intermediate zone filled, and
-             * does it carry our burst? */
+            /* FIRS reads its input at 0x2a8e..0x2a9a (zone 0x2a00) while the BSP drops the burst at
+             * 0x0cce. */
             if (calypso_getenv("REJEU_ZONE2A")) {
                 uint16_t ad = calypso_bsp_get_daram_addr();
                 int nz0 = 0, nz2 = 0;
@@ -455,13 +385,6 @@ static void sbdet_resp(int attempt)
                     }
                     map[pol][78] = 0;
                 }
-                /* [2026-09-18] ALIGNMENT SWEEP. The peak moves from frame to frame
-                 * (23, 20, 19...): if it places the read window, comparing at the
-                 * canonical alignment compares good softs against a wrong framing, and
-                 * "uncorrelated" would be a false conclusion. Rebuild the full expected
-                 * burst (3 tail + 39 + 64 TSC + 39 + 3 tail) and find the shift s that
-                 * maximizes agreement. An s reaching ~78/78 means the softs are GOOD and
-                 * only the framing is wrong. */
                 {
                     unsigned char burst[148];
                     memset(burst, 0, 3);
@@ -506,9 +429,6 @@ static void sbdet_resp(int attempt)
         }
     }
     if (trace) { unsigned p = fn_cur % 51;
-        /* Decoded word EVEN on a failed CRC, plus the ROM's measurements on the
-         * burst (a_serv_demod: TOA, PM, ANGLE, SNR): the material for comparing
-         * decoded SCHs against missed ones. */
         printf("  SBresp att=%d fn=%u p51=%u crc=%s a_sch=%04x %04x %04x %04x %04x toa=%d pm=%d angle=%d snr=%d sb_cmd_fn=%u\n", attempt, fn_cur, p,
                (dbr()[R_SCH + 0] & (1 << B_SCH_CRC)) ? "BAD" : "OK",
                dbr()[R_SCH + 0], dbr()[R_SCH + 1], dbr()[R_SCH + 2], dbr()[R_SCH + 3], dbr()[R_SCH + 4],
@@ -525,21 +445,9 @@ static void sbdet_resp(int attempt)
     unsigned t3p = ((sb_word >> 24) & 1) | ((sb_word >> 15) & 6);
     unsigned t3 = t3p * 10 + 1;
     sb_fn = 51u * ((t3 - t2 + 26u) % 26u) + t3 + 26u * 51u * t1;
-    /* A CRC OK is a decode only if it yields the INJECTED BSIC, a valid T3 (T3 <= 50
-     * by construction) and a reconstructed FN equal to the current frame. Each pass
-     * is qualified and the run continues instead of stopping on the first.
-     * REJEU_ARRET_1ER=1 restores stopping.
-     *
-     * REJEU_SCH_PARTOUT=1 CORRUPTS THE REFERENCE TRUTH: T3' has three bits, so
-     * a SCH emitted on p51=45 encodes T3'=4, which the decoder turns back into
-     * T3=41 and sb_fn != fn_cur even for a PERFECT decode. FN can only be
-     * validated without that flag. */
+    /* A CRC OK is a decode only if it yields the INJECTED BSIC, a valid T3 (T3 <= 50 by
+     * construction) and a reconstructed FN equal to the current frame. */
     int t3_ok = (t3 <= 50), bsic_ok = (sb_bsic == (unsigned)g_bsic_injecte);
-    /* [2026-09-20] The SB word carries the frame number of the BURST that was
-     * demodulated, i.e. the frame of the last SB command (g_sb_cmd_fn), not the
-     * frame on which the ARM reads the result (fn_cur, 2-3 frames later). The
-     * first genuine decodes (BSIC 7, FN 31 read at fn 34; FN 62 read at fn 64)
-     * were being counted as false positives by the old fn_cur comparison. */
     int fn_ok = (sb_fn == g_sb_cmd_fn);
     n_crc_ok++;
     if (bsic_ok && t3_ok && fn_ok) n_sb_vraies++;
@@ -552,22 +460,9 @@ static void sbdet_resp(int attempt)
            cellule_sch_partout ? "  [FN cannot be qualified under SCH_PARTOUT]" : "");
     if (drapeau_env("REJEU_ARRET_1ER") || ((bsic_ok && t3_ok && fn_ok) && !drapeau_env("REJEU_CONTINUER"))) { verdict = 1; return; }
     if (bsic_ok && t3_ok && fn_ok) { sched_reset(); plan_fb_set(1, 0); return; }   /* REJEU_CONTINUER: restart the acquisition */
-    /* [2026-09-18] An unqualified CRC OK (false positive) must reschedule, or the
-     * bench freezes and the freeze reads as a result: the item queue drains, no
-     * command is posted again, and the replay crosses the remaining thousands of
-     * frames asking the DSP nothing. The summary was then IDENTICAL at 1200 and at
-     * 12000 frames -- not because the DSP stalled, but because the replayed ARM had
-     * gone silent. The CRC failure branch already restarted (plan_fb_set on attempt
-     * 2); only the "CRC OK but false positive" exit was a dead end. */
     sched_reset(); plan_fb_set(1, 0);
 }
 
-
-/* ---- ARM-side DSP init: what the firmware's dsp_power_on() does ---------
- * Without it the DSP runs on a blank API RAM: the FB detection thresholds
- * (d_fb_thr_det_iacq/track) and the margins (d_fb_margin_beg/end, which feed the
- * TOA formula at 0x794b/0x7956) are 0, and FB detection diverges from the first
- * frame. Values from dsp_params.c / dsp_ndb_init(). */
 #define PARAM   0x431u          /* BASE_API_PARAM (API 0x862) in words */
 #define A_SCH26 (NDB + 42u)
 /* DSP bootloader: API offsets in WORDS (dsp.c: BASE_API_RAM + 0x0ff8..0x0ffe) */
@@ -605,8 +500,7 @@ static void arm_dsp_init(void)
     api[NDB + 10] = 0x0154;  api[NDB + 11] = 0x17ff;
     api[NDB + 12] = 7;       api[NDB + 13] = 0;
     api[NDB + 14] = 3;                                  /* d_dsp_state = IDLE3 */
-    /* then the parameter table (dsp_params.c). The first four FB fields feed the
-     * TOA formula (0x794b/0x7956) and the detection thresholds. */
+    /* then the parameter table (dsp_params.c). */
     static const int16_t P[] = {
         0x6666, 15, 12, 5, 4, 0x7002, 1, 0xE, 0, 0, 0, 0,
         24, 22, 296, 30,                                 /* margin_beg/end, nsubb_idle/dedic */
@@ -634,9 +528,6 @@ static void arm_dsp_init(void)
     memset(&api[W_PAGE(1)], 0, W_SIZE * sizeof(uint16_t));
     memset(&api[R_PAGE(0)], 0, R_SIZE * sizeof(uint16_t));
     memset(&api[R_PAGE(1)], 0, R_SIZE * sizeof(uint16_t));
-    /* [2026-09-20] REJEU_DUMP_PARAM=1: the first eight parameter words after
-     * the DSP has started, to compare with the live bench's shared API RAM
-     * (od on /dev/shm/calypso_api_ram at word 0x431). */
     if (drapeau_env("REJEU_DUMP_PARAM"))
         printf("  PARAM after start: %04x %04x %04x %04x %04x %04x %04x %04x  (expected 6666 000f 000c 0005 0004 7002 0001 000e)\n",
                api[PARAM], api[PARAM+1], api[PARAM+2], api[PARAM+3], api[PARAM+4], api[PARAM+5], api[PARAM+6], api[PARAM+7]);
@@ -649,20 +540,12 @@ static void l1_sync(void)
     memset(dbw(), 0, W_SIZE * sizeof(uint16_t));          /* memset db_w */
     dbw()[W_AFC] = (uint16_t)(int16_t)afc_dac;            /* afc_load_dsp */
     dbw()[W_CTRL_ABB] |= (1u << B_AFC);
-    /* [2026-09-17] CLOSED AFC LOOP. qemu-src relays the d_afc write to the TWL3025
-     * model (calypso_trx.c, offsets 0x001E/0x0046); qosmo does it NOWHERE
-     * (set_afc_dac is never called there), so the loop stayed open, sample rotation
-     * never moved, and the frequency error never converged below the SB threshold
-     * (800 Hz). */
     calypso_twl3025_set_afc_dac((int16_t)afc_dac);
     if (api[NDB_ERRSTAT]) {                                /* as in sync.c:249 */
         static int n; if (trace && n < 6) { printf("  DSP Error Status: %u\n", api[NDB_ERRSTAT]); n++; }
         api[NDB_ERRSTAT] = 0;
     }
-    /* Run the items of THIS frame. A callback may schedule a new one for the
-     * CURRENT frame (delay=0, which is what the firmware computes after FB1), so
-     * rescan until exhaustion or that item is silently lost -- and it is precisely
-     * the SB command aiming at the right SCH frame. */
+    /* Run the items of THIS frame. */
     for (int tour = 0; tour < 8; tour++) {
         int fait = 0;
         for (int i = 0; i < n_sched; i++) {
@@ -720,10 +603,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
         g_c54x_exe_fn = fn_cur;
         uint32_t insn_debut_trame = dsp->insn_count;
         l1_sync();
-        /* [2026-09-18] The firmware (sync.c) reads d_error_status every frame, prints
-         * it and clears it; replay ignored it entirely, hence its silence about the
-         * "DSP Error Status: 8" seen on the firmware side. 8 = DSP_ERR_DMA_PROG:
-         * overflow of the DMA job ring at 0x4330 (orm *(0x3f92),#8 at 0xaa83). */
         if (api[NDB_ERRSTAT]) {
             unsigned e = api[NDB_ERRSTAT];
             n_err_dsp++;
@@ -735,12 +614,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
             api[NDB_ERRSTAT] = 0;
         }
         if (verdict) break;
-        /* [2026-09-17] HARDWARE ORDER. On silicon: the ARM posts the task -> the DSP
-         * reads it on the frame interrupt and ARMS its RX window (DMA) -> the samples
-         * arrive -> the DSP processes them. Injecting BEFORE the DSP has armed makes
-         * the transfer use the PREVIOUS task's DMA programming (the FB one), so the SB
-         * receives the wrong burst. REJEU_RX_AVANT=1 restores the old order for
-         * comparison. */
         static int rx_avant = -1;
         if (rx_avant < 0) rx_avant = drapeau_env("REJEU_RX_AVANT") ? 1 : 0;
         n_iq = 2 * 148;
@@ -757,12 +630,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                          calypso_bsp_get_daram_addr(), calypso_bsp_get_daram_len()); } }
             calypso_bsp_rx_burst(0, fn_cur, iq, n_iq);
         }
-        /* frame interrupt: the DSP reads the task and arms its RX window.
-         * [2026-09-20] REJEU_IRQ_SCENARIO=1: raise it only on frames where the
-         * replayed ARM ended a DSP scenario (a task on the page just handed
-         * over), as dsp_end_scenario() does with tpu_dsp_frameirq_enable(),
-         * a bit the firmware sets again on every scenario. Every other frame
-         * the ROM gets no frame interrupt and does not re-read the page. */
+        /* frame interrupt: the DSP reads the task and arms its RX window. */
         { static int irq_sc = -1;
           if (irq_sc < 0) irq_sc = drapeau_env("REJEU_IRQ_SCENARIO") ? 1 : 0;
           unsigned wp_donnee = (api[NDB_PAGE] & 1u);
@@ -776,20 +644,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                 int ex = c54x_run(dsp, 64); if (ex <= 0) break; arm += ex;
             }
             g_livre_type = cellule_burst(fn_cur, (uint8_t)g_bsic_injecte, amp, DECALAGE_SYMB, marge_tete(), iq, &n_iq);
-            /* [2026-09-20] FULL FRAME for the FB search. On silicon the FB task
-             * streams 156.25 symbols per TDMA frame (148 burst + 8.25 guard); the
-             * TOA it reports counts frames in those units and the firmware turns
-             * it back into frames with BITS_PER_TDMA = 1250. Delivering 148
-             * samples per frame made a 9-frame distance read as 5. Pad every
-             * non-SCH burst with silence to 156 samples (157 on one frame in four,
-             * so the average is 156.25). REJEU_TRAME_PLEINE=0 restores 148. */
-            /* The SCH frame is delivered as the 190-sample WINDOW block (margins
-             * 21/21) only while the DSP has its one-shot SB window armed; inside
-             * an FB search (continuous DMA) it is a plain frame of the stream like
-             * any other, or the stream would gain 34 symbols on every SCH frame.
-             * The TOA origin (the firmware's "23") is not set here but by the DMA
-             * model at arm time (CALYPSO_RHEA_DMA_ARM_SKIP): the burst position
-             * inside the frame can only move within the 8.25 idle symbols. */
+            /* FULL FRAME for the FB search. */
             { static int pleine = -1;
               if (pleine < 0) { const char *e = calypso_getenv("REJEU_TRAME_PLEINE"); pleine = (e && *e == '0') ? 0 : 1; }
               bool fenetre_sb = calypso_rhea_dma_one_shot();
@@ -823,10 +678,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                 g_reel_pour_fn[fn_cur & 63] = (int)r;
                 g_reel_i++;
             }
-            /* [2026-09-18] Perturb ONE raw sample rather than a bit: this maps
-             * influence index by index, with no confusion from burst packing nor from
-             * the scheduling change a coded-bit flip causes. REJEU_PERTURBER_ECH=<n>
-             * adds a delta to complex sample n of the delivered buffer. */
             { static int pe = -2; static long pf = -2;
               if (pe == -2) { const char *e = calypso_getenv("REJEU_PERTURBER_ECH"); pe = e ? atoi(e) : -1; }
               if (pf == -2) { const char *e = calypso_getenv("REJEU_PERTURBER_FN");  pf = e ? atol(e) : -1; }
@@ -834,14 +685,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                   iq[2 * pe]     = (int16_t)(iq[2 * pe]     + 3000);
                   iq[2 * pe + 1] = (int16_t)(iq[2 * pe + 1] - 3000);
               } }
-            /* [2026-09-18] DELIVERED SAMPLE CONVENTION. Transport is exact ([feed]
-             * probe: 380/380 identical at shift 0), so if the feed is at fault it is the
-             * CONVENTION, not the routing. Four mutually exclusive hypotheses:
-             *   derot-  : the DSP expects a signal DEROTATED by -pi/2 per symbol
-             *   derot+  : ... by +pi/2
-             *   swap    : I and Q swapped
-             *   conj    : Q negated (conjugate)
-             * REJEU_FEED_XFORM=derot-|derot+|swap|conj|none (default none). */
             { static const char *xf = NULL; static int init = 0;
               if (!init) { xf = calypso_getenv("REJEU_FEED_XFORM"); init = 1; }
               if (xf && *xf && strcmp(xf, "none")) {
@@ -868,15 +711,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                   printf("  [adr] fn=%-4u type=%c n_iq=%-4d -> deposit 0x%04x len=%u\n",
                          fn_cur, g_livre_type ? g_livre_type : '?', n_iq,
                          calypso_bsp_get_daram_addr(), calypso_bsp_get_daram_len()); } }
-            /* [2026-09-20] PAGE-BY-PAGE DELIVERY (REJEU_PAGES=<words>, e.g. 96).
-             * On silicon the RIF streams continuously and DMA2 completes one
-             * 96-word page at a time, each completion interrupting the DSP; the
-             * FB correlator runs per page. Handing the whole frame in one call
-             * drains 3-4 pages in one pass with ONE interrupt, so the ROM
-             * processes one page per frame and its TOA advanced by 96 per frame
-             * instead of 156 symbols. Here the frame's samples are delivered in
-             * chunks, the DSP running a slice after each, so every page gets its
-             * own completion. */
+            /* PAGE-BY-PAGE DELIVERY (REJEU_PAGES=<words>, e.g. */
             { static long pages_mots = -1;
               if (pages_mots < 0) { const char *e = calypso_getenv("REJEU_PAGES"); pages_mots = (e && *e) ? atol(e) : 0; }
               if (pages_mots > 0) {
@@ -902,11 +737,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
               } else
                   calypso_bsp_rx_burst(0, fn_cur, iq, n_iq);
             }
-            /* [2026-09-20] STREAM PUMP. The DMA now fills its double buffer with
-             * full pages only and interrupts once per pair; the ROM's ISR consumes
-             * both halves and the DSP goes idle. Then the next pair is handed
-             * over, as the hardware would once the ISR is out of the way. A frame
-             * carries 3.25 pages, so this runs 1 or 2 times per frame. */
             for (int k = 0; k < 40; k++) {          /* a 1250-symbol frame is 26 pages = 13 pairs */
                 if (dsp->idle && (dsp->ifr & dsp->imr) && !(dsp->st1 & 0x800)) dsp->idle = false;
                 long sl = 0;
@@ -976,11 +806,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
         static int probe = -1;
         if (probe < 0) probe = drapeau_env("REJEU_PROBE_TOA") ? 1 : 0;
         if (!probe) {
-            /* Always count, step by step: running 256 instructions at a time without
-             * looking at a single PC left hit_b219/7c31/84a1/9841/770a at zero while the
-             * summary still printed them, so "job b219=0 ... corr FB 770a=0" only meant
-             * that nobody was counting. The PC histogram says what the DSP really
-             * executes. */
             while (done < insns && dsp->running && !dsp->idle) {
                 uint16_t pc = dsp->pc & 0xffff;
                 histo_pc[pc >> 10]++;
@@ -991,19 +816,11 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                 case 0x770a: hit_770a++; break;
                 case 0xb219: hit_b219++; break;
                 case 0x7a16: hit_7a16++; break;
-                /* The two FIRS sites of the SB. The one at 0x8493 is followed by
-                 * `sth *AR6+,B` at 0x8497: THAT is what writes the soft bits. If it does
-                 * not run, the softs come out of a stale B. */
+                /* The two FIRS sites of the SB. */
                 case 0x8478: hit_8478++; break;
                 case 0x8492: hit_8492++; break;
                 case 0x8493: hit_8493++; break;
                 case 0x8497: hit_8497++; break;
-                /* [2026-09-19] THE 16-STEP DIVISION. 0x7d1c RPT #15; 0x7d1d SUBC
-                 * *(0x0b),A; 0x7d1e STL A,*(0x0a) = the quotient. A null divisor gives a
-                 * degenerate quotient and the whole cascade follows. */
-                /* [2026-09-19] The dividend is born here. It should be 1 shifted
-                 * (ld #1,A; sfta A,<n>) and it arrives NULL at the division. Trace A over
-                 * the whole prologue to see which instruction zeroes it. */
                 case 0x7d10: case 0x7d11: case 0x7d12: case 0x7d13:
                 case 0x7d14: case 0x7d15: case 0x7d16: case 0x7d17:
                 case 0x7d18: case 0x7d19: case 0x7d1a: case 0x7d1b:
@@ -1045,13 +862,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                     break;
                 case 0x81e4: hit_81e4++; break;
                 default: break; }
-                /* [2026-09-19] WHO WRITES a_sch? The status word a_sch[0] sometimes
-                 * receives plain numbers (0x1111, 0x1388=5000, 0x142e) where only B_BLUD
-                 * (bit15) and B_SCH_CRC (bit8) have a meaning -- and the 0x8000 read as
-                 * "CRC OK" is more likely a saturated accumulator. a_sch[0..4] =
-                 * R_PAGE+15.., i.e. data[0x0837..0x083b] (page 0) and
-                 * data[0x084b..0x084f] (page 1). Record the PC of each write.
-                 * REJEU_QUI_ASCH=1. */
+                /* WHO WRITES a_sch? */
                 { static int qa = -1; static uint16_t sh[10]; static int ini; static unsigned nqa;
                   if (qa < 0) qa = calypso_getenv("REJEU_QUI_ASCH") ? 1 : 0;
                   if (qa) {
@@ -1061,10 +872,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                       for (int k=0;k<10;k++) {
                           uint16_t v = dsp->data[adr[k]];
                           if (v != sh[k]) {
-                              /* On a CRC OK, print the FULL word: eight events
-                               * carrying the same word are not eight independent
-                               * draws but one attractor reached eight times, which
-                               * changes the statistics completely. */
                               if (k % 5 == 0 && v == 0x8000) {
                                   const uint16_t *b = &dsp->data[adr[k]];
                                   printf("    [crcok] fn=%u  a_sch = %04x %04x %04x %04x %04x"
@@ -1083,10 +890,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           }
                       }
                   } }
-                /* [2026-09-19] WHICH PC PINS A AT +-0x40000000 (A_high = +-16384)?
-                 * Everything else follows from it: the clipping at 0x2ac0, B zeroed by
-                 * the ADD at 0x8389, the degenerate softs. Record the PC of each
-                 * transition to that value. REJEU_QUI_A=1. */
+                /* WHICH PC PINS A AT +-0x40000000 (A_high = +-16384)? */
                 { static int qA = -1; static int64_t aprec; static unsigned long parpc[0x10000];
                   static unsigned long tA; static int armA;
                   if (qA < 0) qA = calypso_getenv("REJEU_QUI_A") ? 1 : 0;
@@ -1110,9 +914,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           tA = 1;
                       }
                   } }
-                /* [2026-09-19] WHO WRITES THE +-16384 INTO 0x2ac0? Watch the buffer
-                 * word by word and record the PC of each write, separating clipped
-                 * values from the rest. REJEU_QUI2AC0=1. */
+                /* WHO WRITES THE +-16384 INTO 0x2ac0? */
                 { static int qc = -1; static uint16_t sh2[64]; static int ini3;
                   static unsigned long par_pc_butee[0x10000], par_pc_autre[0x10000];
                   static unsigned long tot2;
@@ -1143,11 +945,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           tot2 = 1;
                       }
                   } }
-                /* [2026-09-19] DOES THE WORKING BUFFER HOLD THE BURST? The injected
-                 * samples are known (g_livre_iq); after the copy, 0x2a00 and 0x2ac0
-                 * should carry the I and Q channels. Compare instead of assuming.
-                 * REJEU_CMP2A=1: at the first pass at 0x84a0 (correlator entry, so the
-                 * copy is done) on an SCH frame. */
+                /* DOES THE WORKING BUFFER HOLD THE BURST? */
                 { static int cm = -1; static int fait2;
                   if (cm < 0) cm = calypso_getenv("REJEU_CMP2A") ? 1 : 0;
                   if (cm && fait2 < 3 && pc == 0x84a0 && g_n_reels &&
@@ -1188,20 +986,17 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           }
                       }
                   } }
-                /* [2026-09-19] THE burst -> working buffer COPY, the last link never
-                 * examined: the burst arrives exact at 0x0cce and buffer 0x2a80 is
-                 * filled by 0x81d0..0x81da. What does that loop READ? */
+                /* THE burst -> working buffer COPY, the last link never examined: the burst arrives
+                 * exact at 0x0cce and buffer 0x2a80 is filled by 0x81d0..0x81da. */
                 { static int rc = -1; static unsigned n;
                   if (rc < 0) rc = calypso_getenv("REJEU_RECOPIE") ? 1 : 0;
                   if (rc && pc >= 0x81c8 && pc <= 0x81e0) {
-                      /* Does AR5 sweep a table, or stay on two cells? */
                       static unsigned lo = 0xffff, hi = 0, vus[64], nv;
                       if (dsp->ar[5] < lo) lo = dsp->ar[5];
                       if (dsp->ar[5] > hi) hi = dsp->ar[5];
                       { int trouve = 0; for (unsigned q = 0; q < nv; q++) if (vus[q] == dsp->ar[5]) trouve = 1;
                         if (!trouve && nv < 64) vus[nv++] = dsp->ar[5]; }
-                      /* Does the multiplicand change? A phasor kept in place would
-                       * change value at every step; a constant would not. */
+                      /* Does the multiplicand change? */
                       { static unsigned long nval; static uint16_t vu_v[32]; static unsigned nvv;
                         uint16_t v = dsp->data[dsp->ar[5] & 0x3fff];
                         int t2 = 0; for (unsigned q = 0; q < nvv; q++) if (vu_v[q] == v) t2 = 1;
@@ -1227,10 +1022,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                              dsp->ar[4], dsp->data[dsp->ar[4] & 0x3fff],
                              dsp->ar[5], dsp->data[dsp->ar[5] & 0x3fff]);
                   } }
-                /* [2026-09-19] THE BLOCK THAT OVERWRITES THE LOWER HALF OF THE FIRS
-                 * WINDOW. 0x832b..0x8330 writes 0000 x4 then 4000 x2 there. Boundary
-                 * conditions, or clobbering? Print the program words of the area and the
-                 * registers on entry, once. REJEU_DUMP832=1. */
                 { static int d8 = -1; static int fait;
                   if (d8 < 0) d8 = calypso_getenv("REJEU_DUMP832") ? 1 : 0;
                   if (d8 && !fait && pc == 0x8320) {
@@ -1249,10 +1040,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                              dsp->ar[0],dsp->ar[1],dsp->ar[2],dsp->ar[3],
                              dsp->ar[4],dsp->ar[5],dsp->ar[6],dsp->ar[7]);
                   } }
-                /* [2026-09-19] THE CORRELATOR BLOCK, PC BY PC, OVER A SINGLE DECODE.
-                 * 3100 MACs per decode reads either as "50 x 62" or "31 x 100"; only a
-                 * per-pass count decides. Count each PC in 0x84a0..0x84d0 during the
-                 * FIRST decode, then print. REJEU_BLOC=1. */
                 { static int bl = -1; static unsigned long cnt[0x40]; static int fini, vu_dec;
                   if (bl < 0) bl = calypso_getenv("REJEU_BLOC") ? 1 : 0;
                   if (bl && !fini) {
@@ -1268,13 +1055,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           }
                       }
                   } }
-                /* [2026-09-19] IMPULSE RESPONSE OF 0x2c72. Force ONE position to an
-                 * extreme value, held over the whole window, and compare the output
-                 * between +v and -v. How many decoded bits move:
-                 *   1 position       -> a permutation, 0x2c72 really is one soft per bit
-                 *   3 or 4 adjacent  -> normal ISI, the chain is sound here
-                 *   all / none       -> these are not per-bit softs
-                 * REJEU_IMPULSION=<k> REJEU_IMPULSION_VAL=<v>. */
+                /* IMPULSE RESPONSE OF 0x2c72. */
                 { static int ik = -2, iv;
                   if (ik == -2) { const char *e = calypso_getenv("REJEU_IMPULSION");
                                   ik = e ? atoi(e) : -1;
@@ -1282,26 +1063,10 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                                   iv = w ? atoi(w) : 20000; }
                   if (ik >= 0 && ik < 78 && g_dans_sb)
                       dsp->data[0x2c72 + ik] = (uint16_t)(int16_t)iv; }
-                /* [2026-09-19] IS THE PEAK USED AT ALL? The addresses FIRS reads do
-                 * not move when the burst moves, while the peak does follow. Force the
-                 * peak to an arbitrary value over the whole demodulation window: if
-                 * nothing downstream changes, it is not consumed and the equalizer is
-                 * aligned on nothing. REJEU_FORCER_PIC=<n>. */
+                /* IS THE PEAK USED AT ALL? */
                 { static int fp = -2;
                   if (fp == -2) { const char *e = calypso_getenv("REJEU_FORCER_PIC"); fp = e ? atoi(e) : -1; }
                   if (fp >= 0 && g_dans_sb) dsp->data[0x2f06] = (uint16_t)fp; }
-                /* [2026-09-19] PERFECT SOFTS. The fault lies somewhere between the
-                 * correlator (sound) and the soft-bit write. Split the space in two:
-                 * just before the decoder (0x9841) reads 0x2c72, write the ideal soft
-                 * bits there ourselves, derived from the 78 bits the injected burst
-                 * REALLY carries. If the DSP then returns BSIC=32, everything downstream
-                 * (Viterbi, CRC, a_sch packing) is proven and the fault is strictly in
-                 * soft PRODUCTION; otherwise it is downstream.
-                 * REJEU_SOFTS_PARFAITS=<amplitude>, sign tested both ways via
-                 * REJEU_SOFTS_POLARITE=0|1. REJEU_SOFTS_CONTINU=1 holds the ideal softs
-                 * at EVERY step of the demodulation window, not only at the decoder
-                 * entry -- otherwise a read before 0x9841 escapes the injection and "no
-                 * effect" means nothing. */
                 if (pc == 0x9841 || (env_softs_continu && g_dans_sb)) {
                     static int amp = -2, pol = -1;
                     if (amp == -2) { const char *e = calypso_getenv("REJEU_SOFTS_PARFAITS");
@@ -1313,15 +1078,11 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                         unsigned char att[78];
                         if (ri >= 0) memcpy(att, g_reels_code[ri], 78);
                         else cellule_code_attendu(g_sb_cmd_fn, (uint8_t)g_bsic_injecte, att);
-                        /* REJEU_SOFTS_PERM: the order of the 78 values is a hypothesis.
-                         * none = as is; swap = the two halves of 39 exchanged;
-                         * rev = reversed order; entrelace = even/odd separated. */
+                        /* REJEU_SOFTS_PERM: the order of the 78 values is a hypothesis. */
                         static const char *perm; static int perm_lu;
                         if (!perm_lu) { perm = calypso_getenv("REJEU_SOFTS_PERM"); perm_lu = 1; }
-                        /* [2026-09-20] The decoder reads its 78 softs at 0x2a00
-                         * (ROM 0x984a `stm #0x2a00,AR1`; packing 0x7e65-0x7e7a),
-                         * NOT at 0x2c72. Writing 0x2c72 tested nothing.
-                         * REJEU_SOFTS_ADDR overrides (default 0x2a00). */
+                        /* The decoder reads its 78 softs at 0x2a00 (ROM 0x984a `stm #0x2a00,AR1`;
+                         * packing 0x7e65-0x7e7a), NOT at 0x2c72. */
                         static long sa = -1;
                         if (sa < 0) { const char *e = calypso_getenv("REJEU_SOFTS_ADDR");
                                       sa = (e && *e) ? strtol(e, NULL, 0) : 0x2a00; }
@@ -1340,10 +1101,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                                    ri >= 0 ? "real burst" : "fixture"); }
                     }
                 }
-                /* [2026-09-19] WHO WRITES THE EQUALIZER INPUT WINDOW? FIRS reads
-                 * 0x2a8e..0x2a9a and its lower half is zero or 0x4000. Watch the area
-                 * word by word and record the PC of each write: that says who fills it,
-                 * in what order, and where the filling stops. REJEU_QUI2A=1. */
+                /* WHO WRITES THE EQUALIZER INPUT WINDOW? */
                 { static int q2 = -1; static uint16_t shadow[0x30]; static int init2;
                   static unsigned nq;
                   if (q2 < 0) q2 = calypso_getenv("REJEU_QUI2A") ? 1 : 0;
@@ -1359,25 +1117,11 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           }
                       }
                   } }
-                /* [2026-09-19] WHO FILLS B? The correlator is sound (the peak follows
-                 * the margin), FIRS carries nothing, and yet `sth *AR6+,B` at 0x8497 is
-                 * what writes the soft bits. Trace A and B over the whole window
-                 * 0x8470..0x84a0 to see where B takes its value. REJEU_TRACE_B=1. */
-                /* 0x847c / 0x8498 : op=0x4485 = LD Smem,16,A per tic54x-opc.c
-                 * (0x4400/0xFE00). No handler matches this mask in c54x_exec.c,
-                 * yet A changes across it. Dump A before/after and every AR with
-                 * the word it points at, to find where the value comes from. */
-                /* Dump the DSP work buffers at the correlator entry, together with
-                 * the real burst that was fed, so an external model can identify what
-                 * each buffer holds instead of guessing. REJEU_DUMP_BUF=<path>. */
-                /* Who writes the BSP deposit window 0x0cce, and when? At correlator
-                 * entry the window holds none of the injected bursts and its content
-                 * does not change between frames. Shadow the window, log each change
-                 * with the PC that made it. REJEU_QUI_CCE=1. */
-                /* Timeline of the deposit window on one SB frame: every change with
-                 * the PC and the instruction count, plus the correlator entry. Tells
-                 * whether the burst is destroyed before or after the SB reads it.
-                 * REJEU_CHRONO=<fn>. */
+                /* WHO FILLS B? */
+                /* 0x847c / 0x8498 : op=0x4485 = LD Smem,16,A per tic54x-opc.c (0x4400/0xFE00). */
+                /* Who writes the BSP deposit window 0x0cce, and when? */
+                /* Timeline of the deposit window on one SB frame: every change with the PC and the
+                 * instruction count, plus the correlator entry. */
                 { static long cf = -2; static uint16_t sh2[380]; static int ini2; static unsigned nl;
                   if (cf == -2) { const char *e = calypso_getenv("REJEU_CHRONO"); cf = e ? atol(e) : -1; }
                   if (cf >= 0 && (long)fn_cur == cf) {
@@ -1480,12 +1224,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                   if (pc == 0x7c31) dans_sb2 = 1;
                   if (pc == 0x9841) dans_sb2 = 0;
                   g_dans_sb = dans_sb2;
-                  /* [2026-09-18] WHAT FIRS MULTIPLIES. FIRS (0xE0, 2 words) takes its
-                   * pmad from the following word and reads its coefficients in PROGRAM
-                   * space. Print pmad, the coefficients as the core sees them (OVLY alias
-                   * included) and data[] at the same address: null or constant
-                   * coefficients mean the equalizer output CANNOT depend on its input,
-                   * which would be the root cause. */
                   if (env_firs && dans_sb2 && h == 0xE0) {
                       static unsigned nf;
                       if (nf < 10) {
@@ -1504,13 +1242,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                       if (g_op_n[o]++ == 0) g_op_pc[o] = pc;
                       if (h == 0x8E || h == 0x8F) n_cmps_sb++;
                       if (h >= 0xE0 && h <= 0xE3) { n_e0_sb++; n_e0x_sb[h - 0xE0]++; }
-                      /* [2026-09-18] FIRS reads its coefficients at Pmem[pmad], with
-                       * pmad ~ 0x0061. But 0x0060-0x007F is the C54x DARAM SCRATCH-PAD
-                       * and the core's OVLY window only starts at 0x0080, so
-                       * prog_read(0x61) falls back on prog[] where nothing is loaded
-                       * below 0x7000. If the coefficients only live in data[], FIRS
-                       * multiplies by nothing and its output cannot depend on its input.
-                       * Read BOTH spaces at the FIRS. */
+                      /* FIRS reads its coefficients at Pmem[pmad], with pmad ~ 0x0061. */
                       if (h == 0xE0 && n_firs_vus < 6) {
                           uint16_t pmad = dsp->prog[(pc + 1) & 0xffff];
                           int nzp = 0, nzd = 0;
@@ -1518,12 +1250,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                               if (dsp->prog[(pmad + k) & 0xffff]) nzp++;
                               if (dsp->data[(pmad + k) & 0x3fff]) nzd++;
                           }
-                          /* [2026-09-18] Reading prog[] RAW is misleading: with
-                           * PMST_OVLY set and the alias floor at 0x0060 (gate
-                           * CALYPSO_OVLY_SCRATCH, default 1), a PROGRAM read in
-                           * 0x0060-0x27FF is redirected to data[]. Reproduce the core's
-                           * translation to know what FIRS REALLY reads, rather than what
-                           * the prog[] array holds. */
                           int ovly = (dsp->pmst & 0x0020) != 0;
                           int alias = ovly && pmad >= 0x0060 && pmad < 0x2800;
                           printf("    [firs] pc=%04x pmad=%04x PMST=%04x OVLY=%d alias=%s"
@@ -1541,20 +1267,11 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           n_firs_vus++;
                       }
                   } else if (h == 0x8E || h == 0x8F) n_cmps_hors++;
-                  /* [2026-09-18] The dans_sb window closes at 0x9841, so it EXCLUDES
-                   * the SCH decoder and its Viterbi (0x9a78): "0 CMPS in the SB demod"
-                   * said nothing about the Viterbi. CMPS is therefore also counted per PC
-                   * region, with no window, which is unambiguous. */
+                  /* The dans_sb window closes at 0x9841, so it EXCLUDES the SCH decoder and its
+                   * Viterbi (0x9a78): "0 CMPS in the SB demod" said nothing about the Viterbi. */
                   if (h == 0x8E || h == 0x8F) n_cmps_reg[pc >> 10]++;
-                  /* [2026-09-18] WHO WRITES 0x2a00? The decoder reads 78 words at
-                   * 0x2a00 and finds them ALL NULL on entry: either the equalization
-                   * stage never writes them, or something erases them first. Watch
-                   * 0x2a00..0x2a8d over the WHOLE SB job (not just the demod), recording
-                   * the PC of each change and its direction (to a value, or to zero). */
-                /* [2026-09-18] 0x8389 = 0x4594 = `ADD *AR4+,16,A,B` (0x4400/0xFC00,
-                 * bit9=src, bit8=dst). The core has NO handler for 0x4400-0x47FF: the
-                 * only one in the area is (op & 0xFC00) == 0x4000, which covers SUB
-                 * alone. Check that B really changes across that instruction. */
+                  /* WHO WRITES 0x2a00? */
+                /* 0x8389 = 0x4594 = `ADD *AR4+,16,A,B` (0x4400/0xFC00, bit9=src, bit8=dst). */
                 { static int nav; static int64_t bavant;
                   if (pc == 0x8389) { bavant = dsp->b; nav = 1; }
                   else if (nav == 1 && pc == 0x838a) {
@@ -1589,11 +1306,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                   if (arme6) {
                       for (int k = 0; k < 142; k++) {
                           if (dsp->data[0x2a00 + k] != omb2[k]) {
-                              /* [2026-09-18] Bucket by EXACT PC, and separate value
-                               * writes from zeroing: 284 changes of which 142 to zero
-                               * means something writes the 142 soft bits then ERASES
-                               * them all, and both instructions must be named. The PC
-                               * printed is that of the FOLLOWING instruction. */
                               { int z = (dsp->data[0x2a00 + k] == 0);
                                 for (int t = 0; t < 12; t++) {
                                     if (parpc2[t].pc == 0 || parpc2[t].pc == pc) {
@@ -1629,11 +1341,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                                      parpc2[t].pc, parpc2[t].pc - 1, parpc2[t].v, parpc2[t].z);
                       n_2a0++;
                   } }
-                /* [2026-09-18] WHO WRITES THE 78 SOFT BITS, AND AT WHICH ADDRESS?
-                 * Sweeping the 78 coded bits shows the first half landing at position b+3
-                 * and the second at TWO positions 51 apart (b-38 and b+13), i.e. the two
-                 * data blocks OVERLAP instead of concatenating. Shadow the area and
-                 * record the PC as soon as its content changes. */
+                /* WHO WRITES THE 78 SOFT BITS, AND AT WHICH ADDRESS? */
                 { static uint16_t ombre[78]; static int arme5; static long parpc[64];
                   static uint16_t pcmin[64], pcmax[64]; static long seq;
                   if (dans_sb2) {
@@ -1645,12 +1353,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                               if (pc < pcmin[b]) pcmin[b] = pc;
                               if (pc > pcmax[b]) pcmax[b] = pc;
                               parpc[b]++;
-                              /* [2026-09-18] EXACT CHRONOLOGY: sequence number, PC,
-                               * index touched, old and new value. Tells (a) in which
-                               * ORDER the two passes write, hence which destroys which,
-                               * and (b) whether two writes at the same index carry the
-                               * SAME value (mis-addressed copy) or DIFFERENT ones (two
-                               * halves of a sum that should have landed together). */
                               if (n_ecr == 0 && seq < 100)
                                   printf("    [w] %3ld pc=%04x k=%2d  %04x -> %04x  "
                                          "AR0=%04x AR1=%04x AR2=%04x AR3=%04x AR4=%04x AR5=%04x AR6=%04x AR7=%04x BRC=%u\n",
@@ -1670,13 +1372,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                       n_ecr++; arme5 = 0;
                       for (int b = 0; b < 64; b++) parpc[b] = 0;
                   } }
-                /* [2026-09-18] WHY THE EDGES ARE LOST. The max|delta| profile shows
-                 * three orders of magnitude between the middle of the burst (13452,
-                 * 19534, extreme values REPEATED) and its edges (2 to 30). Identical
-                 * extremes coming back means SATURATION. In a fixed-point MLSE the path
-                 * metrics MUST be renormalized at every step; without that they grow,
-                 * saturate, and the relative contribution of edge symbols collapses.
-                 * Count accumulator saturations and flag state during the SB demod. */
                 { static long nsat, nova, novb; static int ovm_vu;
                   if (dans_sb2) {
                       int64_t a = dsp->a, b = dsp->b;
@@ -1691,13 +1386,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                              nsat, nova, novb, ovm_vu ? "ACTIVE" : "inactive");
                       n_sat_vus++; nsat = nova = novb = 0;
                   } }
-                /* [2026-09-18] WHERE DOES THE FIXED WINDOW ADDRESS COME FROM? Watch
-                 * the address registers that SWEEP the input buffer 0x0cce during the SB
-                 * demod and print, per register, the sample index range covered and the
-                 * PC that set it. If that range does NOT move by 10 when the margin goes
-                 * from 21 to 31, the address is computed once and reused as is. BK is
-                 * printed too: a mis-emulated circular block size would loop the access
-                 * over a fixed window of the right length with a correct base. */
+                /* WHERE DOES THE FIXED WINDOW ADDRESS COME FROM? */
                 { static uint16_t amin[8], amax[8], apc[8]; static long an[8];
                   static int arme4;
                   if (dans_sb2) {
@@ -1719,13 +1408,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                                      k, amin[k], amax[k], amax[k] - amin[k] + 1, an[k], apc[k]);
                       n_bal++; arme4 = 0;
                   } }
-                /* [2026-09-18] XC PIPELINE HAZARD. On the C54x the XC condition is
-                   * sampled two cycles before execution, so an instruction setting the
-                   * flag just before the XC is not yet visible; the core evaluates at
-                   * execution time. The hazard therefore only bites if the ROM places the
-                   * flag setter within two slots of the XC (code written for real silicon
-                   * normally does not). Measure the real DISTANCE instead of assuming it:
-                   * keep the last 4 PCs and the ST0 before each. */
                   { static uint16_t ring_pc[4], ring_op[4], ring_st0[4]; static int ri;
                     if ((h == 0xFD || h == 0xFF) && pc >= 0x8400 && pc < 0x8800 && n_xc_vus < 10) {
                         printf("    [xc] pc=%04x op=%04x cc=%02x | 3 previous:", pc, o, o & 0xff);
@@ -1739,11 +1421,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                     ring_pc[ri] = pc; ring_op[ri] = o; ring_st0[ri] = dsp->st0;
                     ri = (ri + 1) & 3;
                     if (h == 0xFD || h == 0xFF) n_xc_reg[pc >> 10]++; } }
-                /* [2026-09-20] DECODER ORACLE (REJEU_DECODEUR=1). Ideal softs at
-                 * 0x2a00 still give no CRC OK, so the fault is inside 0x9841..: ACS
-                 * (0x9a78), traceback (0x9aaf) or CRC (0x9887). Dump each stage's
-                 * output next to what libosmocoding says it should be: u[0..34] =
-                 * 25 info bits of sb_info + 10 parity bits (gsm0503_sch_crc10). */
+                /* DECODER ORACLE (REJEU_DECODEUR=1). */
                 if (env_decodeur) {
                     static unsigned nd;
                     { static unsigned nt;
@@ -1809,9 +1487,8 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
             static int nlog;
             while (done < insns && dsp->running && !dsp->idle) {
                 uint16_t pc = dsp->pc & 0xffff;
-                /* The SB demod writes 78 soft bits at 0x2a00 (repack at 0x7e94) and
-                 * the decoder at 0x9841 reads them back. The FB correlator uses THE SAME
-                 * buffer. Compare both instants to prove the overwrite. */
+                /* The SB demod writes 78 soft bits at 0x2a00 (repack at 0x7e94) and the decoder at
+                 * 0x9841 reads them back. */
                 { static uint16_t apres_demod[8]; static int arme, np;
                   if (pc == 0x7e94 && !arme) {
                       for (int k = 0; k < 8; k++) apres_demod[k] = dsp->data[0x2a00 + k];
@@ -1825,14 +1502,10 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                              diff ? "OVERWRITTEN" : "intact");
                       np++; arme = 0;
                   } }
-                /* [2026-09-17] Proof that the samples carry the message: demodulate
-                 * the SAME buffer 0x0cce the DSP reads, with a reference demodulator
-                 * written in C. If it recovers the code word and the DSP does not, the
-                 * signal is good and the fault is entirely in the emulated DSP. */
-                /* Does the buffer hold EXACTLY the samples delivered for this frame,
-                 * or a mix of several bursts? The midamble is identical in every SCH: a
-                 * mix would reinforce it while drowning the data, which is precisely the
-                 * symptom observed. */
+                /* Proof that the samples carry the message: demodulate the SAME buffer 0x0cce the
+                 * DSP reads, with a reference demodulator written in C. */
+                /* Does the buffer hold EXACTLY the samples delivered for this frame, or a mix of
+                 * several bursts? */
                 { static int nx;
                   if (pc == 0x9841 && nx < 4 && g_livre_niq) {
                       int ident = 0, n = g_livre_niq < 380 ? g_livre_niq : 380;
@@ -1845,13 +1518,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                              " (1st difference at word %d)\n", ident, n, prem_diff);
                       nx++;
                   } }
-                /* [2026-09-18] At the decoder entry, measure what it actually READS,
-                 * job by job: the signs of the 78 words packed at 0x2a00 against the
-                 * expected code word, with the best frame searched as in [ref] (under
-                 * REJEU_SCH_PARTOUT the delivered FN is not reliable). Both polarities
-                 * are printed: on differential GMSK the sign convention is not known a
-                 * priori. Links "the stage rewriting 0x2a00 outputs values" to "the
-                 * decoder has something to work on". */
                 { static int nb2;
                   if (pc == 0x9841 && nb2 < 20) {
                       int16_t sb[78]; int nz = 0, mn = 32767, mx = -32768;
@@ -1900,10 +1566,8 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                                   if (d148[42 + i] != att_d) okdd++;
                               }
                           }
-                          /* The DATA too, as raw differential bits, against the full
-                           * expected burst (3 tail + 39 + midamble + 39 + 3 tail).
-                           * Comparing on b148 is meaningless: differential decoding
-                           * propagates any single error over the rest of the burst. */
+                          /* The DATA too, as raw differential bits, against the full expected burst
+                           * (3 tail + 39 + midamble + 39 + 3 tail). */
                           int okdat = 0, ndat = 0, meil_f = -1, meil_s = -1;
                           for (int df = -12; df <= 3; df++) {
                               long f = (long)g_livre_fn + df; if (f < 0) continue;
@@ -1927,9 +1591,8 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           printf("    [d-brut] midamble %d/63 (inverse %d) | DATA of delivered frame %d/%d"
                                  " | best frame %d with %d/%d\n",
                                  okd, okdd, okdat, ndat, meil_f, meil_s, ndat);
-                          /* the midamble is IDENTICAL for every SCH frame: if it locks
-                           * but the data does not, the buffer holds the burst of ANOTHER
-                           * frame. Find out which. */
+                          /* the midamble is IDENTICAL for every SCH frame: if it locks but the data
+                           * does not, the buffer holds the burst of ANOTHER frame. */
                           int meilleure = -1, meilleur_score = -1;
                           for (int df = -12; df <= 3; df++) {
                               long f = (long)g_livre_fn + df; if (f < 0) continue;
@@ -1951,19 +1614,12 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                       }
                       nr++;
                   } }
-                /* [2026-09-17] Hunting the next ISA bug. The FB path works, so every
-                 * opcode it executes is valid by construction. List the opcodes only the
-                 * SB demodulator executes: the one family never validated, hence the pool
-                 * of suspects. */
                 { static int dans_sb;
                   if (!vu_sb) { vu_sb = calloc(65536, 1); vu_hors = calloc(65536, 1); }
                   if (pc == 0x7c31) dans_sb = 1;
                   if (pc == 0x9841) dans_sb = 0;
-                  /* [2026-09-18] Flipping ONE coded bit moves 78 positions out of 78
-                   * in 0x2c72: the traceback is global. On the C54x that points at CMPS
-                   * (0x8E/0x8F) and the TRN register. So count what really executes in
-                   * the SB path: the true CMPS, or the 0xE0 family (FIRS/LMS/SQDST/ABDST)
-                   * whose variant still carries pseudo-CMPS semantics in the core. */
+                  /* Flipping ONE coded bit moves 78 positions out of 78 in 0x2c72: the traceback is
+                   * global. */
                   { uint16_t o = dsp->prog[pc]; uint8_t h = o >> 8;
                     if (dans_sb) {
                         if (h == 0x8E || h == 0x8F) n_cmps_sb++;
@@ -1975,29 +1631,15 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                   { uint16_t o = dsp->prog[pc];
                     if (dans_sb) vu_sb[o] = 1; else vu_hors[o] = 1; }
                 }
-                /* [2026-09-17] The 78 soft bits are at 0x2c72 (NOT 0x2a00, which is
-                 * the 296-word FB correlator buffer). Compare the SIGN of each with the
-                 * bit actually transmitted: matching signs mean the demodulator is sound
-                 * and the fault is in the decoder; matching with a shift means the
-                 * correlator offset is wrong. */
+                /* The 78 soft bits are at 0x2c72 (NOT 0x2a00, which is the 296-word FB correlator
+                 * buffer). */
                 { static int nb;
                   if (pc == 0x9841 && nb < 400) {
                       unsigned char att[78];
                       cellule_code_attendu(g_livre_fn, (uint8_t)g_bsic_injecte, att);
-                      /* Try the plausible conventions: polarity, halves swapped (the
-                       * DSP may return 39+39 in the other order), and a shift. A
-                       * combination clearly above chance means the demodulator is sound
-                       * and it is a matter of convention. */
-                          /* [2026-09-18] The family tested did NOT include even/odd
-                           * de-interleaving. The SCH convolutional code emits its 78 bits
-                           * in the order C(2k), C(2k+1) per trellis step, and the burst
-                           * stores them as two halves of 39. If the DSP stores its softs
-                           * in the INTERNAL order (all evens then all odds), no cyclic
-                           * shift, polarity or half swap recovers it: every combination
-                           * lands exactly at chance, which is precisely the plateau
-                           * observed. Add the permutation and its inverse.
-                           *   0 identity   1 halves swapped
-                           *   2 evens first   3 odds first */
+                      /* Try the plausible conventions: polarity, halves swapped (the DSP may return
+                       * 39+39 in the other order), and a shift. */
+                          /* The family tested did NOT include even/odd de-interleaving. */
                           int best = -99, bestd = 0, bestv = 0;
                           for (int v = 0; v < 8; v++) {
                               int inv = v & 1, perm = v >> 1;
@@ -2023,10 +1665,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           }
                       }
                       int nznb = 0; for (int i = 0; i < 78; i++) if (dsp->data[0x2c72 + i]) nznb++;
-                          /* Is the DSP output a SLICE of the burst at some arbitrary
-                           * offset? Correlate the 78 signs against the differential
-                           * sequence of the 148 burst bits, at every shift, in both
-                           * polarities. */
+                          /* Is the DSP output a SLICE of the burst at some arbitrary offset? */
                           { unsigned char burst[148]; int prev3 = 1; unsigned char dref[148];
                             memset(burst, 0, 3); memcpy(burst + 3, att, 39);
                             for (int i = 0; i < 64; i++) burst[42 + i] = (unsigned char)cellule_train_sb(i);
@@ -2048,30 +1687,12 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                             }
                             printf("    [tranche] DSP output vs full burst: max %d%% at offset %d (polarity %d)\n",
                                    bs, bo, bp); }
-                      /* [2026-09-18] Peak and agreement on the SAME line, so they can
-                       * be correlated frame by frame: if the frames whose peak is 21 (the
-                       * real burst start) agree better, peak PRECISION is still a problem
-                       * and the channel estimate sits beside the burst, which is enough
-                       * to ruin an MLSE equalizer on GMSK whose ISI spans three symbols.
-                       * A flat agreement whatever the peak clears the correlator. */
                       /* fingerprint of the 78 soft bits, to diff two runs */
                       { static int nemq; static long cible = -2;
                         if (cible == -2) { const char *e = calypso_getenv("REJEU_EMPREINTE_FN");
                                            cible = e ? atol(e) : -1; }
-                        /* [2026-09-18] THE FRAME MUST BE LOCKED. Taking whichever
-                         * occurrence comes first does not compare the same thing across
-                         * runs: the frame the SB attempt lands on depends on FB
-                         * scheduling, and under SCH_PARTOUT a different frame means a
-                         * different T1/T2/T3, hence an entirely different code word --
-                         * 190/380 samples differing and 38 signs out of 78 flipping,
-                         * i.e. chance. REJEU_EMPREINTE_FN=<n> prints frame n only. */
                         if (nemq < 1 && (cible < 0 || (long)g_livre_fn == cible)) {
-                            /* [2026-09-18] Check the MODULATOR before blaming the
-                             * demodulator. Flipping coded bit 0 touches burst bit 3, so
-                             * alpha_3 and alpha_4 both change sign and their SUM is
-                             * preserved: the phase realigns after two symbols, and only
-                             * ~6 complex samples around index 24 should differ out of
-                             * 380. If all 380 differ, the modulator is at fault. */
+                            /* Check the MODULATOR before blaming the demodulator. */
                             printf("    [empreinte-iq] fn=%u :", g_livre_fn);
                             for (int k = 0; k < 380; k++) printf(" %04x", dsp->data[0x0cce + k]);
                             printf("\n"); nemq++;
@@ -2085,49 +1706,8 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                             for (int k = 0; k < 78; k++) printf(" %04x", dsp->data[0x2c72 + k]);
                             printf("\n"); nemp++;
                         } }
-                      /* [2026-09-18] Four independent decodings of the block
-                       * 0x84a0-0x84d8 show it is NOT the soft-bit writer but the MIDAMBLE
-                       * CORRELATOR: 50 lags, 64 taps of a fixed reference at 0x2cea
-                       * (64 = midamble length), Re output at 0x2c56 and Im at 0x2c88,
-                       * then |corr|^2 at 0x2be4 for the argmax. Its index is the LAG, not
-                       * a coded-bit rank, so there is nothing to look for there. They
-                       * point at 0x2a00 as the real buffer (loop 0x848d-0x849f, BRC=141
-                       * hence 142 iterations, `sth B,*AR6+` at 0x8497). 142 is close to
-                       * the 148 burst bits, hence the hypothesis "0x2a00 indexed by
-                       * POSITION IN THE BURST", where coded bit b is at 3+b for b<39 and
-                       * at 106+(b-39) beyond. */
-                      /* [2026-09-18] SEARCH RATHER THAN GUESS. At the decoder entry,
-                       * sweep ALL of data memory for a zone whose SIGNS match the
-                       * transmitted code word, under two layouts: 78 contiguous words
-                       * indexed by coded-bit rank, and indexing by burst position (3+b
-                       * then 106+b-39). Print the best bases. If none stands clearly
-                       * above chance, the soft bits are not in data memory in either
-                       * form. */
-                      /* [2026-09-18] INPUT / OUTPUT DISCRIMINANT for the 0x2ad5
-                       * candidate. Agreement does not separate the two: the derotated
-                       * input and the demodulator output are both indexed by burst
-                       * position and would answer a bit flip alike. What separates them
-                       * is CHANNEL dependence: a demodulator output depends on the
-                       * channel estimate, hence on the peak; an input representation does
-                       * not. So perturb the MIDAMBLE alone (which moves the peak without
-                       * touching the data) and see whether 0x2ad5 moves AT THE DATA
-                       * POSITIONS. Invariant => input. Moving => output, buffer found. */
-                      /* [2026-09-18] THE REAL BUFFER, found in ROM: 0x2a00.
-                       * Two successive stages, both at 0x2a00:
-                       *   - equalizer output, 142 words, index = burst position - 3
-                       *     (`sth B,*AR6+`, AR6 init 0x2a00, BRC=0x8d hence 142 turns);
-                       *   - PACKED codeword, 78 contiguous words, index = coded-bit rank,
-                       *     produced by 0x7e65-0x7e7a: 39 copies, then
-                       *     `mar *+AR2(0x0040)` at 0x7e76 which SKIPS THE 64 MIDAMBLE
-                       *     BITS, then 39 copies. The +64 is literal in ROM.
-                       * The decoder confirms it: 0x984a `stm #0x2a00,AR1`, BRC=0x26, and
-                       * the body at 0x9a78 advances AR1 by 2 per trellis step, 39 steps =
-                       * 78 words.
-                       *
-                       * Zeros must NOT be discarded here: these soft bits take the values
-                       * 0x0000 and 0xffff, so an `if (!v) continue;` plus a `n >= 60`
-                       * requirement threw away half the samples and eliminated 0x2a00
-                       * before it could be scored. */
+                      /* INPUT / OUTPUT DISCRIMINANT for the 0x2ad5 candidate. */
+                      /* THE REAL BUFFER, found in ROM: 0x2a00. */
                       { static int n2a0;
                         if (n2a0 < 4) {
                             int meil_c = -1, pol_c = 0, meil_b = -1, pol_b = 0;
@@ -2280,11 +1860,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                              : (bestv >> 1) == 3 ? "odd first" : "identity");
                       nb++;
                   } }
-                /* [2026-09-18] The `sb` word returned is IDENTICAL for BSIC 7, 14 and
-                 * 49, while the soft bits at 0x2c72 do follow the payload: the word the
-                 * ARM reads back does NOT come from the decoder. Does the DSP ever write
-                 * the a_sch words of the R page? API at 0x0800, R_PAGE0=0x28 and
-                 * R_PAGE1=0x3C, a_sch at word +15. */
                 { static uint16_t vu0[10], vu1[10]; static int arme3, nw;
                   const uint16_t A0 = 0x800 + 0x28 + 15, A1 = 0x800 + 0x3C + 15;
                   if (!arme3) {
@@ -2304,10 +1879,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           }
                       }
                   } }
-                /* [2026-09-18] The magnitudes are present and the argmax is still
-                 * wrong. Next question: WHICH zone does it sweep? Follow the span of the
-                 * address registers during peak selection (0x84c8..0x84ef) and compare it
-                 * with the magnitude zones. */
+                /* The magnitudes are present and the argmax is still wrong. */
                 { static uint16_t armin[8], armax[8]; static int arme2;
                   if (pc >= 0x84c8 && pc <= 0x84ef) {
                       if (!arme2) { for (int k = 0; k < 8; k++) { armin[k] = 0xffff; armax[k] = 0; } arme2 = 1; }
@@ -2332,13 +1904,6 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                           if (nz && deb < 0) deb = a;
                           if (nz) fin = a;
                           if (!nz && deb >= 0) {
-                              /* [2026-09-18] Compare as int16_t, not uint16_t: the
-                               * reported "maxima" (65502, 65104, 65318) were in fact
-                               * -34, -432, -218, so the probe reported the value closest
-                               * to -1 and the rank with it was noise. The maximum in
-                               * absolute value is printed too: if 0x2be4 carries a SIGNED
-                               * correlation, |v| (or v*v) must decide, not v. The two
-                               * ranks side by side say which. */
                               int n = fin - deb + 1;
                               int16_t vmax = -32768; int imax = -1;
                               int amax = -1, iamax = -1;
@@ -2357,9 +1922,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                       printf("        argmax DSP 0x2f06=%u\n", dsp->data[0x2f06]);
                       nq++;
                   } } }
-                /* [2026-09-17] Where does the correlator ACTUALLY write? Snapshot
-                 * data RAM on entry to 0x84a1 and list what changed on exit, rather than
-                 * guessing the address of the energy buffer. */
+                /* Where does the correlator ACTUALLY write? */
                 { static uint16_t *snap; static int armec, ns;
                   if (pc == 0x84a1 && !armec && ns < 3) {
                       if (!snap) snap = malloc(0x4000 * sizeof(uint16_t));
@@ -2382,12 +1945,9 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                       printf("        total %d words changed\n", nch);
                       armec = 0; ns++;
                   } }
-                /* [2026-09-17] With a REAL SCH burst on the input, the soft bits at
-                 * 0x2a00 come out null. Look at the middle link: the midamble
-                 * correlation energy (0x2be4) and the argmax (0x2f06). */
+                /* With a REAL SCH burst on the input, the soft bits at 0x2a00 come out null. */
                 { static int nc;
                   if (pc == 0x84ef && nc < 8) {
-                      /* same type fix as above: int16_t, plus |v| */
                       int nzc = 0, emax = -1, iemax = -1, samax = -32768, isamax = -1;
                       for (int k = 0; k < 64; k++) {
                           int16_t v = (int16_t)dsp->data[0x2be4 + k];
@@ -2419,8 +1979,8 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                   } }
                 switch (pc) {                       /* SB chain (RE 9.4) */
                 case 0x7c31: hit_7c31++; break;     /* SB demodulator */
-                /* Counters must be fed in BOTH execution paths: one that stays at zero
-                 * under REJEU_PROBE_TOA while the code runs reads as a measurement. */
+                /* Counters must be fed in BOTH execution paths: one that stays at zero under
+                 * REJEU_PROBE_TOA while the code runs reads as a measurement. */
                 case 0x7d1c: hit_7d1c++; break;     /* rpt #15, the division */
                 case 0x7d1d: hit_7d1d++; break;     /* subc */
                 case 0x7d1e: hit_7d1e++; break;     /* the quotient */
@@ -2456,8 +2016,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
             }
         }
     }
-    {   /* [2026-09-18] Raw dump of the program words around the soft-bit writer,
-         * to read the ADDRESS COMPUTATION of both passes. */
+    {
         printf("  program words 0x8378-0x8396 (the writer 0x838d that puts 142 zeros):\n");
         for (uint16_t a = 0x8378; a <= 0x8396; a++)
             printf("    %04x: %04x%s", a, dsp->prog[a], ((a - 0x8378) % 8 == 7) ? "\n" : "");
@@ -2502,10 +2061,7 @@ int rejouer(C54xState *d, uint16_t *api_ram, long trames, long insns,
                                f, fam[f], famt[f]);
         printf("    (%d distinct opcodes exclusive to the SB demodulator)\n", n);
     }
-    /* [2026-09-19] WHERE DOES 0x01dbf46a COME FROM? The same word is returned by
-   * the synthetic fixture, by the real capture in replay and by the bridge: three
-   * inputs with nothing in common. A constant word looks like a CONSTANT, not a
-   * computation. Sweep data space AND program space for the pattern. */
+    /* WHERE DOES 0x01dbf46a COME FROM? */
   if (calypso_getenv("REJEU_CHERCHER_MOT")) {
       unsigned long v = strtoul(calypso_getenv("REJEU_CHERCHER_MOT"), NULL, 0);
       uint16_t lo = (uint16_t)(v & 0xffff), hi = (uint16_t)(v >> 16);

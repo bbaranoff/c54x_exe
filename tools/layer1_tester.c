@@ -1,61 +1,10 @@
-/* layer1_tester.c - who reads, who writes each word of the DSP data memory
- * (measurement part of tools/layer1_tester.py; "api_carte" is its alias).
- *
- * Replays a dedicated-channel recording (/dev/shm/calypso_rejeu_tch.bin,
- * format of tools/rejeu_banc.c: 'S' 'D' 'T' 'A' 'B') on the qosmo C54x core
- * and the TI ROM, in the order of pont.c, and COUNTS for each of the 65536
- * data words:
- *   - the reads and writes done by a ROM instruction (first PC, first tick,
- *     up to 6 distinct PCs, typical values);
- *   - the ARM writes ('A' records: words modified on the QEMU side between
- *     two frames, hence MODIFICATIONS, not every write) and the value of the
- *     starting state ('S' for the API RAM, 'D' for the rest);
- *   - the writes that do not go through an instruction: DMA, I/Q delivery by
- *     the BSP, interrupt stacking, core crutches writing s->data[] directly
- *     (difference of snapshots before/after each step).
- *
- * THE HOOK. qosmo is not modified: data_read()/data_write() of c54x_mem.c
- * call calypso_mbx() (mailbox monitor) on every access when c54x_rapide == 0,
- * with the address, the value and the PC. The core is linked WITHOUT
- * calypso_mailbox.c and calypso_mbx_actif/_evt are provided here: every
- * DSP access to data memory lands in compter(). Accesses made outside an
- * instruction (DMA, BSP...) are separated by g_dans_dsp. A direct s->data[]
- * write (crutch, DMA) escapes the hook: the snapshot difference catches it
- * (hc_* column). A direct s->data[] READ by the core escapes both: known
- * limit.
- *
- * I/O PORTS. PORTR/PORTW (c54x_exec.c) first call calypso_a5_portr/_portw for
- * EVERY port: wrappers (--wrap) to count port, direction, PC, written value
- * ("io:xxxx" lines of the output). Only the 0x74xx/0x75xx instructions go
- * through there; the other PORTW encoding (0x9Fxx) is only logged by the core
- * and is not counted.
- *
- * ACTIVE PCs (-p). Number of memory accesses per PC (xpc:pc): tells whether a
- * known ROM routine ran during the replay (a routine without memory access
- * does not show up there).
- *
- * NO SIDE EFFECT. The core sources open /dev/shm files and a UDP socket
- * (calypso_bsp.c): the link wraps fopen/open/socket (-Wl,--wrap=...); every
- * open for writing goes to /dev/null, socket() fails. Only the output file
- * (-o) is written. Nothing is launched, no bench process is touched.
- *
- * BUDGET LOOP. c54x_run yields by itself every CALYPSO_DSP_YIELD instructions
- * (32768): courir() loops up to the budget, like pont.c and rejeu_banc.c,
- * otherwise the DSP does not finish its frame.
- *
- * CONSUMPTION. For each word of the API RAM, an ARM modification ('A') is
- * "pending" until a ROM instruction reads the word (consumed, latency in
- * ticks) or the ARM modifies it again (overwritten without a read).
- *
- *   make layer1_tester          (or make api_carte, alias)
- *   tools/layer1_tester [-o sortie.tsv] [-j journal.tsv] [-n ticks_max] [fichier]
- *   python3 tools/layer1_tester.py --rejeu fichier   (runs this binary, judges, builds the map)
- *
- * Output (-o): TSV, one line per touched word (see the header), '#' lines = summary.
- * Journal (-j): per tick, each API RAM word read or written by the ROM:
- *   tick, word (DSP address), reads, last value read, writes,
- *   last value written, PC of the last write.
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
  */
+/* layer1_tester.c - who reads, who writes each word of the DSP data memory (measurement part of
+ * tools/layer1_tester.py; "api_carte" is its alias). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,7 +48,6 @@ int __wrap_open(const char *path, int flags, ...)
 }
 int __wrap_socket(int domain, int type, int protocol)
 { (void)domain; (void)type; (void)protocol; errno = EACCES; return -1; }
-/* I/O ports: see io_noter() below */
 static void io_noter(int ecrit, uint16_t pa, uint16_t val);
 bool __real_calypso_a5_portw(C54xState *s, uint16_t pa, uint16_t val);
 bool __real_calypso_a5_portr(C54xState *s, uint16_t pa, uint16_t *val);
@@ -150,11 +98,11 @@ static int g_dans_dsp;                     /* 1 during c54x_run */
 static int g_seg = SEG_BOOT;
 static int g_phase_rejeu;                  /* 0 = local boot, 1 = replay */
 
-static Sens *s_rd, *s_wr, *s_arm;          /* [65536] */
+static Sens *s_rd, *s_wr, *s_arm;
 static uint64_t *boot_rd, *boot_wr;        /* accesses during the local boot */
-static uint64_t *hors_wr;                  /* writes through the hook outside an instruction */
+static uint64_t *hors_wr;
 static uint8_t *hors_src;
-static uint64_t *hc_n;                     /* writes outside the hook (snapshots) */
+static uint64_t *hc_n;
 static uint32_t *hc_tick1; static uint8_t *hc_src; static uint16_t *hc_der;
 static uint16_t *val_s, *val_d; static uint8_t *a_s, *a_d;
 static uint16_t *snap; static uint32_t *gen; static uint32_t g_gen = 1;
@@ -208,7 +156,6 @@ static void io_noter(int ecrit, uint16_t pa, uint16_t val)
     noter(ecrit ? &io_wr[pa] : &io_rd[pa], pc_complet(), val);
 }
 
-/* The hook: replaces calypso_mailbox.c (only exported symbols). */
 int calypso_mbx_actif = 1;
 void calypso_mbx_evt(CalypsoMbxSens sens, uint16_t mot, uint16_t val, uint16_t avant,
                      uint32_t ctx, uint32_t fn, uint32_t insn)
@@ -239,7 +186,6 @@ void calypso_mbx_evt(CalypsoMbxSens sens, uint16_t mot, uint16_t val, uint16_t a
     }
 }
 
-/* Writes that did not go through the hook since the last snapshot. */
 static void instantane(int seg)
 {
     const uint64_t *a = (const uint64_t *)dsp->data, *b = (const uint64_t *)snap;
@@ -380,8 +326,8 @@ int main(int argc, char **argv)
     j_pcw = alloue(0x2000 * 4);
     if (g_journal) fprintf(g_journal, "tick\tmot\tr\tval_r\tw\tval_w\tpc_w\n");
 
-    /* same environment as tools/rejeu_banc.c; the /dev/shm writes and the
-     * socket are neutralised anyway by the wrappers above */
+    /* same environment as tools/rejeu_banc.c; the /dev/shm writes and the socket are neutralised
+     * anyway by the wrappers above */
     setenv("CALYPSO_BSP_PORT", "16703", 1);
     setenv("CALYPSO_BSP_BIND_ADDR", "127.0.0.1", 1);
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);

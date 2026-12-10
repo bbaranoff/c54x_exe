@@ -1,36 +1,7 @@
-/* rejeu_banc.c - replays outside the bench a TCH recorded by c54x_exe.
- *
- * Input: /dev/shm/calypso_rejeu_tch.bin (calypso_bsp.c + pont.c,
- * CALYPSO_REJEU_ENREG). Records:
- *   'S' tick, whole API RAM           'D' tick, registers, data memory
- *   'T' tick, flags, budget           'A' tick, window, n x (word, value)
- *   'B' tick, tn, fn, one_shot, nwin, n, I/Q
- * The DSP is booted like tools/tch_rejeu, the 'S'/'D' state is loaded, then
- * each tick in the order of pont.c: ARM writes before the TICK, frame
- * interrupt, phase A until the IDLE (TCH), ARM writes between A and the GO,
- * I/Q deliveries, rest of the budget, DMA pump. Every SACCH (a_cd) and
- * FACCH (a_fd) result is printed.
- *
- * If the replay reproduces the bench's Fire KO, one can iterate here without
- * restarting the bench; REJEU_SANS_D=1 keeps the local boot state instead of 'D'.
- *
- * Diagnostics (with REJEU_TRACE=1): REJEU_STOP_W=adr (writes of one word, offending PC),
- * REJEU_STOP_NW=n (number of writes before stopping, 6), REJEU_ANNEAU_W=n (n instructions before
- * the 1st write), REJEU_STOP_PC=pc, REJEU_STOP_TMIN=tick (ignore before this tick),
- * REJEU_PEEK=adr:n,... (memory at the breakpoint). The API RAM is dsp->data[0x0800..]:
- * a_dd_0 = 0x09f0.
- *
- * Uplink and downlink of the TCH:
- *   REJEU_TX=1        each final uplink burst (TSP script, src/tsp_tx.c): fn of the W page, type,
- *                     TSC, hl/hu, 148 bits -- to decode offline (libosmocoding, A5 at the ROM's fn)
- *   REJEU_TX_PHASE=1  at which point of the tick the ROM finishes this script (phase A, B, DMA pump)
- *   REJEU_BLUD=1      who sets / clears B_BLUD of a_cu, a_fu, a_du (ARM at T, ROM at T+1)
- *   REJEU_DL=1        each downlink burst delivered (window 0): fn of the bridge, fn of the W page
- *                     (a_a5fn, both must be equal), demodulated bits (roughly: TSC at 14/26)
- *   REJEU_CHRONO=1    time the replay loop (without ROM loading or the local boot)
- *   CALYPSO_C54X_RAPIDE=1  use the live bench's fast core path
- *
- *   ./rejeu_banc [fichier] [ticks max]
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
  */
 #include <stdio.h>
 #include <sys/resource.h>
@@ -111,17 +82,9 @@ static void boot(void)
     printf("boot local : %ld insn, idle=%d\n", b, dsp->idle);
 }
 
-/* PROBE (REJEU_SONDE=1): where does the ROM store the SACCH bursts?
- * For each burst of the channel (slot 0 delivered by the BSP), the bits are
- * recovered by differential GMSK demodulation (polarity locked on the TSC7),
- * deciphered (Kc and d_a5mode taken from the API RAM), then at the tick where
- * a_cd changes the DSP memory is searched for the 116 bits of each of the
- * four bursts of the block (soft bits: negative or positive sign = 1). */
 static const uint8_t TSC7[26] = {1,1,1,0,1,1,1,1,0,0,0,1,0,0,1,0,1,1,1,0,1,1,1,1,0,0};
 static struct { uint32_t fn; uint8_t b[148]; } memo[4096];
 static int nmemo;
-/* Differential GMSK demodulation of a delivered burst (148 bits, polarity locked on the TSC7);
- * returns the TSC score (0..26) or -1 if the window is too short. */
 static int demod_burst(const int16_t *iq, int n, int marge, uint8_t *out, int *polarite)
 {
     if (n / 2 < marge + 148) return -1;
@@ -156,7 +119,6 @@ static void memo_burst(uint32_t fn, const int16_t *iq, int n, int marge)
 }
 static const uint8_t *memo_trouver(uint32_t fn)
 {
-    /* Exact bits of the BSP probe (calypso_sacch_tf.bin), if any. */
     static uint8_t (*vrai)[156]; static int nvrai = -1;
     if (nvrai < 0) {
         nvrai = 0;
@@ -202,8 +164,8 @@ static void sonde_bloc(uint32_t fn_dernier)
     }
 }
 
-/* REJEU_TRACE=1: step by step, ring of the last instructions, stop as soon as
- * SP leaves the stack or PC falls into low DARAM (< 0x0800, outside OVLY). */
+/* REJEU_TRACE=1: step by step, ring of the last instructions, stop as soon as SP leaves the stack
+ * or PC falls into low DARAM (< 0x0800, outside OVLY). */
 uint16_t prog_fetch(C54xState *s, uint16_t pc);
 uint16_t data_read(C54xState *s, uint16_t addr);
 #define ANNEAU 4096
@@ -225,9 +187,6 @@ static int vsp_courir(C54xState *d, int n) { (void)d; return (int)courir(n); }
 static long courir(long n)
 {
     if (trace_on < 0) trace_on = getenv("REJEU_TRACE") != NULL;
-    /* Loop up to the budget, like the bench (pont.c c54x_run_profile): c54x_run yields by itself at
-     * an interruptible point after CALYPSO_DSP_YIELD instructions (32768 by default). A single call
-     * would lose the rest of each phase's budget and the DSP would not finish its work. */
     if (!trace_on) {
         long k = 0;
         while (k < n && dsp->running && !dsp->idle) {
@@ -258,10 +217,7 @@ static long courir(long n)
             for (int q = 0; q < npcs; q++) if (pc == pcs[q]) cpt[q]++;
             g_pcs = pcs; g_pcs_cpt = cpt; g_npcs = npcs;
         }
-        {   /* REJEU_CODEC=file (with REJEU_TRACE=1): the ROM's FR coder, frame by frame.
-             * SO = the 160 samples it reads (PDROM 0xe6af, already (s>>3)<<2 like Gsm_Preprocess),
-             * ENC = the frame it returns (0x0a24, TI format: c000 52b0 0000 then 260 bits). With
-             * CALYPSO_VSP_UL_FICHIER (test microphone), tools/cmp_codeur.py compares them with libgsm. */
+        {   /* REJEU_CODEC=file (with REJEU_TRACE=1): the ROM's FR coder, frame by frame. */
             static int vt = -1; static FILE *fv;
             if (vt < 0) { const char *e = getenv("REJEU_CODEC"); vt = e && *e; if (vt) fv = fopen(e, "w"); if (!fv) vt = 0; }
             if (vt && dsp->xpc == 0) {
@@ -269,8 +225,7 @@ static long courir(long n)
                 if (pc == 0xe3fe) { fprintf(fv, "ENC fn=%u A", g_page_it_fn); for (int j = 0; j < 20; j++) fprintf(fv, " %04x", dsp->data[0x0a24 + j]); fprintf(fv, "\n"); }
             }
         }
-        {   /* REJEU_MOTS=1: the burst buffer 0x3f8a..0x3f91 as the packing routine receives it,
-             * BEFORE the A5 XOR (PC 0x85cb) -- to correlate with the transmitted bits (verif_codage). */
+        {
             static int mots = -1; if (mots < 0) mots = getenv("REJEU_MOTS") != NULL;
             if (mots && pc == 0x85cb) {
                 printf("MOTS tick=%u fn=%u :", g_c54x_exe_fn, g_page_it_fn);
@@ -329,9 +284,6 @@ static long courir(long n)
     return k;
 }
 
-/* REJEU_TX_PHASE=1: at which point of the tick does the ROM finish the uplink burst in the TSP
- * script (after phase A, after phase B, at which iteration of the DMA pump)? Compares the 16
- * BULDATA words with the last read, without touching the `nouveau` of tsp_tx_lire (local copy). */
 static void tsp_phase(uint32_t tick, const char *etape, int k)
 {
     static uint16_t vu[16]; static int actif = -1;
@@ -354,9 +306,6 @@ static void tsp_phase(uint32_t tick, const char *etape, int k)
 /* One tick = the records between two 'T'. */
 typedef struct { size_t debut, fin; uint32_t tick; uint8_t drap; long budget; } Tick;
 
-/* Where the TI ROM is (it is in no package: dspcon --dl-rom-web puts it in ~/.cache/dspcon/rom of the
- * user who ran it, root under sudo): REJEU_ROM_DIR, $GSM_ROOT, /opt/GSM, ~/.cache/dspcon/rom (HOME, then
- * the home of SUDO_USER), /root/.cache/dspcon/rom. The first directory that has calypso_dsp.PROM0.bin. */
 static const char *rom_dir(void)
 {
     static char d[PATH_MAX];
@@ -378,8 +327,7 @@ static const char *rom_dir(void)
     return NULL;
 }
 
-/* The whole state of the DSP in 64 bits (FNV-1a): program and data memory, registers. Two cores that
- * replay the same recording to the same empreinte computed the same thing, bit for bit. */
+/* The whole state of the DSP in 64 bits (FNV-1a): program and data memory, registers. */
 static uint64_t empreinte(const C54xState *s)
 {
     uint64_t h = 1469598103934665603ULL;
@@ -402,7 +350,8 @@ static int cmp_double(const void *a, const void *b)
 
 int main(int argc, char **argv)
 {
-    /* the whole output stays in RAM until exit: no write() inside a frame (a disk stall costs 30 ms) */
+    /* the whole output stays in RAM until exit: no write() inside a frame (a disk stall costs 30
+     * ms) */
     setvbuf(stdout, NULL, _IOFBF, 64 << 20);
     const char *nom = argc > 1 ? argv[1] : "/dev/shm/calypso_rejeu_tch.bin";
     long max_ticks = argc > 2 ? atol(argv[2]) : 100000;
@@ -533,7 +482,6 @@ fini:
         Tick *t = &ticks[it];
         g_c54x_exe_fn = t->tick;
         long budget = t->budget;
-        /* REJEU_BUDGET=n: forced budget per tick (the bench records INSNS) */
         if (getenv("REJEU_BUDGET")) budget = atol(getenv("REJEU_BUDGET"));
         uint32_t dernier_livre = 0xffffffffu;
         /* ARM writes, window 0 */
@@ -549,8 +497,7 @@ fini:
                 }
             q += l;
         }
-        {   /* REJEU_TCH_MODE_AND / _OR (hex): force bits of d_tch_mode (NDB word 3) on every
-             * tick, after the ARM writes -- e.g. AND=7fff clears B_MUTE_VOCODEC_UL. */
+        {
             static int lu; static unsigned m_and = 0xffff, m_or = 0;
             if (!lu) { lu = 1; const char *e;
                        if ((e = getenv("REJEU_TCH_MODE_AND"))) m_and = strtoul(e, NULL, 16);
@@ -558,9 +505,7 @@ fini:
                        if (m_and != 0xffff || m_or) printf("d_tch_mode force a chaque tick : AND %04x OR %04x\n", m_and, m_or); }
             if (m_and != 0xffff || m_or) api[NDB + 3] = (uint16_t)((api[NDB + 3] & m_and) | m_or);
         }
-        {   /* REJEU_W16_BIT14=1: when the ARM sets B_TASK_ABORT (bit 15 of d_ctrl_system, word 16
-             * of the W page), add bit 14 -- the ROM (PROM0 0xa569) then only starts task 43 (speech
-             * decoder) if this bit comes with it. */
+        {
             static int on = -1; static unsigned long n;
             if (on < 0) on = getenv("REJEU_W16_BIT14") != NULL;
             for (int pg = 0; on && pg < 2; pg++) {
@@ -568,14 +513,9 @@ fini:
                 if (!(*w16 & 0x4000)) { *w16 |= 0x4000; if (n++ < 3) printf("tick=%u : d_ctrl_system page %d |= 0x4000\n", t->tick, pg); }
             }
         }
-        /* REJEU_MISC_TASK=1: B_MISC_TASK (bit 3) in d_dsp_page, like the TI stack -- the ROM
-         * only starts task 34 (audio commands -> task 64 -> speech decoder 0xc4f7) if this bit
-         * is set (PROM0 0xb0f9, 0x3fb0 = copy of d_dsp_page). */
         if (getenv("REJEU_MISC_TASK") && (api[NDB + 0] & 0x0002)) api[NDB + 0] |= 0x0008;
-        /* REJEU_SYNC_DL=1: the TI L1 sets B_SYNC_TCH_UL (bit 8 of d_ctrl_tch, W word 9) at the first
-         * TCH but never bit 9 (B_SYNC_AMR at TI, B_SYNC_TCH_DL for the ROM and osmocom dsp.c): set it. */
-        /* REJEU_SYNC_DL=2: like montant.c, also on the first page with a TCH task (task_d 13):
-         * the Magnetite TI L1 sets d_ctrl_tch=0x0091, without bit 8. */
+        /* REJEU_SYNC_DL=2: like montant.c, also on the first page with a TCH task (task_d 13): the
+         * Magnetite TI L1 sets d_ctrl_tch=0x0091, without bit 8. */
         if (getenv("REJEU_SYNC_DL")) {
             static bool fait;
             int mode2 = atoi(getenv("REJEU_SYNC_DL")) == 2;
@@ -588,9 +528,7 @@ fini:
                 }
             }
         }
-        {   /* REJEU_DU1_VERS_DU0=1: the speech frame the firmware posts in a_du_1
-             * (prim_tch.c: tch_sub ? a_du_0 : a_du_1) is copied into a_du_0 -- the ROM re-reads
-             * a_du_0 at PC 0x909c once per block, never a_du_1 beyond the dispatch. */
+        {   /* REJEU_DU1_VERS_DU0=1: the speech frame the firmware posts in a_du_1 (prim_tch.c: tch_sub ? */
             static int on = -1; static unsigned long n;
             if (on < 0) on = getenv("REJEU_DU1_VERS_DU0") != NULL;
             uint16_t *du1 = &api[NDB + 0x134 / 2], *du0 = &api[NDB + 0x2A0 / 2];
@@ -600,8 +538,7 @@ fini:
                 if (n++ < 3) printf("tick=%u : a_du_1 -> a_du_0 (en-tete %04x)\n", t->tick, du0[0]);
             }
         }
-        {   /* REJEU_DD0=1: each downlink speech frame (a_dd_0, B_BLUD, words 3..19, TI format)
-             * with its tick -- libgsm reference to judge the output of the ROM vocoder. */
+        {
             static int on = -1; static uint16_t prec[22];
             if (on < 0) on = getenv("REJEU_DD0") != NULL;
             uint16_t *dd0 = &api[NDB + 0x238 / 2];
@@ -612,9 +549,7 @@ fini:
                 memcpy(prec, dd0, sizeof prec);
             }
         }
-        {   /* REJEU_DU1=1: each speech frame posted by the ARM (a_du_1 with B_BLUD, TI format,
-             * words 3.. high byte first), with the fn of the W page -- reference for offline
-             * comparison with the ROM's coding (verif_codage.py). */
+        {   /* REJEU_DU1=1: each speech frame posted by the ARM (a_du_1 with B_BLUD, TI format, words 3.. */
             static int on = -1; static uint16_t prec[22];
             if (on < 0) on = getenv("REJEU_DU1") != NULL;
             uint16_t *du1 = &api[NDB + 0x134 / 2];
@@ -663,8 +598,6 @@ fini:
                 int n = be16(fichier + q + 13);
                 static int16_t iq[1024];
                 size_t qb = q;
-                /* REJEU_IQ_DECAL=n: on the TCH task ticks (td=0x000d), deliver the I/Q recorded at
-                 * tick +n (window 0) -- which alignment makes the ROM read the UA of the FACCH? */
                 {   static int dec = 9999;
                     if (dec == 9999) { const char *e = getenv("REJEU_IQ_DECAL"); dec = e ? atoi(e) : 0; }
                     if (dec && fichier[q + 5] == 0 && g_page_it_td == 0x000d && it + dec >= 0 && it + dec < nt) {
@@ -687,10 +620,6 @@ fini:
                     int nwin = be16(fichier + q + 11) / 2, marge = nwin >= 190 ? 21 : nwin >= 150 ? 3 : 0;
                     memo_burst(be32(fichier + q + 6), iq, n, marge);
                 }
-                /* REJEU_DL=1: each downlink burst delivered (window 0), with the fn the bridge gave
-                 * it and the fn of the W page (a_a5fn) read at this tick's IT: both must be equal
-                 * for the ROM to decipher at the right fn. Demodulated bits to decipher/decode
-                 * offline (libosmocoding). */
                 if (fichier[q + 5] == 0 && getenv("REJEU_DL")) {
                     int nwin = be16(fichier + q + 11) / 2, marge = nwin >= 190 ? 21 : nwin >= 150 ? 3 : 0;
                     uint8_t b[148]; int pol; int sc = demod_burst(iq, n, marge, b, &pol);
@@ -714,7 +643,6 @@ fini:
             if (!dsp->idle) courir(budget / 4);
             tsp_phase(t->tick, "pompe DMA", k);
         }
-        /* voice port (CALYPSO_VSP=1, with CALYPSO_VSP_SHM=0 outside the bench) */
         if (dsp->running) calypso_vsp_trame(dsp, vsp_courir, g_page_it_fn);
         {   /* the ROM's final uplink burst (TSP script, src/tsp_tx.c), REJEU_TX=1: every burst */
             struct tsp_tx_burst tb; bool nouveau = false;
@@ -722,7 +650,6 @@ fini:
                 tx_n++; if (tb.type == TSP_TX_RACH) tx_rach++; else if (tb.type == TSP_TX_NB) tx_nb++; else tx_inc++;
                 snprintf(tx_dernier, sizeof tx_dernier, "%s%s", tb.type == TSP_TX_RACH ? "RACH" : tb.type == TSP_TX_NB ? "NB" : "?",
                          tb.type == TSP_TX_NB ? (tb.bits[60] || tb.bits[87] ? "/vol" : "/parole") : "");
-                /* GSM fn of the W page designated by d_dsp_page (a_a5fn, see pont.c tx_tsp_dater) */
                 uint32_t fn_gsm = g_page_it_fn;
                 tx_hist26[fn_gsm % 26]++;
                 if (getenv("REJEU_TX")) {   /* current Kc/algo, to decipher offline */
@@ -739,9 +666,7 @@ fini:
                 }
             }
         }
-        {   /* REJEU_CTRL=1: per tick, what the ROM reads at the IT (d/u tasks, d_ctrl_tch of the
-             * W page) and what it sends at the end of the tick -- to tell whether uplink speech is
-             * missing for lack of d_ctrl_tch = TCH_F/FS (0x0011) or for another reason. */
+        {
             static int ctrl_on = -1; static unsigned long tx_avant;
             if (ctrl_on < 0) ctrl_on = getenv("REJEU_CTRL") != NULL;
             char scr[64] = "-";
@@ -763,8 +688,7 @@ fini:
         }
         uint16_t *cd = &api[NDB + 0x1FC / 2], *fd = &api[NDB + 0x21A / 2];
         uint16_t *dd = &api[NDB + 0x238 / 2];   /* a_dd_0: downlink speech */
-        {   /* REJEU_BLUD=1: who clears B_BLUD of the uplink buffers (a_cu, a_fu, a_du)?
-             * At the end of the tick (after the ROM); the sets are recorded ARM writes. */
+        {   /* REJEU_BLUD=1: who clears B_BLUD of the uplink buffers (a_cu, a_fu, a_du)? */
             static int blud_on = -1; static uint16_t blud_prec[3];
             if (blud_on < 0) blud_on = getenv("REJEU_BLUD") != NULL;
             if (blud_on) {
@@ -801,9 +725,7 @@ fini:
         if (fd[0] != prec_fd && (fd[0] & 0x8000))
             printf("tick=%u FACCH a_fd0=%04x %s L2=%02x %02x %02x\n", t->tick, fd[0],
                    (fd[0] & (1u << 6)) ? "FIRE KO" : "ok", fd[3] & 0xff, fd[3] >> 8, fd[4] & 0xff);
-        /* a_dd_0: B_BLUD (bit 15), B_BFI (bit 2), word 2 = errors reported by
-         * the ROM. One line per speech frame (REJEU_PAROLE=1) and a summary;
-         * used to study the B_BFI outside the bench. */
+        /* a_dd_0: B_BLUD (bit 15), B_BFI (bit 2), word 2 = errors reported by the ROM. */
         if (dd[0] != prec_dd && (dd[0] & 0x8000)) {
             parole_n++; if (dd[0] & 0x4) parole_bfi++; parole_err += dd[2];
             if (getenv("REJEU_PAROLE"))

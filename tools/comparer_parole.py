@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # comparer_parole.py - downlink speech and FACCH: ROM against reference.
-#
 # Decides between "the bursts delivered to the DSP are bad" and "the DSP
 # decodes badly" by decoding the same bursts with libosmocoding and comparing
 # with what the ROM returned:
-#
-#   /dev/shm/calypso_tch_dl.bin   TCH bursts the BSP delivered to the DSP
-#                                 (tick BE32, BTS fn BE32, 148 bits 0/1)
-#   /dev/shm/calypso_add_dl.bin   frames the ROM returned (montant.c,
-#                                 noter_dl: speech converted TI -> FR, FACCH)
-#
+# /dev/shm/calypso_tch_dl.bin TCH bursts the BSP delivered to the DSP
+# (tick BE32, BTS fn BE32, 148 bits 0/1)
+# /dev/shm/calypso_add_dl.bin frames the ROM returned (montant.c,
+# noter_dl: speech converted TI -> FR, FACCH)
 # The bursts are deciphered with the session Kc ([a5] lines of dsp.log) and
 # the COUNT of their own fn, then decoded by gsm0503_tch_fr_decode, as the
-# bridge does. Each block is paired with the frame the ROM delivered right
+# bridge does.
 # after it; for speech the wrong bits are counted per class (Ia 50, Ib 132,
 # II 78), for the FACCH the 23 bytes are compared.
-#
 # Usage: tools/comparer_parole.py [--dsp-log /tmp/c54x-pont/dsp.log] [--kc HEX]
 import argparse
 import collections
@@ -30,7 +29,6 @@ from pont import gsm  # noqa: E402
 FR = gsm.FR_BYTES
 MAC = gsm.MACBLOCK_LEN
 
-
 def lire_bursts(path):
     raw = open(path, "rb").read()
     out = []
@@ -39,7 +37,6 @@ def lire_bursts(path):
         out.append((tick, fn, bytes(raw[o + 8:o + 156])))
     return out
 
-
 def lire_rom(path):
     raw = open(path, "rb").read()
     out = []
@@ -47,7 +44,6 @@ def lire_rom(path):
         fn, typ, n, etat, err = struct.unpack_from("<IBBHH", raw, o)
         out.append((fn, typ, etat, err, bytes(raw[o + 12:o + 12 + n])))
     return out
-
 
 def lire_kc(dsp_log):
     """(fn, Kc) of each new Kc seen by the A5 coprocessor."""
@@ -60,14 +56,12 @@ def lire_kc(dsp_log):
                 kcs.append((fn, kc))
     return kcs
 
-
 def kc_pour(kcs, fn):
     best = None
     for f, kc in kcs:
         if f <= fn + 2:
             best = kc
     return best
-
 
 def classes_fr():
     """class (0 Ia, 1 Ib, 2 II) of each bit of the standard FR format (260 bits
@@ -79,12 +73,10 @@ def classes_fr():
         cl[order[k]] = 0 if k < 50 else (1 if k < 182 else 2)
     return cl
 
-
 def bits260(fr):
     v = int.from_bytes(fr[:FR], "big")
     s = bin(v)[2:].zfill(8 * FR)
     return s[4:4 + 260]
-
 
 def main():
     ap = argparse.ArgumentParser()
@@ -193,7 +185,6 @@ def main():
         print("\nFACCH (a_fd frames seen by the ROM):")
         for k, v in facch.most_common():
             print("  %-40s %d" % (k, v))
-
 
 if __name__ == "__main__":
     main()

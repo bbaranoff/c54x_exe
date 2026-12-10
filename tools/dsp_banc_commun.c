@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * dsp_banc_commun.c - the Calypso DSP driven as by the osmocom-bb ARM.
  * See dsp_banc_commun.h. The sequences are copied from the firmware
  * (osmocom-bb src/target/firmware: calypso/dsp.c, layer1/sync.c,
@@ -84,8 +89,8 @@ static uint16_t g_ul_prec_ptr[6];   /* last pointers of the TX rings: 0x3d91, 0x
 #define BL_CMD_COPY_BLOCK 2
 #define DSP_START       0x7000
 
-/* TWL3025 registers (osmocom-bb include/abb/twl3025.h; ABB_VAL only keeps
- * the 5 low bits, the page is dropped). */
+/* TWL3025 registers (osmocom-bb include/abb/twl3025.h; ABB_VAL only keeps the 5 low bits, the page
+ * is dropped). */
 #define PAGE(n) ((n) << 7)
 enum { R_AFCCTLADD = PAGE(1) | 21, R_APCDEL1 = PAGE(0) | 2, R_APCDEL2 = PAGE(1) | 26,
        R_APCRAM = PAGE(0) | 10, R_APCOFF = PAGE(0) | 11, R_AUXDAC = PAGE(0) | 12,
@@ -94,8 +99,6 @@ enum { R_AFCCTLADD = PAGE(1) | 21, R_APCDEL1 = PAGE(0) | 2, R_APCDEL2 = PAGE(1) 
        R_VBUCTRL = PAGE(1) | 7, R_VBDCTRL = PAGE(0) | 6 };
 #define ABB_RAMP_VAL(up, down)  ((((down) & 0x1F) << 5) | ((up) & 0x1F))
 
-/* calypso/dsp_params.c of the firmware, included as is: the parameter table
- * of a real phone (ROM 3306/3606) that dsp_set_params() copies into the API. */
 #include "dsp_params.c"
 
 void banc_fn2temps(struct banc_temps *t, uint32_t fn)
@@ -119,8 +122,8 @@ long banc_executer(long n)
     return k;
 }
 
-/* A DSP at IDLE is woken up by a pending interrupt (SPRU131); INT10n (end of
- * RHEA DMA, IMR bit 14) is a level line. pont.c. */
+/* A DSP at IDLE is woken up by a pending interrupt (SPRU131); INT10n (end of RHEA DMA, IMR bit 14)
+ * is a level line. */
 static void reveil(void)
 {
     C54xState *d = banc_dsp;
@@ -138,20 +141,12 @@ static void pages(void)
 
 int banc_init(void)
 {
-    /* Nothing towards the outside: no TRXD socket (an empty replay file
-     * bypasses the UDP listener of calypso_bsp_init), no published clock,
-     * no recorder, no mailbox monitor. */
     setenv("CALYPSO_BSP_REPLAY_FILE", "/dev/null", 1);
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);
     setenv("CALYPSO_REJEU_ENREG", "0", 1);
     setenv("CALYPSO_MAILBOX", "0", 1);
-    /* Pending interrupt taken as soon as INTM drops: C54x behaviour
-     * (SPRU131 ch. 6), enabled on both benches by main.c. */
+    /* Pending interrupt taken as soon as INTM drops: C54x behaviour (SPRU131 ch. */
     setenv("CALYPSO_C54X_IRQ_LEVEL", "1", 0);
-    /* The A5 coprocessor model realigns the COUNT of SACCH/TF frames when it
-     * targets the frame already deposited (calypso_a5.c, CALYPSO_A5_RECALE): a
-     * workaround for a bench timing defect. The tester turns it off to measure
-     * the ROM as it is (unless the caller has set it). */
     setenv("CALYPSO_A5_RECALE", "0", 0);
     qemu_mutex_init(&calypso_pcb_daram_lock);
     { const char *d = getenv("CALYPSO_DEBUG"), *r = getenv("CALYPSO_C54X_RAPIDE");
@@ -271,9 +266,7 @@ int banc_dsp_power_on(struct banc_boot *b)
     memset(b, 0, sizeof *b);
     memset(banc_api, 0, 0x2000u * sizeof(uint16_t));        /* dsp_api_memset(API) */
 
-    /* dsp_pre_boot(): the DSP leaves reset and waits in its loader
-     * (BL_STATUS_IDLE). Deviation: the firmware first uploads dsp_bootcode
-     * there through the 0xe000 mirror; here the ROM's loader runs. */
+    /* dsp_pre_boot(): the DSP leaves reset and waits in its loader (BL_STATUS_IDLE). */
     long n = 0;
     while (banc_api[BL_STATUS_W] != BL_STATUS_IDLE && n < 8000000) {
         int r = c54x_run(banc_dsp, 256); if (r <= 0) break; n += r;
@@ -546,7 +539,7 @@ const uint8_t banc_train_sb[64] = {
     1,0,1,1,1,0,0,1,0,1,1,0,0,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,1,1,1,1,
     0,0,1,0,1,1,0,1,0,1,0,0,0,1,0,1,0,1,1,1,0,1,1,0,0,0,0,1,1,0,1,1,
 };
-const uint8_t banc_factice[148] = {    /* 45.002 5.2.6 */
+const uint8_t banc_factice[148] = {
     0,0,0,
     1,1,1,1,1,0,1,1,0,1,1,1,0,1,1,0,0,0,0,0,1,0,1,0,0,1,0,0,1,1,1,0,
     0,0,0,0,1,0,0,1,0,0,0,1,0,0,0,0,0,0,0,1,1,1,1,1,0,0,0,1,1,1,0,0,
@@ -610,9 +603,8 @@ char banc_cellule(uint32_t fn, uint8_t bits[148], int *amp)
     return 'D';
 }
 
-/* SCH: the BSP waveform (calypso_bsp.c sb_moduler, default settings:
- * spread 1.0, instant 0.35, Gaussian noise sigma 3000 seeded by the fn,
- * shape A). Copied because it is static in calypso_bsp.c. */
+/* SCH: the BSP waveform (calypso_bsp.c sb_moduler, default settings: spread 1.0, instant 0.35,
+ * Gaussian noise sigma 3000 seeded by the fn, shape A). */
 static int g_sb_propre = -1;
 static void sb_moduler(const uint8_t *bits, int16_t *dst, uint32_t fn, int amp)
 {
@@ -650,13 +642,13 @@ static void deposer(uint32_t fn)
     const bool one_shot = calypso_rhea_dma_one_shot();
     const int nwin = one_shot ? calypso_rhea_dma_get_len_words() / 2 : 0;
     int marge = nwin >= 190 ? 21 : nwin >= 150 ? 3 : 0;
-    /* BANC_FB_DECAL=k: in FB search (continuous DMA), the FCCH is deposited k
-     * samples after the window opens (TOA measurement = f(k)). */
+    /* BANC_FB_DECAL=k: in FB search (continuous DMA), the FCCH is deposited k samples after the
+     * window opens (TOA measurement = f(k)). */
     static int fb_decal = -1;
     if (fb_decal < 0) { const char *e = getenv("BANC_FB_DECAL"); fb_decal = e ? atoi(e) : 0; }
     if (!one_shot && type == 'F') marge = fb_decal;
-    /* BANC_SB_DECAL=k: in the SB window (one-shot), the SCH is deposited k samples
-     * after the window opens (default 21). */
+    /* BANC_SB_DECAL=k: in the SB window (one-shot), the SCH is deposited k samples after the window
+     * opens (default 21). */
     static int sb_decal = -2;
     if (sb_decal == -2) { const char *e = getenv("BANC_SB_DECAL"); sb_decal = e ? atoi(e) : -1; }
     if (type == 'S' && one_shot && nwin >= 190 && sb_decal >= 0) marge = sb_decal;
@@ -712,8 +704,8 @@ static void deposer(uint32_t fn)
     }
 }
 
-/* calypso_bsp_sb_retenter(): an SCH deposited before the SB window is armed
- * is delivered again in the following one-shot window, at most one tick later. */
+/* calypso_bsp_sb_retenter(): an SCH deposited before the SB window is armed is delivered again in
+ * the following one-shot window, at most one tick later. */
 static void sb_retenter(uint32_t tick)
 {
     static int16_t iq[2 * 512];
@@ -751,8 +743,8 @@ void banc_trame(void)
     g_c54x_exe_fn = fn;
     banc_stats.trames++;
 
-    /* phase A: frame IT (if the ARM closed a scenario), the ROM reads the W
-     * page and arms its RX window */
+    /* phase A: frame IT (if the ARM closed a scenario), the ROM reads the W page and arms its RX
+     * window */
     reveil();
     if (g_irq_armee && (d->imr & (1u << C54X_IT_TPU_FRAME_BIT))) {
         c54x_interrupt_ex(d, C54X_IT_TPU_FRAME_VEC, C54X_IT_TPU_FRAME_BIT);
@@ -829,8 +821,8 @@ void banc_ul_capturer(uint32_t fn)
     for (int i = 0; i < 8; i++) u->raw[i] = m[0x3f8a + i];
     u->rang = (u->mode == 3 && p >= 0x4280 && p < 0x42a0 && (p - 0x4280) % 8 == 0) ? (int)(((p - 0x4280) / 8 + 3) & 3) : -1;
     for (int i = 0; i < 116; i++) {
-        /* 57 data, hl, hu, 57 data; hl/hu = the 2 LOW bits of word 7 (k = 126, 127), like
-         * pont.c tx_rom_publier. */
+        /* 57 data, hl, hu, 57 data; hl/hu = the 2 LOW bits of word 7 (k = 126, 127), like pont.c
+         * tx_rom_publier. */
         int k = i < 57 ? i : (i < 59 ? 126 + (i - 57) : i - 2);
         u->bits[i] = (m[0x3f8a + k / 16] >> (15 - k % 16)) & 1;
         u->flux[i] = (m[0x3f9b + k / 16] >> (15 - k % 16)) & 1;

@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 Bastien Baranoff */
 /*
@@ -17,10 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "l1-rom.h"
-
-/* ------------------------------------------------------------------ */
-/* 1. Fixed-point primitives (C54x semantics: OVM=1, SXM=1, FRCT=1)    */
-/* ------------------------------------------------------------------ */
 
 static inline int16_t q_sat16(int32_t x)
 {
@@ -55,10 +55,6 @@ int16_t q_round(int32_t x)
 {
 	return (int16_t)(q_sat32((int64_t)x + 0x8000) >> 16);
 }
-
-/* ------------------------------------------------------------------ */
-/* 2. Selector: rom | c | shadow, per task                            */
-/* ------------------------------------------------------------------ */
 
 static enum l1_impl impl[L1_TASK__COUNT];	/* all L1_IMPL_ROM by default */
 
@@ -107,24 +103,14 @@ void l1rom_config_from_env(void)
 	}
 }
 
-/* ------------------------------------------------------------------ */
-/* 3. RACH task (GSM 05.03 par. 4.6, GSM 05.02 par. 5.2.7)            */
-/* ------------------------------------------------------------------ */
-
-/* Extended tail bits then sync sequence, GSM 05.02 par. 5.2.7 */
+/* Extended tail bits then sync sequence, GSM 05.02 par. */
 static const uint8_t rach_ext_tail[8] = { 0,0,1,1,1,0,1,0 };
 static const uint8_t rach_sync[41] = {
 	0,1,0,0,1,0,1,1, 0,1,1,1,1,1,1,1, 1,0,0,1,1,0,0,1,
 	1,0,1,0,1,0,1,0, 0,0,1,1,1,1,0,0, 0,
 };
 
-/*
- * Channel coding: 8 info bits -> 36 coded bits.
- *  - 6 parity bits, g(D) = D^6 + D^5 + D^3 + D^2 + D + 1, remainder = all ones
- *  - parity XOR BSIC (b(0) = MSB)
- *  - 4 tail bits
- *  - rate 1/2 convolutional: G0 = 1 + D^3 + D^4, G1 = 1 + D + D^3 + D^4
- */
+/* Channel coding: 8 info bits -> 36 coded bits. */
 void l1_rach_encode(uint8_t coded[L1_RACH_CODED_BITS], uint8_t ra, uint8_t bsic)
 {
 	uint8_t u[18];
@@ -177,19 +163,8 @@ static void task_rach(struct l1rom *l1)
 		l1->tx_burst(l1->priv, L1_TASK_RACH, burst, L1_RACH_BURST_BITS);
 }
 
-/* ------------------------------------------------------------------ */
-/* 3a. Uplink SDCCH and SACCH (GSM 05.03 par. 4.1, GSM 05.02 5.2.3)   */
-/* ------------------------------------------------------------------ */
+/* 3a. */
 
-/*
- * Channel coding of a 184-bit block -> 456 bits:
- *  - Fire code, g(D) = (D^23 + 1)(D^17 + D^3 + 1) = D^40 + D^26 + D^23 + D^17 + D^3 + 1,
- *    40 parity bits, inverted remainder (par. 4.1.2)
- *  - 4 zero tail bits
- *  - rate 1/2 convolutional: G0 = 1 + D^3 + D^4, G1 = 1 + D + D^3 + D^4 (par. 4.1.3)
- * The bits of the L2 block are taken byte by byte, LSB first: d(k) = bit k%8 of byte
- * k/8.
- */
 void l1_xcch_encode(uint8_t coded[L1_XCCH_CODED_BITS], const uint8_t l2[23])
 {
 	uint8_t u[228];
@@ -218,11 +193,7 @@ void l1_xcch_encode(uint8_t coded[L1_XCCH_CODED_BITS], const uint8_t l2[23])
 #undef U
 }
 
-/*
- * Burst b (0..3) of the block: block diagonal interleaving (par. 4.1.4),
- * c(k) goes to burst k mod 4, position j = 2((49k) mod 57) + ((k mod 8) div 4);
- * then 57 bits, the two stealing flags at 1 (par. 4.1.5), 57 bits.
- */
+/* Burst b (0..3) of the block: block diagonal interleaving (par. */
 void l1_xcch_burst(uint8_t burst[L1_NB_BITS], const uint8_t coded[L1_XCCH_CODED_BITS], int b)
 {
 	uint8_t e[114];
@@ -237,7 +208,6 @@ void l1_xcch_burst(uint8_t burst[L1_NB_BITS], const uint8_t coded[L1_XCCH_CODED_
 	memcpy(burst + 59, e + 57, 57);
 }
 
-/* Returns 1 if the task is done here, 0 if it is left to the ROM (ciphering, not written in C). */
 static int task_dcch_ul(struct l1rom *l1, int burst_id)
 {
 	uint8_t burst[L1_NB_BITS];
@@ -245,8 +215,8 @@ static int task_dcch_ul(struct l1rom *l1, int burst_id)
 	if (l1->api[L1_API_NDB + L1_NDB_D_A5MODE] != 0)
 		return 0;			/* A5: not in l1rom */
 	if (burst_id == 0) {
-		/* ARM-side contract (prim_tx_nb.c): a_cu = 3 header words then the 23 bytes,
-		 * two per word, the first in the low byte (dsp_memcpy_to_api, be = 0) */
+		/* ARM-side contract (prim_tx_nb.c): a_cu = 3 header words then the 23 bytes, two per word, the
+		 * first in the low byte (dsp_memcpy_to_api, be = 0) */
 		const uint16_t *cu = &l1->api[L1_API_NDB + L1_NDB_A_CU + 3];
 		uint8_t l2[23];
 		int i;
@@ -264,18 +234,7 @@ static int task_dcch_ul(struct l1rom *l1, int burst_id)
 	return 1;
 }
 
-/* ------------------------------------------------------------------ */
-/* 4. Dispatcher: called at each frame interrupt                     */
-/* ------------------------------------------------------------------ */
-
-/*
- * Reads the current write page (MCU -> DSP), runs in C the tasks whose
- * selector is not "rom".
- *
- * Returns the mask of the tasks the ROM must NOT run (impl = c).
- * In shadow mode the ROM runs too: the caller compares its output with
- * what tx_burst received.
- */
+/* Reads the current write page (MCU -> DSP), runs in C the tasks whose selector is not "rom". */
 uint32_t l1rom_frame(struct l1rom *l1, int w_page)
 {
 	const uint16_t *db = &l1->api[w_page ? L1_API_W_PAGE_1 : L1_API_W_PAGE_0];

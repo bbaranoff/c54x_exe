@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
 /* tsp_tx.c - see tsp_tx.h. */
 #include <string.h>
 #include "tsp_tx.h"
 
-/* DROM 0xa0c9..0xa0d8: the 8 training sequences of the normal bursts (26 bits, 2 words each), as
- * the ROM copies them into its transmitter (0x85d6: 0xa0c9 + 2 * tsc). */
 static const char *const TSC_ROM[8] = {
     "00100101110000100010010111", "00101101110111100010110111", "01000011101110100100001110",
     "01000111101101000100011110", "00011010111001000001101011", "01001110101100000100111010",
@@ -12,8 +15,6 @@ static const char *const TSC_ROM[8] = {
 };
 /* DROM 0xa0d9..0xa0db: the synchronisation sequence of the access burst (41 bits, 05.02 5.2.7). */
 static const char SYNC_RACH[] = "01001011011111111001100110101010001111000";
-/* 05.02 5.2.5: extended training sequence of the synchronisation burst (64 bits, at offset 42 of
- * the burst); 5.2.6: the whole dummy burst (148 bits, tail bits included). */
 static const char SYNC_SB[] = "1011100101100010000001000000111100101101010001010111011000011011";
 static const char DUMMY_BURST[] = "0001111101101110110000010100100111000001001000100000001111100011100010111000101110001010111010010100011001100111001111010011111000100101111101010000";
 
@@ -40,7 +41,6 @@ bool tsp_tx_lire(const uint16_t *data, struct tsp_tx_burst *b, bool *nouveau)
         *nouveau = memcmp(w, prec, sizeof prec) != 0;
         memcpy(prec, w, sizeof prec);
         b->tsc = -1; b->type = TSP_TX_INCONNU; b->offset = -1;
-        /* access burst: [8 guard][8 extended tail][41 sync]... -> sync at 16, burst at 8 */
         if (motif_a(b->flux, 16, SYNC_RACH, 41)) { b->type = TSP_TX_RACH; b->offset = 8; }
         else {
             /* normal burst: 3 tail, 57, hl, 26 TSC, hu, 57, 3 -> TSC at offset + 61 */

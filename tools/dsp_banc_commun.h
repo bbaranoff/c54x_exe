@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * dsp_banc_commun.h - run the Calypso DSP (TI mask-ROM) the way the osmocom-bb
  * ARM does, without QEMU and without the ARM. Common module, reusable by the
  * offline benches (tools/dsp_tester.c is its first client).
@@ -115,19 +120,12 @@ void banc_mframe_ajouter(const struct tdma_sched_item *set, uint16_t modulo,
 void banc_mframe_vider(void);
 
 /* ---- the downlink radio channel ------------------------------------------- */
-/* The burst the radio receives at frame fn (the followed timeslot: TS0 outside
- * dedicated mode, the dedicated channel's timeslot on its frames, like
- * bsp_ts0_livrer). Returns the type: 'F' FCCH, 'S' SCH, 'N' normal burst,
- * 'D' dummy, 0 = nothing (silence). amp: amplitude (default 30000 if 0). */
 typedef char (*banc_source_fn)(uint32_t fn, uint8_t bits[148], int *amp);
 extern banc_source_fn banc_source;
-/* Bits of the other timeslot tn (1..7) in continuous DMA (FB search); NULL =
- * dummy burst (C0 carrier). */
+/* Bits of the other timeslot tn (1..7) in continuous DMA (FB search); NULL = dummy burst (C0
+ * carrier). */
 extern const uint8_t *(*banc_source_autre)(uint32_t fn, unsigned tn);
 
-/* Synthetic TS0 cell, combined CCCH + SDCCH/4 (45.002 table 3):
- * FCCH 0/10/20/30/40, SCH 1/11/21/31/41 (BSIC banc_bsic), the rest: the
- * content returned by banc_cellule_nb (23-byte xCCH block, NULL = dummy). */
 extern uint8_t banc_bsic;
 typedef const uint8_t *(*banc_cellule_nb_fn)(uint32_t fn0, int bloc_p51);
 extern banc_cellule_nb_fn banc_cellule_nb;
@@ -142,19 +140,10 @@ void banc_burst_sch(uint32_t fn, uint8_t bsic, uint8_t bits[148]);
 void banc_sb_info(uint32_t fn, uint8_t bsic, uint8_t sb_info[4]);
 
 /* ---- one TDMA frame ------------------------------------------------------ */
-/* Hooks: banc_crochet_l1s is called by l1_sync() of every frame, after the
- * scheduler items have run and before the page switch (ARM-side test logic);
- * if it returns TDMA_IFLG_DSP, the DSP scenario is closed as for a
- * SCHED_ITEM_DT item. banc_crochet_fin: at the end of the frame (outputs). */
 extern int (*banc_crochet_l1s)(uint32_t fn);
 extern void (*banc_crochet_fin)(uint32_t fn);
 /* banc_crochet_phase_a: after phase A (frame ISR, RX window armed), before l1_sync and the burst. */
 extern void (*banc_crochet_phase_a)(uint32_t fn);
-/* Tests only: Gaussian noise of standard deviation banc_bruit_sigma (per I/Q component, amplitude
- * 30000) added to the normal bursts of the cell, and the I/Q of each normal burst as delivered to
- * the DSP (after the noise), sample k = bit k of the 148-bit burst. */
-/* Optional cycle count (--cycles): one line per frame "test,fn,cycles,instructions" in
- * banc_cycles_f (line-buffered, opened in append mode before the forks). */
 extern FILE *banc_cycles_f;
 extern const char *banc_cycles_nom;
 extern double banc_bruit_sigma;
@@ -176,21 +165,9 @@ struct banc_stats {
 extern struct banc_stats banc_stats;
 
 /* ---- uplink bursts sent by the ROM --------------------------------------- */
-/* On every transmit frame the ROM copies the current burst (116 bits: 57,
- * hl, hu, 57 -> libosmocoding order) into data[0x3f8a..0x3f91] and advances
- * data[0x3d9b] (pont.c tx_rom_publier). flux = uplink A5 stream data[0x3f9b..]. */
-/* One burst serialised by the ROM in data[0x3f8a..0x3f91] (serialiser PROM0 0x8900): xCCH ring
- * (pointer 0x3d9b, mode 0x3fac = 3), TCH (0x3d91, mode 0), mode 1 (0x3d93/0x3d95), RACH
- * (0x3d97/0x3d99, mode 2). rang: rank of the burst in the xCCH block (0..3), -1 otherwise;
- * raw: the 8 words as they are. */
 struct banc_ul_burst { uint32_t fn; int rang; int mode; uint16_t ptr; uint16_t raw[8]; uint8_t bits[116]; uint8_t flux[116]; };
 #define BANC_UL_MAX 512
 extern struct banc_ul_burst banc_ul[BANC_UL_MAX];
-/* The FINAL uplink burst as the ROM hands it to the ABB's BSP: 16 BULDATA words (10 data bits
- * in [15:6], register BULDATA1 = 3 in [5:1]) written by the transmitter PROM0 0x8605 into the TSP
- * script (data[0x3cbb..], right after the word TOGBR2 = 0x1c0a and a power word). 160 bits =
- * guard/extended tail + 148-bit burst + guard. Captured on every frame where these 16 words
- * change. */
 struct banc_tsp_burst { uint32_t fn; uint16_t mots[16]; };
 extern struct banc_tsp_burst banc_tsp[BANC_UL_MAX];
 extern int banc_n_tsp;

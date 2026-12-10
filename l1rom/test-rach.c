@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 Bastien Baranoff */
 /* Compares l1_rach_encode with libosmocoding on the 256 x 64 cases (RA x BSIC). */

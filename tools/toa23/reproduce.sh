@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # reproduce.sh: reproduces the "magic 23" evidence of proof_toa_23.md and writes it to toa.log.
-#
-#   tools/toa23/reproduce.sh [WORKDIR]      (default WORKDIR: tools/toa23/work)
-#
+# tools/toa23/reproduce.sh [WORKDIR] (default WORKDIR: tools/toa23/work)
 # Idempotent: downloads, the binutils build and the osmocom-bb clone are reused when present.
 # Needs: bash, curl, ca-certificates, python3, build-essential (gcc, make, libc6-dev), bzip2, git.
-# Sources, all public and fetched here: the FreeCalypso dump of the TI DSP ROM 3606 (not
 # redistributed by this repository), GNU binutils 2.21.1, osmocom-bb, two baseband-devel posts.
 # Exit status 0 only if every check below holds.
 set -u -o pipefail
@@ -36,7 +36,6 @@ say "# magic 23 reproduction — $(date -u +%Y-%m-%dT%H:%MZ) — $(uname -srm)"
 say "# workdir: $WORK"
 say ""
 
-# ---------------------------------------------------------------- 1. ROM
 say "## 1. ROM dump -> PROM0.bin"
 fetch "$DUMP_URL" dsp-rom-3606-dump.txt
 run sha256sum dsp-rom-3606-dump.txt
@@ -81,7 +80,6 @@ open("results.txt", "a").write("ets=%d/64\n" % n)
 E
 say ""
 
-# ---------------------------------------------------------- 2. disassembler
 say "## 2. objdump tic54x (binutils 2.21.1)"
 OBJDUMP=build-tic54x/binutils/objdump
 if [ ! -x "$OBJDUMP" ]; then
@@ -116,7 +114,6 @@ say "### DMA programming routine: 0xa5cd-0xa5f6"
 awk '/^ *a5cd:/,/^ *a5f6:/' PROM0.dis | tee -a "$LOG"
 say ""
 
-# ---------------------------------------------------------------- 3. git
 say "## 3. layer1 source and git history, at $OBB_REV"
 [ -d osmocom-bb/.git ] || run git clone -q "$OBB_URL" osmocom-bb
 git -C osmocom-bb cat-file -e "$OBB_REV^{commit}" 2>/dev/null || run git -C osmocom-bb fetch -q origin
@@ -141,7 +138,6 @@ grep -qE 'define L1_SB_MARGIN_Q[[:space:]]+\(23 \* 4\)' <<< "$TPU" && res fw_sb 
 grep -qE 'define L1_NB_MARGIN_Q[[:space:]]+\(3 \* 4\)' <<< "$TPU" && res fw_nb ok || res fw_nb bad
 say ""
 
-# ---------------------------------------------------------------- 4. hardware logs
 say "## 4. hardware logs, parsed from the list archives"
 say "[1] $HW1"
 say "[2] $HW2"

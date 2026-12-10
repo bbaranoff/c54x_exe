@@ -1,32 +1,25 @@
 #!/bin/bash
-# =============================================================================
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # scripts/calypso-mode.sh - who owns the Calypso (QEMU + TI ROM): voice or data.
-# =============================================================================
-#
 # The Calypso layer 1 (osmocon, /tmp/osmocom_l2) accepts only one layer 2
-# client. Two clients steal it from each other: each resets it (RESET FULL),
+# client.
 # the mobile loses the network (« No service ») and the modem does not attach.
-#
-#   voix   the osmocom-bb `mobile` (MS#1, VTY 4247): calls, SMS, USSD.
-#   data   the osmocom-bb GPRS `modem` (IMSI of the mobile, 001010001000001):
-#          GPRS attach, PDP context, tun_modem in the msgprs netns. The mobile
-#          is stopped.
-#
-# Switching data -> voice restarts the mobile exactly as c54x_exe/run.sh had
+# voix the osmocom-bb `mobile` (MS#1, VTY 4247): calls, SMS, USSD.
+# data the osmocom-bb GPRS `modem` (IMSI of the mobile, 001010001000001):
+# GPRS attach, PDP context, tun_modem in the msgprs netns.
+# is stopped.
 # started it (command line, directory and log read from /proc before stopping
-# it). Called by tools/osmo-phonesim-banc.py: ATD*99 from the phone -> data;
-# call or SMS -> voice (a class B 2G: no data during voice). An incoming call
+# it).
+# call or SMS -> voice (a class B 2G: no data during voice).
 # cannot arrive in data mode: the mobile is not there to be paged.
-#
 # Usage: calypso-mode.sh data|voix|etat [--wait]
-#   --wait   data: wait for the tun_modem address (PDP active, 240 s max)
-#            voix: wait for the mobile in normal service (120 s max)
-# State: /run/osmo-banc/calypso-mode (voix|data), mobile command line:
-#        /run/osmo-banc/calypso-mobile.{cmd,cwd,log}
-# -----------------------------------------------------------------------------
+# --wait data: wait for the tun_modem address (PDP active, 240 s max)
+# voix: wait for the mobile in normal service (120 s max)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# [2026-12-06] the GPRS templates are in the operator repository
+# the GPRS templates are in the operator repository
 OPERATOR_ROOT="${OPERATOR_ROOT:-$(d="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)/operator"; [ -d "$d/configs" ] && echo "$d" || echo "${GSM_ROOT:-/opt/GSM}/operator")}"
 ETC="${OSMOCOM_CFG:-/etc/osmocom}"
 SOCK="${CALYPSO_L2_SOCK:-/tmp/osmocom_l2}"
@@ -72,7 +65,7 @@ vers_data() {
         readlink "/proc/$p/cwd" > "$ETAT/calypso-mobile.cwd"
         readlink "/proc/$p/fd/1" > "$ETAT/calypso-mobile.log" 2>/dev/null || true
         # SIGTERM is not enough: the mobile attempts a clean IMSI detach, which
-        # it does not complete on a contended layer 1. 3 s, then SIGKILL.
+        # it does not complete on a contended layer 1.
         kill "$p" 2>/dev/null
         local w; for w in 1 2 3 4 5 6; do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done
         kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null && log "mobile $p : SIGTERM ignore, SIGKILL"
@@ -113,7 +106,6 @@ vers_voix() {
         jrn="$(cat "$ETAT/calypso-mobile.log" 2>/dev/null)"
         case "$jrn" in /*) ;; *) jrn=/tmp/c54x-pont/mobile.log ;; esac
         # As c54x_exe/run.sh (step 4): chain priority, line-buffered output.
-        # [2026-11-25] In banc.slice, where the bench put it: a plain taskset
         # 0-15 from a shell of system.slice / a terminal fails (cpuset of the
         # isolation, « Invalid argument ») and the mobile never came back.
         systemctl reset-failed osmo-mobile-100101 >/dev/null 2>&1 || true
@@ -137,9 +129,8 @@ vers_voix() {
 
 ACTION="${1:-etat}"; ATTENDRE=0
 [ "${2:-}" = "--wait" ] && ATTENDRE=1
-# No layer 1, no switch: with the bench stopped (or not in DSP mode), a
 # restarted mobile or modem would die at once (« Failed to create unix domain
-# socket /tmp/osmocom_l2 »). Say so instead of starting for nothing.
+# socket /tmp/osmocom_l2 »).
 if [ "$ACTION" = data ] || [ "$ACTION" = voix ]; then
     if [ ! -S "$SOCK" ]; then
         log "pas de couche 1 ($SOCK absent) : le banc DSP ne tourne pas - systemctl start osmo-banc, puis relancer"

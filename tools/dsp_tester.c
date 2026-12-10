@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * dsp_tester.c - function tester for the Calypso DSP (TI 3606 mask-ROM).
  *
  * Without QEMU or ARM: the tester PLAYS the osmocom-bb ARM (tools/dsp_banc_commun.c:
@@ -56,7 +61,7 @@ enum { V_PASS = 0, V_FAIL = 1, V_NONIMPL = 2 };
 static const char *NOMV[] = { "PASS", "FAIL", "NON-IMPL" };
 static char g_detail[8192];
 static size_t g_dl;
-static int g_v;                      /* -v */
+static int g_v;
 static int g_trace;                  /* --trace N: trace level of the core (src/verbosite.c) */
 static void det(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void det(const char *fmt, ...)
@@ -82,8 +87,8 @@ static int g_boot_rc;
 /* ---- helpers -------------------------------------------------------------- */
 static uint32_t g_alea = 0x1234567u;
 static uint8_t alea8(void) { g_alea = g_alea * 1103515245u + 12345u; return (uint8_t)(g_alea >> 16); }
-/* 23-byte L2 block determined by a seed: unique content per block, so that
- * a stale a_cd cannot pass for a good decode. */
+/* 23-byte L2 block determined by a seed: unique content per block, so that a stale a_cd cannot pass
+ * for a good decode. */
 static void l2_bloc(uint32_t graine, uint8_t l2[23])
 {
     uint32_t s = graine * 2654435761u + 0x9e3779b9u;
@@ -118,9 +123,7 @@ static const uint8_t *cellule_nb_alea(uint32_t fn0, int p51)
     return l2;
 }
 
-/* ===================================================================== */
-/*  boot / idle / checksum                                                */
-/* ===================================================================== */
+/* boot / idle / checksum */
 static int t_boot(void)
 {
     det("chargeur : BL_STATUS=%u apres %ld insn ; demarrage 0x7000 -> IDLE en %ld insn ; version API %04x %04x",
@@ -133,9 +136,6 @@ static int t_boot(void)
 static int scenario_vide(uint32_t fn) { (void)fn; return TDMA_IFLG_DSP; }
 static int t_idle(void)
 {
-    /* The ARM closes an empty scenario on every frame (W page zeroed by
-     * l1_sync, no task): the ROM gets the frame IT, reads an empty page and
-     * must return to IDLE, without error. */
     banc_source = banc_cellule;
     banc_crochet_l1s = scenario_vide;
     uint32_t i0 = banc_dsp->insn_count;
@@ -160,8 +160,8 @@ static int chk_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
 static const struct tdma_sched_item chk_set[] = { SCHED_ITEM_DT(chk_cmd, 0, 0, 0), SCHED_END_FRAME(), SCHED_END_SET() };
 static int t_checksum(void)
 {
-    /* calypso/dsp.c dsp_checksum_task(): d_task_md = CHECKSUM_DSP_TASK (33),
-     * then a_pm[0] = code version, a_pm[1] = sum, API 0x08DB = patch. */
+    /* calypso/dsp.c dsp_checksum_task(): d_task_md = CHECKSUM_DSP_TASK (33), then a_pm[0] = code
+     * version, a_pm[1] = sum, API 0x08DB = patch. */
     T_DB_DSP_TO_MCU *r0 = (T_DB_DSP_TO_MCU *)&banc_api[0x28], *r1 = (T_DB_DSP_TO_MCU *)&banc_api[0x3C];
     banc_source = banc_cellule;
     tdma_schedule_set(1, chk_set, 0);
@@ -180,9 +180,7 @@ static int t_checksum(void)
     return V_PASS;
 }
 
-/* ===================================================================== */
-/*  FB / SB (layer1/prim_fbsb.c)                                          */
-/* ===================================================================== */
+/* FB / SB (layer1/prim_fbsb.c) */
 static struct { int det, attempt, mode; uint32_t fn_resp; int16_t toa, pm, angle, snr; int freq; } g_fb;
 static uint32_t g_fb_cmd_fn;
 static int fbdet_cmd(uint8_t p1, uint8_t p2, uint16_t fb_mode)
@@ -226,11 +224,7 @@ static const struct tdma_sched_item fb_sched_set[] = {
     SCHED_END_SET()
 };
 
-/* One FB search in mode `mode`, command posted at the next l1_sync.
- * Returns the FCCH frame the firmware derives from it (fn_offset of
- * prim_fbsb.c, with the rounding synchronize_tdma() does through the qbits),
- * -1 if nothing; *residu = TOA offset from the nominal position
- * (23 + n x 1250), in symbols. */
+/* One FB search in mode `mode`, command posted at the next l1_sync. */
 static long une_fb(int mode, uint32_t *debut, int *residu)
 {
     memset(&g_fb, 0, sizeof g_fb);
@@ -275,16 +269,13 @@ static int t_fb_mode(int mode, int16_t dac, int hz_attendu, const char *quoi)
 }
 static int t_fb0(void) { return t_fb_mode(0, -700, 0, "FB mode 0 (acquisition)"); }
 static int t_fb1(void) { return t_fb_mode(1, -700, 0, "FB mode 1 (poursuite)"); }
-/* calypso_twl3025.c: (dac + 700) x 287 / (2^15/947) Hz, ~8.29 Hz/LSB. The VCXO
- * pulls by +60 LSB: the received carrier appears at -497 Hz, so the firmware
- * loop (afc_correct: dac += norm x err / slope) brings it back towards -700. */
+/* calypso_twl3025.c: (dac + 700) x 287 / (2^15/947) Hz, ~8.29 Hz/LSB. */
 static int t_fb_afc(void)
 {
     int hz = (int)lrint(-60.0 * 287.0 / (32768.0 / 947.0));
     return t_fb_mode(0, -700 + 60, hz, "FB mode 0, VCXO +60 LSB (d_afc -640)");
 }
 
-/* SB */
 static struct { int fait, crc_ok; uint32_t sb; int16_t toa, pm, angle, snr; uint32_t fn_resp; uint16_t a0; } g_sb[3];
 static int sbdet_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
 {
@@ -330,8 +321,8 @@ static uint8_t decode_sb(uint32_t sb, uint32_t *fn)
 
 static int t_sb(void)
 {
-    /* The SB command targets each SCH frame directly (p51 = 1, 11, .., 41):
-     * the 1st command of sb_sched_set has next_time = SCH frame. */
+    /* The SB command targets each SCH frame directly (p51 = 1, 11, .., 41): the 1st command of
+     * sb_sched_set has next_time = SCH frame. */
     banc_source = banc_cellule;
     int n = 0, ok = 0, crc_faux = 0, faux = 0, rate = 0, fen = 0;
     char ligne[400];
@@ -388,15 +379,10 @@ static int t_fbsb(void)
     int toa = g_fb.toa - 23;
     int ntdma = toa < 0 ? -1 : toa / BITS_PER_TDMA;
     int fn_offset = (int)g_fb.fn_resp - g_fb.attempt + ntdma;
-    /* we are past the response frame: the set starts at the next l1_sync */
     int delay = fn_offset + 11 - (int)banc_fn() - 1;
     if (delay < 0) delay = 0;
     uint32_t s_vise = (uint32_t)(fn_offset + 11);
-    /* The SCH the window can catch: the cell's first SCH frame from s_vise on. With the FB TOA
-     * the ROM reports here (8755 = 7 x 1250 + 5, 18 symbols before the nominal 23, the same value
-     * as on the live bench) the firmware's truncating toa / 1250 lands s_vise on the FCCH frame
-     * before the SCH; the firmware does not compare with s_vise, it takes the clock the SB
-     * carries. Expected: the cell's clock at that SCH. */
+    /* The SCH the window can catch: the cell's first SCH frame from s_vise on. */
     uint32_t s_cell = s_vise;
     while (!((s_cell % 51) % 10 == 1 && (s_cell % 51) <= 41)) s_cell++;
     memset(g_sb, 0, sizeof g_sb);
@@ -407,27 +393,13 @@ static int t_fbsb(void)
         uint32_t fn_dec; uint8_t bsic = decode_sb(g_sb[a].sb, &fn_dec);
         det("SB essai %d : CRC ok BSIC=%u fn=%u (vise %u, SCH de la cellule %u) TOA=%d\n", a, bsic, fn_dec, s_vise, s_cell, g_sb[a].toa);
         if (bsic == banc_bsic && fn_dec == s_cell) {
-            /* THE TOA OF THE SB, AS THE FIRMWARE USES IT (prim_fbsb.c l1s_sbdet_resp): toa -= 23,
-             * qbits = toa * 4; qbits < 0 adds a frame to fn_offset (> QBITS_PER_TDMA removes one)
-             * and synchronize_tdma() moves the TPU by almost a whole frame. Measured on the bench
-             * (2026-12-10): the free ROM gave 21 where the TI ROM gives 23 for the same SCH, the
-             * firmware answered qbits=4992 and its clock ran one frame ahead of the BTS: every
-             * normal burst of a block got the frame before (b0 the SCH), FIRE KO on every BCCH. */
             int q = (g_sb[a].toa - 23) * 4, saut = q < 0 ? 1 : q > 5000 ? -1 : 0;   /* QBITS_PER_TDMA */
             if (saut) {
                 det("acquisition : TOA du SB %d -> qbits %d, le firmware decale son horloge de %+d trame", g_sb[a].toa, q, saut);
                 return V_FAIL;
             }
-            /* THE FRAME THE RESULT IS READ IN. On the first successful attempt the firmware sets
-             * current_time = SCH fn + SB2_LATENCY (2), whatever the attempt: the result must
-             * become readable exactly 2 frames after the SCH. One frame early and the ARM clock
-             * runs one frame ahead of the cell (measured on the bench 2026-12-10 with the free ROM:
-             * the window of burst 0 of every BCCH block got the SCH). */
             /* a_sch[0] OF A DECODED SCH: B_BLUD (bit 15) set, as the TI ROM writes it (8000h; 8100h
-             * with a CRC error). The bench reads this word to realign its stream after the SCH it
-             * plays ahead in the window of attempt 1 (calypso_bsp.c sc_rom_a_decode); without
-             * B_BLUD it counted a failure, did not realign, and the firmware clock stayed one frame
-             * ahead of the BTS (bench, free ROM, 2026-12-10). */
+             * with a CRC error). */
             if (g_sb[a].a0 != 0x8000) {
                 det("acquisition : a_sch[0]=%04x pour un SCH decode (ROM TI : 8000, B_BLUD)", g_sb[a].a0);
                 return V_FAIL;
@@ -446,9 +418,7 @@ static int t_fbsb(void)
     return V_FAIL;
 }
 
-/* ===================================================================== */
-/*  downlink NB (layer1/prim_rx_nb.c)                                      */
-/* ===================================================================== */
+/* downlink NB (layer1/prim_rx_nb.c) */
 static struct { int n_blocs, ok, fire, faux, vide, mauvais_id, err_tot; uint16_t tache; uint8_t chan_type;
                 uint32_t blocs_fn[64]; int toa[4], snr[4]; char premier_ko[400]; } g_nb;
 static uint8_t g_nb_l2_attendu[23];
@@ -504,8 +474,8 @@ static const struct tdma_sched_item nb_sched_set[] = {
 };
 static const uint8_t *nb_l2_cellule(uint32_t fn0) { return cellule_nb_alea(fn0, (int)(fn0 % 51)); }
 
-/* Read n xCCH blocks of the cell at position p51 (2 = BCCH, 6 = CCCH,
- * 22 = SDCCH/4 n0, 42 = SACCH/4 ...) with task `tache`. */
+/* Read n xCCH blocks of the cell at position p51 (2 = BCCH, 6 = CCCH, 22 = SDCCH/4 n0, 42 = SACCH/4
+ * ...) with task `tache`. */
 static int nb_lecture(uint16_t tache, uint8_t chan_type, int p51, int modulo, int n_blocs, const char *quoi)
 {
     memset(&g_nb, 0, sizeof g_nb);
@@ -526,17 +496,12 @@ static int nb_lecture(uint16_t tache, uint8_t chan_type, int p51, int modulo, in
     return (g_nb.ok == g_nb.n_blocs && g_nb.n_blocs >= n_blocs) ? V_PASS : V_FAIL;
 }
 static int t_nb_bcch(void) { return nb_lecture(ALLC_DSP_TASK, SDCCH_4, 2, 51, 8, "BCCH norm. (ALLC, comme osmocom-bb)"); }
-/* DMA IT WITHOUT A TRANSFER, measured on the bench (BCCH, free ROM): in the frames of bursts 0 and 3
- * the DSP took a DMA interrupt (vector 30, IFR bit 14) after arming its NB window and BEFORE the
- * burst was deposited -- DMA2_CTRL read back 00A1h, ENABLE still 1. The ROM processed the other
- * page, stale since an FB window, and then the real burst found no window: 60 coded bits wrong per
- * block, no SI read. Here the same interrupt is raised after phase A of every frame. */
 static void it_dma_parasite(uint32_t fn)
 {
     (void)fn;
     if (!(banc_dsp->imr & (1u << 14))) return;
     c54x_interrupt_ex(banc_dsp, 30, 14);
-    banc_dsp->idle = false;                     /* taken now, as the bridge wakes the DSP on it */
+    banc_dsp->idle = false;
     for (int k = 0; k < 400 && !banc_dsp->idle && banc_dsp->running; k++) c54x_run(banc_dsp, 256);
 }
 static int t_nb_it(void)
@@ -547,14 +512,8 @@ static int t_nb_it(void)
     return v;
 }
 
-/* ===================================================================== */
-/*  downlink xCCH: ROM against libosmocoding, without then with noise      */
-/* ===================================================================== */
-/* The cell sends BCCH block k = vecteur(20000 + k) (k = fn0 / 51). The ROM decodes it (task 24,
- * nb_lecture). On the same noisy I/Q the host decodes too: ideal coherent receiver (phase and
- * timing known: bit = Re(s (-j)^(k+3)) < 0, checked at 0 errors on 7300 noise-free bits), soft
- * bits scaled to the amplitude, then gsm0503_xcch_decode. The host chain is a reference for the
- * decoder, not a realistic receiver: it knows what the ROM has to estimate. */
+/* downlink xCCH: ROM against libosmocoding, without then with noise */
+/* The cell sends BCCH block k = vecteur(20000 + k) (k = fn0 / 51). */
 static void vecteur(uint32_t k, uint8_t *o, int n);
 static uint8_t g_rx_l2[64][23];
 static const uint8_t *cellule_nb_vecteur(uint32_t fn0, int p51)
@@ -618,8 +577,7 @@ static int t_rx_xcch(void)
     if (g_nb.premier_ko[0]) det("\n1er echec ROM : %s", g_nb.premier_ko);
     return (v == V_PASS && g_hote.ok == g_hote.blocs && g_hote.blocs >= 199) ? V_PASS : V_FAIL;
 }
-/* Error rate against noise, no pass threshold: tests/vecteurs/rx-bruit.csv. sigma per I/Q
- * component at amplitude 30000: Es/N0 = 30000^2 / (2 sigma^2). */
+/* Error rate against noise, no pass threshold: tests/vecteurs/rx-bruit.csv. */
 static int t_rx_bruit(void)
 {
     const char *d = getenv("DSP_TESTER_VECTEURS");
@@ -642,9 +600,7 @@ static int t_rx_bruit(void)
     return V_PASS;
 }
 
-/* ===================================================================== */
-/*  uplink NB (layer1/prim_tx_nb.c)                                        */
-/* ===================================================================== */
+/* uplink NB (layer1/prim_tx_nb.c) */
 static struct { uint16_t tache; uint8_t l2[16][23]; uint32_t fn_cmd[16][4]; int n_blocs; int sacch; } g_tx;
 /* L2 content of block i of the run (NULL: l2_bloc of the frame) */
 static void (*g_tx_motif)(int i, uint8_t l2[23]);
@@ -684,8 +640,8 @@ static const struct tdma_sched_item nb_sched_set_ul[] = {
     SCHED_END_SET()
 };
 
-/* Compare the bursts sent (banc_ul) after each block command with
- * gsm0503_xcch_encode; a5: expected stream XORed (algo, Kc) at the burst's fn. */
+/* Compare the bursts sent (banc_ul) after each block command with gsm0503_xcch_encode; a5: expected
+ * stream XORed (algo, Kc) at the burst's fn. */
 static int ul_comparer_xcch(int a5_algo, const uint8_t *kc, const char *quoi)
 {
     int blocs_ok = 0, bursts_ok = 0, bursts_n = 0, manquants = 0;
@@ -776,24 +732,15 @@ static int ul_bloc(uint16_t tache, int p51, int modulo, int n_blocs, int a5, con
     return ul_comparer_xcch(a5, kc, quoi);
 }
 static int t_tx_sdcch(void) { return ul_bloc(DUL_DSP_TASK, 22 + 15, 51, 6, 0, NULL, "SDCCH/4 n0 montant (DUL, comme osmocom-bb)"); }
-/* Same block, A5/1-ciphered by the ROM: ul_comparer_xcch compares with the osmo_a5(kc, fn) stream
- * of the command's frame (next_time) and tells whether the ROM ciphered with the stream of another
- * frame (fn+-d): at which time the ROM ciphers the uplink (99-couverture.sh:137). */
 static int t_tx_sdcch_a5(void)
 {
     static const uint8_t kc[8] = { 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0 };
     return ul_bloc(DUL_DSP_TASK, 22 + 15, 51, 6, 1, kc, "SDCCH/4 n0 montant chiffre A5/1 (DUL)");
 }
 
-/* ===================================================================== */
-/*  uplink RACH (layer1/prim_rach.c)                                       */
-/* ===================================================================== */
-/* The firmware writes d_rach = (ra << 8) | (bsic << 2) in the NDB and d_task_ra = RACH_DSP_TASK (10)
- * in the W page (prim_rach.c l1s_tx_rach_cmd). The ROM codes the access burst (36 coded bits) in its
- * mode 2 TX ring (pointer 0x3d97), the serialiser 0x8900 copies it into data[0x3f8a] at the transmit
- * frame, and the transmitter 0x85a2 adds the sync sequence (DROM 0xa0d9, 41 bits) and the tail bits.
- * Here the 36 coded bits found in 0x3f8a are compared with gsm0503_rach_ext_encode(ra, bsic)
- * (bits 49..84 of the 148-bit burst). */
+/* uplink RACH (layer1/prim_rach.c) */
+/* The firmware writes d_rach = (ra << 8) | (bsic << 2) in the NDB and d_task_ra = RACH_DSP_TASK
+ * (10) in the W page (prim_rach.c l1s_tx_rach_cmd). */
 static struct { uint8_t ra, bsic; uint32_t fn_cmd; } g_rach;
 static int rach_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
 {
@@ -824,11 +771,9 @@ static int t_rach(void)
         n++;
         ubit_t cod[36];
         gsm0503_rach_ext_encode(cod, g_rach.ra, g_rach.bsic, false);
-        /* 1. the 36 coded bits in data[0x3f8a..0x3f8c] (the ROM's coder) */
         const uint16_t *m = banc_dsp->data;
         int d36 = 0;
         for (int k = 0; k < 36; k++) d36 += ((m[0x3f8a + k / 16] >> (15 - k % 16)) & 1) != cod[k];
-        /* 2. the final burst (TSP script, transmitter 0x8605): [8 guard][8 extended tail 00111010][41 sync][36][3 tail][guard] */
         char att[8 + 41 + 36 + 3 + 1]; int p = 0;
         memcpy(att, "00111010", 8); p = 8;
         memcpy(att + p, sync, 41); p += 41;
@@ -852,15 +797,7 @@ static int t_rach(void)
     return (ok36 == n && ok148 == n) ? V_PASS : V_FAIL;
 }
 
-/* ===================================================================== */
-/*  shadow vectors, fixed seed (tests/COUVERTURE.md, step 1)              */
-/* ===================================================================== */
-/* Vector k of a run: 0 all-zero, 1 all-one, 2 checkerboard 0x55, 3 checkerboard 0xaa, then
- * random with seed k (xorshift32, independent of g_alea so that adding a test does not move
- * the vectors of the others). */
 static uint32_t g_vec_base;
-/* DSP_TESTER_VECTEURS=<dir>: every vector (input, ROM output, libosmocoding reference) written
- * to <dir>/<test>.txt, recorded in the repository (tests/vecteurs). */
 static FILE *vec_fichier(const char *nom)
 {
     const char *d = getenv("DSP_TESTER_VECTEURS");
@@ -880,8 +817,7 @@ static void vecteur(uint32_t k, uint8_t *o, int n)
 }
 static void motif_vecteur(int i, uint8_t l2[23]) { vecteur(g_vec_base + (uint32_t)i, l2, 23); }
 
-/* RACH, every BSIC (0..63) with RA 00/ff/55/aa, then 64 seeded RA: 320 vectors. Same check as
- * t_rach, on the 36 coded bits in 0x3f8a (the ROM's coder). */
+/* RACH, every BSIC (0..63) with RA 00/ff/55/aa, then 64 seeded RA: 320 vectors. */
 static int t_rach_vecteurs(void)
 {
     banc_source = banc_cellule;
@@ -916,9 +852,8 @@ static int t_rach_vecteurs(void)
     return ok == n ? V_PASS : V_FAIL;
 }
 
-/* SDCCH/4 n0 uplink, 13 runs of 16 blocks = 208 vectors (motif_vecteur), the last run
- * across the end of the hyperframe. a5: Kc of run r = vecteur(5000 + r) (runs 0..3: Kc all-zero,
- * all-one, 0x55, 0xaa). */
+/* SDCCH/4 n0 uplink, 13 runs of 16 blocks = 208 vectors (motif_vecteur), the last run across the
+ * end of the hyperframe. */
 static int ul_vecteurs(int a5, const char *quoi)
 {
     int runs = 13, ok_runs = 0, blocs = 0, blocs_ok = 0;
@@ -958,7 +893,6 @@ static int ul_vecteurs(int a5, const char *quoi)
             }
         }
         blocs += g_tx.n_blocs;
-        /* ul_bloc counts the blocks; recount here for the total */
         ok_runs += v == V_PASS;
         if (v == V_PASS) blocs_ok += g_tx.n_blocs;
     }
@@ -970,19 +904,7 @@ static int ul_vecteurs(int a5, const char *quoi)
 static int t_tx_sdcch_vecteurs(void) { return ul_vecteurs(0, "SDCCH/4 montant, 208 vecteurs"); }
 static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc"); }
 
-/* ===================================================================== */
-/*  uplink TCH/F: speech FR, FACCH/F, SACCH/TF (layer1/prim_tch.c)         */
-/* ===================================================================== */
-/* The firmware's schedule (mframe_sched.c mf_tch_f_even: TCH on 0..11 mod 13, TCH_A on 12 mod
- * 26) and commands (l1s_tch_cmd, l1s_tch_a_cmd), TS0, A5 off. Blocks are loaded on the command
- * whose next frame is (fn % 13) % 4 == 3 (FACCH in a_fu, speech in a_du_1 with B_PLAY_UL), SACCH
- * in a_cu at fn % 104 == 12. Reference, as osmo-bts builds it: an 8-burst buffer shifted by 4
- * bursts per block, gsm0503_tch_fr_encode(buf, data, len, net_order = 1); the 4 bursts sent
- * until the next block are buf[0..3]. Speech goes in a_du in TI order (the firmware copies what
- * gapk produced, io-tch-format ti); the reference gets it converted to TS 101 318 FR as montant.c
- * does (ti_fr_to_canon then gsm_from_canon). Every ROM burst is compared at the end of its frame
- * (banc_crochet_fin), the first block of a run is not counted (its first half carries what came
- * before the run). */
+/* uplink TCH/F: speech FR, FACCH/F, SACCH/TF (layer1/prim_tch.c) */
 #include <osmocom/codec/codec.h>
 #define TCH_ATT_MAX 512
 static struct {
@@ -1009,8 +931,6 @@ static void ti_vers_fr(const uint8_t ti[33], uint8_t fr[33])
     fr[0] = (uint8_t)(0xd0 | (canon[0] >> 4));
     for (int i = 1; i < 33; i++) fr[i] = (uint8_t)((canon[i - 1] << 4) | (canon[i] >> 4));
 }
-/* gapk fmt_ti.c ti_efr_to_canon then fmt_rtp_efr.c (0xc + 244 bits): the TI buffer holds the
- * 244 EFR bits in gsm660_bitorder, without the repeated bits and the CRC */
 static void ti_vers_efr(const uint8_t ti[33], uint8_t efr[31])
 {
     uint8_t canon[31];
@@ -1056,9 +976,7 @@ static int tch_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
             g_tch.k++;
             goto suite;
         } else if (g_tch.trou && g_tch.k % 3 == 1) {
-            /* tx-tch-trou: the mobile has no frame for this block. l1s (prim_tch.c) then clears
-             * B_PLAY_UL and leaves a_du_1 without B_BLUD; the block on air must still be a speech
-             * codeword: the 06.10 silence frame (06.11 table 1, xmaxc = 0), in TI order */
+            /* tx-tch-trou: the mobile has no frame for this block. */
             static const uint8_t sil[34] = { 0x83,0x80,0x05,0xe1,0xe0,0x08,0x10,0x00,0xe2,0x00,0xb0,0xc5,
                 0x86,0x2c,0x31,0x61,0x9e,0x14,0xf3,0xa7,0x9d,0x3c,0xe8,0x1e,0x69,0xb4,0x29,0xe7,0x4f,0x3a,0x79,0xd3,0xce,0x00 };
             memcpy(v, sil, 33);
@@ -1194,8 +1112,6 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
     int trou = g_tch.trou, l1phy = g_tch.l1phy;
     memset(&g_tch, 0, sizeof g_tch);
     g_tch.trou = trou; g_tch.l1phy = l1phy;
-    /* l1s (prim_tch.c:101-111) lifts the vocoder mutes in l1phy mode (audio_mode microphone +
-     * loudspeaker) and sets them when the mobile carries the frames (gapk: TRAFFIC_REQ/IND) */
     if (l1phy) dsp_api.ndb->d_tch_mode &= ~(B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL);
     else dsp_api.ndb->d_tch_mode |= B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL;
     g_tch.mode = mode; g_tch.facch = facch; g_tch.parole = !facch; g_tch.n_blocs = n_blocs;
@@ -1227,18 +1143,7 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
     if (g_tch.premier_tsp[0]) det("\n1er ecart TSP : %s", g_tch.premier_tsp);
     return (g_tch.n && g_tch.ok == g_tch.n && g_tch.n_s && g_tch.ok_s == g_tch.n_s && g_tch.tsp_ok == g_tch.tsp_n) ? V_PASS : V_FAIL;
 }
-/* ===================================================================== */
-/*  downlink TCH/F in signalling: FACCH/F and SACCH/TF (layer1/prim_tch.c)  */
-/* ===================================================================== */
-/* The cell sends TCH/F on TS0: on fn % 13 = 0..11 the FACCH/F blocks q = (fn / 13) * 3 + (fn % 13) / 4
- * (L2 = vecteur(30000 + q)), coded by gsm0503_tch_fr_encode (FACCH, h = 1): burst b of quad q
- * carries the even bits of block q (its burst b) and the odd bits of block q - 1 (its burst
- * b + 4), as a BTS sends them; on fn % 104 = 12 + 26 b burst b of SACCH block fn / 104
- * (vecteur(31000 + fn / 104), gsm0503_xcch_encode); fn % 26 = 25 is idle (dummy). The firmware
- * reads a_fd after the burst whose (fn % 13) % 4 == 3 -- block q - 1, which ends in quad q -- and
- * a_cd after SACCH burst 3 (l1s_tch_resp, l1s_tch_a_resp). The first command sets b_sync_tch_dl/ul
- * (l1s.tch_sync): without it the TI ROM never fills a_fd. The first two FACCH blocks and the first SACCH block of the run are not
- * counted (they began before the run). */
+/* downlink TCH/F in signalling: FACCH/F and SACCH/TF (layer1/prim_tch.c) */
 static struct { uint32_t q0, s0; bool parti; int parole, a5, l1phy; uint8_t kc[8]; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s, n_p, ok_p, ko_p;
                 char premier[400]; FILE *vf; } g_rxt;
 static void ti_vers_fr(const uint8_t ti[33], uint8_t fr[33]);
@@ -1333,7 +1238,8 @@ static int rxt_resp(uint8_t p1, uint8_t p2, uint16_t p3)
     if ((fn % 13) % 4 == 3 && q >= g_rxt.q0) {
         if (rxt_facch(q - 1)) rxt_verifier(dsp_api.ndb->a_fd, 30000u + q - 1, false, fn);   /* block q - 1 ends in quad q */
         else {
-            /* speech: a_dd_0 in TI order (dsp_memcpy_from_api be=1, as l1s_tch_resp), back to canonical */
+            /* speech: a_dd_0 in TI order (dsp_memcpy_from_api be=1, as l1s_tch_resp), back to
+             * canonical */
             volatile uint16_t *tb = dsp_api.ndb->a_dd_0;
             uint8_t ti[34], fr[33], att[33];
             for (int i = 0; i < 17; i++) { ti[2 * i] = (uint8_t)(tb[3 + i] >> 8); ti[2 * i + 1] = (uint8_t)tb[3 + i]; }
@@ -1429,17 +1335,7 @@ static int rx_tch(int parole, int a5)
             (!parole || (g_rxt.n_p >= 160 && g_rxt.ok_p == g_rxt.n_p))) ? V_PASS : V_FAIL;
 }
 
-/* ===================================================================== */
-/*  l1phy speech path: the ROM's own FR codec on the voice port (VSP)      */
-/* ===================================================================== */
-/* vsp_trame: what calypso_vsp_trame (qosmo calypso_vsp.c) does after each frame: 960 samples
- * per 26 frames; for each one, if the ROM armed the port (IMR bit 4, SPC & C0h), DRR = the
- * microphone sample, IT 20, at most 400 instructions, DXR read back. The microphone is a
- * synthetic voice (fixed, a function of the sample index); every sample given and every DXR
- * read is kept. */
-/* the free ROM's symbols (rom.sym, written by rom-libre/construire.sh next to the images): the
- * l1phy tests read its rings and its decoded parameters there. A ROM without rom.sym (the TI ROM)
- * does not expose them: those tests fail on it. */
+/* l1phy speech path: the ROM's own FR codec on the voice port (VSP) */
 static uint32_t sym_rom(const char *nom)
 {
     char c[1024], l[256];
@@ -1498,11 +1394,7 @@ static void vsp_trame(uint32_t fn)
     }
 }
 
-/* tx-l1phy: TCH/F speech, the mobile in l1phy mode (no frame from the ARM, vocoder mutes
- * lifted). After each frame the ROM's microphone read point (V_ULR, vocodeur.s) tells which
- * 160 samples it has just coded, for the block that starts in this frame; the reference is
- * libgsm gsm_encode over the same slices, in the same order (one encoder state). The bursts
- * the ROM sent are decoded (gsm0503_tch_fr_decode, 8 bursts) and must give that frame. */
+/* tx-l1phy: TCH/F speech, the mobile in l1phy mode (no frame from the ARM, vocoder mutes lifted). */
 #define L1P_N 512
 static struct {
     uint16_t ulr; bool vu;
@@ -1584,13 +1476,7 @@ static int t_tx_l1phy(void)
     return (n >= 150 && ok == n && ruptures <= 1 && !g_l1p.ecart_w) ? V_PASS : V_FAIL;
 }
 
-/* rx-l1phy: TCH/F speech downlink (every block FR speech, no FACCH), l1phy mode. After each
- * frame, a new block in the ROM's loudspeaker ring (V_DLW, vocodeur.s) is noted with the
- * parameters it decoded (D_PAR) and whether it was a bad frame turned into silence. Checked:
- * (1) from the first block the run counts on, those parameters are the received frames'
- * (gsm_explode), one block after the other; (2) the DXR samples are, without a hole, the
- * ring as libgsm builds it: 64 zeros of margin when it restarts, then gsm_decode of every
- * decoded block (one decoder state), 160 zeros for a silenced one. */
+/* rx-l1phy: TCH/F speech downlink (every block FR speech, no FACCH), l1phy mode. */
 #define RXL_N 400
 static struct { uint16_t dlw; unsigned n; struct { uint16_t delta, bfi; int16_t par[76]; } e[RXL_N]; } g_rxl;
 static void rxl_crochet(void)
@@ -1690,12 +1576,9 @@ static int t_tx_tch_efr(void) { return tch_vecteurs(TCH_EFR_MODE, 0, 209, 0, "tx
 /* SACCH/TF: 200 blocks (one per 104 frames) while the TCH carries FR speech */
 static int t_tx_sacch_tch(void) { return tch_vecteurs(TCH_FS_MODE, 0, 0, 201, "tx-sacch-tch", "SACCH/TF 200 blocs (TCH/F en parole FR)"); }
 
-/* ===================================================================== */
-/*  l1rom (free rewrite of the ROM tasks) against the ROM, RACH            */
-/* ===================================================================== */
+/* l1rom (free rewrite of the ROM tasks) against the ROM, RACH */
 /* The ARM posts the RACH; l1rom_frame() (shadow) reads the same W page and NDB and builds its
- * 88-bit access burst; the ROM then runs. Compared: the C's 36 coded bits with 0x3f8a, and the
- * C's whole burst [extended tail][sync][36][tail] with the ROM's final TSP stream. */
+ * 88-bit access burst; the ROM then runs. */
 #include "l1-rom.h"
 _Static_assert(offsetof(T_NDB_MCU_DSP, d_rach) / 2 == L1_NDB_D_RACH, "l1-rom.h: d_rach");
 _Static_assert(offsetof(T_DB_MCU_TO_DSP, d_task_ra) / 2 == L1_DB_D_TASK_RA, "l1-rom.h: d_task_ra");
@@ -1761,10 +1644,8 @@ static int t_rach_c(void)
     return (ok36 == n && ok88 == n) ? V_PASS : V_FAIL;
 }
 
-/* l1rom SDCCH/SACCH uplink against the ROM: the 208 blocks of tx-sdcch-v (13 series of 16, the
- * last one across the fn wrap), DUL. Each frame, l1rom_frame() (shadow) reads the W page the ARM
- * has just written; its 116-bit burst is compared with the one the ROM sends for the same command
- * (banc_ul at the command's fn) and with gsm0503_xcch_encode. */
+/* l1rom SDCCH/SACCH uplink against the ROM: the 208 blocks of tx-sdcch-v (13 series of 16, the last
+ * one across the fn wrap), DUL. */
 static struct { uint8_t bits[16][4][116]; int vu[16][4]; int bloc; } g_cd;
 static void cd_tx(void *priv, enum l1_task t, const uint8_t *bits, int n)
 {
@@ -1828,13 +1709,9 @@ static int t_dcch_c(void)
     return (n == 832 && ok_rom == n && ok_ref == n) ? V_PASS : V_FAIL;
 }
 
-/* ===================================================================== */
-/*  test table                                                             */
-/* ===================================================================== */
-/* TOA of the FB when the FCCH is in the VERY FIRST search frame (command at
- * p51 = 9, search from p51 = 10: FCCH). FBPOS_MODE=0|1 (default 1).
- * With BANC_FB_DECAL=k (offset of the burst from the window opening), gives the
- * TOA of the FB as a function of k, without the 48-page terms of a distant FCCH. */
+/* test table */
+/* TOA of the FB when the FCCH is in the VERY FIRST search frame (command at p51 = 9, search from
+ * p51 = 10: FCCH). */
 static int t_fb_pos(void)
 {
     banc_source = banc_cellule;
@@ -1895,7 +1772,8 @@ static const Test TESTS[] = {
 static int lancer(const Test *t)
 {
     int tube[2];
-    /* DSP_TESTER_NOFORK=1: the test runs in this process (gdb, gprof); a crash takes everything down. */
+    /* DSP_TESTER_NOFORK=1: the test runs in this process (gdb, gprof); a crash takes everything
+     * down. */
     static int nofork = -1;
     if (nofork < 0) { const char *e = getenv("DSP_TESTER_NOFORK"); nofork = (e && *e == '1') ? 1 : 0; }
     banc_cycles_nom = t->nom;
@@ -1957,21 +1835,11 @@ static void usage(const char *p)
     printf("usage : %s [-v] [--trace 0..6] [--rom-dir DIR] [--cycles TABLE SORTIE.csv] [--insns N] [--bsic N] (--all | --list | TEST...)\n", p);
 }
 
-/* --cycles TABLE SORTIE: cycle count of the core per SPRU172C (tests/cycles/c54x_cycles.bin),
- * one CSV line per frame in SORTIE. Off by default. */
+/* --cycles TABLE SORTIE: cycle count of the core per SPRU172C (tests/cycles/c54x_cycles.bin), one
+ * CSV line per frame in SORTIE. */
 static const char *g_cyc_table, *g_cyc_sortie;
 static uint16_t g_cyc_tab[65536];
 
-/* THE TESTER MUST NOT TOUCH A LIVE BENCH (seen 2026-12-09: the phone lost its cell for the whole
- * duration of every test run, 4 min 20 s without a single FCCH). The BSP model it links
- *   - sends every uplink burst of the tests to 127.0.0.1:5702, the TRXD port of the bridge of a
- *     running bench, which hands them to the BTS and takes their sender for the DSP;
- *   - publishes the frame it wants in /dev/shm/calypso_horloge, to which that bridge slaves the BTS
- *     clock.
- * So the tester runs in its own network namespace (loopback only, nobody listening) and its own
- * mount namespace with an empty /dev/shm, which also keeps the tests independent of whatever a
- * bench left there. Without the right to do so (not root), it says so and at least keeps the
- * clock to itself. */
 static void isoler_du_banc(void)
 {
     setenv("CALYPSO_BSP_HORLOGE", "0", 1);
@@ -2023,9 +1891,7 @@ int main(int argc, char **argv)
         if (!vu) { fprintf(stderr, "test inconnu : %s (--list)\n", choix[k]); return 255; }
     }
     banc_cfg.verbeux = g_v;
-    /* The core probes write to stderr; filtered like in c54x_exe
-     * (src/verbosite.c). The children write into the same pipe, the
-     * filtering thread stays in the parent. */
+    /* The core probes write to stderr; filtered like in c54x_exe (src/verbosite.c). */
     verbosite_installer(g_trace);
     if (banc_init() < 0) return 255;
     if (g_cyc_table) {

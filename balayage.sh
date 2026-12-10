@@ -1,27 +1,23 @@
 #!/usr/bin/env bash
-# balayage.sh - sweep the replay parameters that are not known for sure, and
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # rank the combinations by the only criterion that matters: the number of TRUE
 # SBs (CRC OK AND BSIC = the injected one AND valid T3 AND FN = the frame).
-#
-# Do not rank on crc_ok. The SCH CRC is 10 bits: random input would pass
+# Do not rank on crc_ok.
 # ~0.1 % of the time, while a degenerate (near-constant) input makes the
 # Viterbi converge to the same word every time and passes far more often.
-# Ranking on crc_ok would therefore reward a frozen output. The secondary
 # criterion is the number of DISTINCT decoded words: it measures whether the
 # output depends on the input.
-#
-# Several bench knobs are unverified hypotheses: the sampling phase (0.5 =
 # symbol centre), the head margin, the alignment of the SB command (the DSP
 # demodulates the burst of the LAST command frame), the number of commands,
-# the RX order, the DMA window length. Tuning them one at a time misses the
+# the RX order, the DMA window length.
 # interactions, hence a full grid.
-#
-#   ./balayage.sh              full sweep, results in balayage.tsv
-#   ./balayage.sh --rapide     reduced grid
-#   TRAMES=1200 ./balayage.sh  more frames per trial (default 600)
-#   COEURS=8 ./balayage.sh     trials run in parallel, one c54x_exe per CPU
-#                              (default: every CPU; COEURS=1 = one at a time)
-#   sort -t$'\t' -k6,6nr -k5,5nr balayage.tsv | head   re-read the ranking
+# ./balayage.sh --rapide reduced grid
+# TRAMES=1200 ./balayage.sh more frames per trial (default 600)
+# COEURS=8 ./balayage.sh trials run in parallel, one c54x_exe per CPU
+# (default: every CPU; COEURS=1 = one at a time)
+# sort -t$'\t' -k6,6nr -k5,5nr balayage.tsv | head re-read the ranking
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXE="$HERE/c54x_exe"
@@ -47,7 +43,7 @@ for d in $MARGES; do for e in $RXAVANT; do for f in $LENS; do
     total=$((total+1)); done; done; done; done; done; done
 
 # One trial per plan line, run by c54x_exe --plan (src/multi.c): one process per
-# trial, as many at once as there are cores. Job k of the plan is log k.
+# trial, as many at once as there are cores.
 TRAV="$(mktemp -d "${TMPDIR:-/tmp}/balayage.XXXXXX")"
 trap 'rm -rf "$TRAV"' EXIT
 for a in $DECALAGES; do for b in $UNIQUES; do for c in $PHASES; do

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 """layer1_tester.py - the layer1 (ARM) <-> Calypso DSP ROM interface, field by field.
 
 What the tool does (outputs PASS / FAIL / DEVIATION / NOT-EXERCISED / INFO):
@@ -78,12 +81,10 @@ class Resultats:
     def de(self, cat):
         return [l for l in self.lignes if l[1] == cat]
 
-
 def rel(p):
     """Path relative to /opt/GSM for the cited sources."""
     p = os.path.abspath(p)
     return os.path.relpath(p, GSM) if p.startswith(GSM + os.sep) else p
-
 
 def lancer(cmd, **kw):
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, **kw)
@@ -91,24 +92,21 @@ def lancer(cmd, **kw):
         raise RuntimeError('%s: %s' % (' '.join(cmd[:3]), r.stderr[-2000:]))
     return r.stdout
 
-
 # ------------------------------------------------------- minimal C evaluation
 _SUFFIXE = re.compile(r'\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]+\b')
 _CAST = re.compile(r'\(\s*(?:const\s+)?(?:volatile\s+)?(?:unsigned\s+|signed\s+)?'
                    r'(?:u?int(?:8|16|32|64)_t|int|long|short|char|API|API_SIGNED)\s*\*?\s*\)')
 
-
 def c_vers_py(expr):
     e = _CAST.sub('', expr)
     e = _SUFFIXE.sub(r'\1', e)
     e = e.replace('&&', ' and ').replace('||', ' or ').replace('!', ' not ').replace(' not =', '!=')
-    # ternary a ? b : c (a single level)
+    # ternary a ?
     m = re.match(r'^\s*\(?\s*(.+?)\s*\?\s*(.+?)\s*:\s*(.+?)\s*\)?\s*$', e)
     if m and '?' in e:
         e = '((%s) if (%s) else (%s))' % (m.group(2), m.group(1), m.group(3))
     e = re.sub(r'(?<![\w])/(?![/=])', '//', e)
     return e
-
 
 def evaluer(expr, env, prof=0):
     """Evaluates a C constant expression; env: name -> (text, params) or integer."""
@@ -145,9 +143,7 @@ def evaluer(expr, env, prof=0):
         raise ValueError('not an integer')
     return v
 
-
 _DEFINE = re.compile(r'^\s*#\s*define\s+([A-Za-z_]\w*)(\(([^)]*)\))?(?:[ \t]+(.*?))?\s*$')
-
 
 def lire_defines(chemin):
     """name -> (text, params|None, line); joins the lines continued by \\."""
@@ -173,7 +169,6 @@ def lire_defines(chemin):
         i += 1
     return res
 
-
 def valeur_macro(defs, nom, args=None):
     texte, params, _ = defs[nom]
     env = {k: (v[0], v[1]) for k, v in defs.items()}
@@ -181,7 +176,6 @@ def valeur_macro(defs, nom, args=None):
         for p, a in zip(params, args or []):
             texte = re.sub(r'\b%s\b' % re.escape(p), '(%d)' % a, texte)
     return evaluer(texte, env)
-
 
 # ------------------------------------------------------------------ extraction
 class Interface:
@@ -209,7 +203,6 @@ class Interface:
         self.champs = []        # dicts
         self.par_mot = collections.defaultdict(list)
 
-    # -- DWARF
     def _gdb(self):
         cmds = []
         for t in self.TYPES:
@@ -327,7 +320,6 @@ class Interface:
         hote = self._hote()
         self._commentaires()
         self._dsp_c()
-        # 1. ELF offsets == host offsetof
         nb = collections.Counter()
         for t in self.TYPES:
             for (nom, off, taille, n, sg) in self.disp[t]:
@@ -346,7 +338,6 @@ class Interface:
                 r('DEVIATION', 'extraction', 'sizeof(%s)' % t,
                   'ELF %s bytes, host %s: tail padding (last field %s ends at %d); offsets unchanged' %
                   (te, th, dernier[0], dernier[1] + dernier[2]), rel(self.elf))
-        # 2. bases: header == dsp_api initialiser of the ELF
         for z, t, b in self.ZONES:
             if b not in self.l1:
                 r('FAIL', 'extraction', b, 'missing from dsp_api.h')
@@ -355,7 +346,6 @@ class Interface:
             st = 'PASS' if v == self.l1.get(base) else 'FAIL'
             r(st, 'extraction', 'dsp_api.%s' % cle, 'ELF %s, %s = 0x%08x' % (hex(v) if v is not None else None, base, self.l1.get(base, 0)),
               '%s ; %s' % (rel(self.dsp_c), self.l1_src.get(base, '')))
-        # 3. field table
         for z, t, b in self.ZONES:
             base = self.l1[b]
             for (nom, off, taille, n, sg) in self.disp[t]:
@@ -368,7 +358,6 @@ class Interface:
                 self.champs.append(c)
                 for i, w in enumerate(c['mots']):
                     self.par_mot[w].append((c, i))
-        # 4. geometry: disjoint pages, PARAM in a hole of the NDB, everything in the DSP window
         zones = {z: (self.l1[b] - API_ARM, self.l1[b] - API_ARM + self.taille_hote[t]) for z, t, b in self.ZONES}
         for a, b in (('W0', 'W1'), ('W1', 'R0'), ('R0', 'R1'), ('R1', 'NDB')):
             ok = zones[a][1] <= zones[b][0]
@@ -390,7 +379,6 @@ class Interface:
         r('PASS' if fin <= API_MOTS * 2 else 'FAIL', 'extraction', 'DSP window',
           'structures 0x000..0x%03x bytes = DSP words 0x0800..0x%04x (window 0x0800..0x%04x)' %
           (fin - 1, API_DSP + (fin - 1) // 2, API_DSP + API_MOTS - 1))
-        # 5. loader (calypso/dsp.c)
         base_ram = self.dspc.get('BASE_API_RAM')
         r('PASS' if base_ram == API_ARM else 'FAIL', 'extraction', 'BASE_API_RAM', '0x%08x' % (base_ram or 0), self.dspc_src.get('BASE_API_RAM', ''))
         api_size = self.dspc.get('API_SIZE')
@@ -403,7 +391,6 @@ class Interface:
                 dessous = [c['nom'] for c, i in self.par_mot.get(self.bl[n], [])]
                 r('INFO', 'extraction', n, 'ARM 0x%08x = DSP word 0x%04x (overlaps NDB %s)' % (a, self.bl[n], ','.join(dessous) or '-'),
                   self.dspc_src[n])
-        # 6. hard-coded address of the layer1 itself (dsp.c SC_CHKSUM_VER)
         m = re.search(r'#define\s+SC_CHKSUM_VER\s+\(BASE_API_W_PAGE_0\s*\+\s*\(2\s*\*\s*\((0x[0-9A-Fa-f]+)\s*-\s*0x800\)\)\)',
                       open(self.dsp_c).read())
         if m:

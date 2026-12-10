@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
 /* vocodeur_test - the free ROM's full-rate codec (rom-libre/vocodeur.s) against libgsm, bit for bit.
  *
  * The ROM is loaded in the emulated C54x core and its routines are called one by one (address
@@ -78,8 +83,6 @@ static long appeler(const char *nom)
 static uint32_t g_graine = 12345;
 static uint32_t alea(void) { g_graine = g_graine * 1103515245u + 12345u; return g_graine >> 8; }
 
-/* a frame: random parameters over their full ranges (gsm_implode), or libgsm's encoding of a
- * synthetic voice (harmonics of a pitch that moves, an envelope, some noise) */
 static void trame(gsm enc, int k, gsm_frame fr)
 {
     if (k % 2 == 0) {

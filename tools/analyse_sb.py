@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # analyse_sb.py - summary of the SB attempts of a verbose replay (c54x_exe --rejouer --verbeux):
-#   SCH present (burst inside the window), CRC OK rate, mean angle OK/KO, TOA.
+# SCH present (burst inside the window), CRC OK rate, mean angle OK/KO, TOA.
 # Usage: tools/analyse_sb.py rejeu.log "label"
 import re,sys,collections
 L=open(sys.argv[1],errors='replace').read().split('\n')

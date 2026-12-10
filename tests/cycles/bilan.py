@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # Copyright (C) 2026 Bastien Baranoff
 """bilan.py - per-frame cycles of dsp_tester --cycles: max, p99.9, p99, median and frames over the
 budget of a 4.615 ms frame, per test and in all, at the given DSP clocks (MHz).

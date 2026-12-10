@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * verbosite.c - the -v levels of c54x_exe.
  *
  * The C54x core (qosmo/hw/arm/calypso/l1-dsp/calypso_c54x.c) carries about a
@@ -70,8 +75,6 @@ static int niveau_ligne(const char *l)
         contient(l, "DMA") || contient(l, "RIF") || contient(l, "bsp") ||
         contient(l, "BSP") || contient(l, "TPU") || contient(l, "API"))
         return 3;
-    /* 2: the rest - gate banners (ACTIF/INACTIVE), CALYPSO_* reads, boot,
-     *    reset, [calypso-debug], and anything not coming from the core */
     return 2;
 }
 
@@ -129,7 +132,6 @@ void verbosite_retirer(void)
         return;
     }
     fflush(stderr);
-    /* restore fd 2: the pipe write end closes, the thread sees EOF */
     dup2(g_stderr_reel, STDERR_FILENO);
     pthread_join(g_fil, NULL);
     g_actif = false;

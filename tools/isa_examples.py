@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 """isa_examples.py - turn the SPRU172C worked examples into ISA test vectors.
 
 WHY. The C54x core (qosmo l1-dsp) has been fixed one instruction at a time,
@@ -25,14 +28,13 @@ so the count of what is NOT covered stays visible.
 """
 import io, os, re, sys
 
-# [2026-12-04] SPRU172C is TI's (copyright): not in the repositories. Fetched from ti.com and turned to
-# text (pdftotext -layout) next to qosmo's other notes, the first time it is missing. ISA_DOC / ISA_TABLE
-# point elsewhere. The opcode table is the one of the binutils built for the tic54x assembler.
+# SPRU172C is TI's (copyright): not in the repositories.
+# text (pdftotext -layout) next to qosmo's other notes, the first time it is missing.
+# point elsewhere.
 ICI   = os.path.dirname(os.path.abspath(__file__))
 DOC   = os.environ.get("ISA_DOC", "/opt/GSM/qosmo/hw/arm/calypso/doc/spru172c.md")
 TABLE = os.environ.get("ISA_TABLE", os.path.join(ICI, "..", "build-tic54x", "binutils-2.42", "opcodes", "tic54x-opc.c"))
 URL_DOC = "https://www.ti.com/lit/ug/spru172c/spru172c.pdf"
-
 
 def doc_presente(chemin):
     """The manual as text: downloaded from ti.com (URL_DOC) and converted when it is not there yet."""

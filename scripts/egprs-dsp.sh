@@ -1,51 +1,33 @@
 #!/bin/bash
-# =============================================================================
-# scripts/egprs-dsp.sh - EGPRS workflow of the bench, on the DSP chain (TI ROM).
-# =============================================================================
-#
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # What this workflow brings up, in order, checking each step:
-#
-#   1. preflight    binaries, DSP ROM (7 files), c54x_exe, osmocom-bb modem;
-#                   and the DSP gate: does the Calypso layer1 firmware handle
-#                   PDCH (L1CTL_GPRS_*)? If not, the GPRS modem runs on a
-#                   virtual layer 1 (virtphy), in the same PLMN/LAC/RA as the
-#                   DSP mobile, which camps on BTS 0.
-#   2. configs      /etc/osmocom: the virtual EGPRS BTS 2 in osmo-bsc.cfg
-#                   (fragment configs/gprs/osmo-bsc-bts2-egprs.frag, reapplied
-#                   after each --regen), osmo-bts-virtual-gprs.cfg,
-#                   osmo-pcu-gprs.cfg, modem-gprs.cfg.
-#   3. banc         osmo-banc.service (start-native.sh --dsp: core, BTS 0 on
-#                   the C54x + TI ROM, SGSN/GGSN/PCU of BTS 0).
-#   4. abonne       the modem IMSI in the HLR (comp128v1), idempotent.
-#   5. cellule      osmo-bts-virtual (BTS 2, Um multicast on lo) + osmo-pcu
-#                   (socket /tmp/pcu_bts3) as transient systemd units; waits
-#                   for the OML of BTS 2 at the BSC and the NS-VC of the PCU.
-#   6. modem        virtphy (-> /tmp/modem_l2) then osmocom-bb `modem`: GPRS
-#                   attach (GMM) + PDP context (SM), tun in the msgprs netns;
-#                   checked at the SGSN (mm-context, pdp-context) and with a
-#                   ping to apn0 from the netns.
-#
-#   EGPRS_L1=dsp: no virtphy; the modem is started by c54x_exe/run.sh instead
-#   of `mobile` (MOBILE= / MOBILE_CFG= in /etc/default/osmo-banc) on
-#   /tmp/osmocom_l2. The script sets these two variables and says so; it does
-#   not force a path the firmware does not have.
-#
+# PDCH (L1CTL_GPRS_*)?
+# virtual layer 1 (virtphy), in the same PLMN/LAC/RA as the
+# DSP mobile, which camps on BTS 0.
+# (fragment configs/gprs/osmo-bsc-bts2-egprs.frag, reapplied
+# after each --regen), osmo-bts-virtual-gprs.cfg,
+# osmo-pcu-gprs.cfg, modem-gprs.cfg.
+# the C54x + TI ROM, SGSN/GGSN/PCU of BTS 0).
+# (socket /tmp/pcu_bts3) as transient systemd units; waits
+# for the OML of BTS 2 at the BSC and the NS-VC of the PCU.
+# attach (GMM) + PDP context (SM), tun in the msgprs netns;
+# checked at the SGSN (mm-context, pdp-context) and with a
+# ping to apn0 from the netns.
+# EGPRS_L1=dsp: no virtphy; the modem is started by c54x_exe/run.sh instead
+# /tmp/osmocom_l2.
+# not force a path the firmware does not have.
 # Usage: egprs-dsp.sh [start|stop|status|check] [--l1 auto|virtphy|dsp]
-#                     [--no-banc] [--regen-gprs] [--all]
-#   start        bring everything up (default)  stop   tear down cell + modem
-#   status       state + SGSN                   check  preflight only, starts nothing
-#   --no-banc    leave osmo-banc alone          --all  (stop) also stop osmo-banc
-#   --regen-gprs rewrite the 4 GPRS configs from configs/gprs even if present
-#
-# Persistent: services/osmo-egprs-dsp.service (Requires=osmo-banc) triggers this
-# script at boot; OSMO_BANC_ARGS="--dsp" in /etc/default/osmo-banc.
+# start bring everything up (default) stop tear down cell + modem
+# status state + SGSN check preflight only, starts nothing
+# --regen-gprs rewrite the 4 GPRS configs from configs/gprs even if present
 # Journal: journalctl -u osmo-egprs-dsp, -u osmo-modem-gprs, -u osmo-pcu-gprs,
-#          -u osmo-bts-virtual-gprs, -u osmo-virtphy-gprs.
-# -----------------------------------------------------------------------------
+# -u osmo-bts-virtual-gprs, -u osmo-virtphy-gprs.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# [2026-12-06] the GPRS templates are in the operator repository
+# the GPRS templates are in the operator repository
 OPERATOR_ROOT="${OPERATOR_ROOT:-$(d="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)/operator"; [ -d "$d/configs" ] && echo "$d" || echo "${GSM_ROOT:-/opt/GSM}/operator")}"
 CFG_SRC="$OPERATOR_ROOT/configs/gprs"
 ETC="${OSMOCOM_CFG:-/etc/osmocom}"
@@ -113,7 +95,6 @@ unit_run() {   # unit_run NAME cmd...: transient unit, visible to systemctl/jour
 }
 unit_stop() { unit_active "$1" && systemctl stop "$1" 2>/dev/null; systemctl reset-failed "$1" >/dev/null 2>&1 || true; }
 
-# ── 1. preflight ─────────────────────────────────────────────────────────────
 DSP_GPRS=0
 MODEM_BIN=""
 etape_preflight() {
@@ -131,14 +112,12 @@ etape_preflight() {
     fi
     [ -n "$MODEM_BIN" ] && ok "modem : $MODEM_BIN" || { ko "modem (osmocom-bb layer23) absent : make -C $BB/src/host/layer23"; rc=1; }
 
-    # The DSP chain: TI ROM + c54x_exe (the default bench of start-native.sh)
     local n=0 r
     for r in PROM0 PROM1 PROM2 PROM3 DROM PDROM Registers; do [ -f "$ROM_DIR/calypso_dsp.$r.bin" ] && n=$((n+1)); done
     [ "$n" -eq 7 ] && ok "ROM DSP TI : $n/7 dans $ROM_DIR" || warn "ROM DSP : $n/7 dans $ROM_DIR - --dsp ne demarrera pas (c54x_exe/rom/fetch-rom.sh)"
     [ -x "$C54X/c54x_exe" ] && ok "c54x_exe : $C54X/c54x_exe" || warn "c54x_exe non compile : make -C $C54X"
 
-    # The DSP gate: does the layer1 firmware (the one running on the emulated
-    # ARM, in front of the ROM) handle the L1CTL GPRS primitives? Without them
+    # ARM, in front of the ROM) handle the L1CTL GPRS primitives?
     # no PDCH can be opened on this chain, whatever the ROM can do.
     if grep -q 'L1CTL_GPRS' "$BB/src/target/firmware/layer1/l23_api.c" 2>/dev/null; then
         DSP_GPRS=1; ok "porte DSP : le firmware layer1 traite L1CTL_GPRS_* -> PDCH possible sur le C54x"
@@ -160,7 +139,6 @@ etape_preflight() {
     return $rc
 }
 
-# ── 2. configs ───────────────────────────────────────────────────────────────
 BSC_CHANGE=0
 pose_cfg() {   # pose_cfg SRC DST [sed-expr]
     local src="$CFG_SRC/$1" dst="$ETC/$2"
@@ -179,7 +157,6 @@ etape_configs() {
     pose_cfg osmo-pcu-gprs.cfg        osmo-pcu-gprs.cfg "s|__GSMTAP_IP__|$gsmtap_ip|g" || rc=1
     pose_cfg modem-gprs.cfg           modem-gprs.cfg || rc=1
     # DSP variant of the modem: same subscriber, L1CTL socket of the C54x
-    # (MOBILE_CFG= in /etc/default/osmo-banc).
     pose_cfg modem-gprs.cfg modem-gprs-dsp.cfg "s|layer2-socket .*|layer2-socket $SOCK_DSP|" || rc=1
 
     # BTS 2 in osmo-bsc.cfg: a « bts 2 » block inserted before « msc 0 ».
@@ -204,7 +181,6 @@ etape_configs() {
     return $rc
 }
 
-# ── 3. bench (osmo-banc.service, DSP chain) ──────────────────────────────────
 etape_banc() {
     titre "3. banc DSP (osmo-banc.service)"
     if [ "$WITH_BANC" != 1 ]; then say "--no-banc : on suppose le banc deja monte"
@@ -226,7 +202,6 @@ etape_banc() {
     bilan banc OK
 }
 
-# ── 4. the modem subscriber in the HLR ───────────────────────────────────────
 etape_abonne() {
     titre "4. abonne $IMSI (HLR :$VTY_HLR)"
     if vty 127.0.0.1 $VTY_HLR "subscriber imsi $IMSI show" | grep -q "IMSI: *$IMSI"; then
@@ -241,7 +216,6 @@ etape_abonne() {
     bilan abonne OK
 }
 
-# ── 5. the packet cell: virtual BTS 2 + its PCU ──────────────────────────────
 etape_cellule() {
     titre "5. cellule EGPRS virtuelle (BTS 2, PCU $PCU_SOCK)"
     rm -f "$PCU_SOCK" 2>/dev/null
@@ -255,21 +229,16 @@ etape_cellule() {
     bilan cellule OK
 }
 
-# ── 6. the GPRS modem ────────────────────────────────────────────────────────
 etape_modem() {
     titre "6. modem GPRS (couche 1 : $L1)"
     ip netns list 2>/dev/null | grep -qw "$NETNS" || { ip netns add "$NETNS" && say "netns $NETNS cree"; }
     if [ "$L1" = dsp ]; then
         # QEMU + TI ROM: the modem takes the place of `mobile` on the same L1CTL
-        # socket (/tmp/osmocom_l2, osmocon of the DSP bench). MOBILE=/MOBILE_CFG=
-        # in /etc/default/osmo-banc is not used: start-native.sh rewrites the
         # file named by MOBILE_CFG with its `mobile` template (gps device...),
-        # which `modem` rejects. The DSP bench mobile is therefore stopped and
-        # modem started here, as a transient unit.
+        # which `modem` rejects.
         local cfg="$ETC/modem-gprs-dsp.cfg"
         sed "s|layer2-socket .*|layer2-socket $SOCK_DSP|" "$CFG_SRC/modem-gprs.cfg" > "$cfg"
         # The layer1 firmware with PDCH (L1CTL_GPRS_*) and the final ROM bursts
-        # (UL_RAW=1, pont/dsp/uplink.py): set for the next start of the bench.
         local fw=/opt/GSM/firmware/board/compal_e88/layer1.highram.gprs.elf df=/etc/default/osmo-banc
         if [ -r "$fw" ]; then
             touch "$df"
@@ -281,7 +250,6 @@ etape_modem() {
             warn "firmware GPRS absent : $fw (make board/compal_e88/layer1.highram.elf dans osmocom-bb/src/target/firmware)"
         fi
         [ -S "$SOCK_DSP" ] || { ko "socket L1CTL $SOCK_DSP absente : le banc DSP (osmocon) ne tourne pas"; bilan modem KO; return 1; }
-        # The bench must be in DSP mode: without c54x_exe the layer 1 is gr-gsm
         # (OSMO_BANC_ARGS=--grgsm set by the desktop launcher until reboot) and
         # there is no PDCH there.
         if ! pgrep -f 'c54x_exe --arm' >/dev/null; then
@@ -290,7 +258,6 @@ etape_modem() {
             bilan modem KO; return 1
         fi
         # Any `mobile` connected to the same L1CTL socket (mobile_pont of the DSP
-        # bench, mobile_group1 of the fork...) would fight with the modem: each
         # resets the layer 1 (RESET FULL + PM_REQ versus RESET FULL + FBSB_REQ).
         local p c n=0
         for p in $(pgrep -x mobile); do
@@ -307,7 +274,7 @@ etape_modem() {
         unit_run "$U_MODEM" "$MODEM_BIN" -c "$ETC/modem-gprs.cfg" || { bilan modem KO; return 1; }
     fi
     # Attach and PDP are read from the modem: « show mm-context » of the SGSN
-    # does not show « GMM_REGISTERED ». Attach = « Attach success » from the
+    # does not show « GMM_REGISTERED ».
     # modem; PDP = tun_modem addressed in the netns, set by the modem at the
     # Activate PDP Context Accept.
     local t_debut; t_debut="$(date '+%Y-%m-%d %H:%M:%S')"

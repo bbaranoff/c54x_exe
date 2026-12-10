@@ -1,5 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+# Not affiliated with or endorsed by Osmocom.
 # Copyright (C) 2026 Bastien Baranoff
 # Builds the free Calypso DSP ROM (rom.s) into calypso_dsp.*.bin images, the layout c54x_exe loads
 # (src/main.c ROMS[]): PROM0 program 7000h-DFFFh, PDROM program and data E000h-FFFFh (vectors at
@@ -18,7 +20,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 "$B/gas/as-new" -I "$ICI" -o "$T/rom.o" "$ICI/rom.s"
 # The .vect section is linked at 6F80h (below .text) then placed at FF80h: ld 2.42 checks the end of a tic54x
-# section in octets, and refuses FF80h + 128 words. The vectors hold no reference to themselves.
+# section in octets, and refuses FF80h + 128 words.
 "$LD" -T "$ICI/rom.ld" -o "$T/rom.out" "$T/rom.o"
 for s in text boot vect; do "$B/binutils/objcopy" -O binary -j .$s "$T/rom.out" "$T/$s.bin"; done
 mkdir -p "$OUT"

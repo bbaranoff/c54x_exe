@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 """
 dsp_txt2bin.py — Convert calypso_dsp.txt (OsmocomBB Compal DSP dumper format)
 to raw 16-bit little-endian binary.
@@ -46,7 +49,6 @@ SECTION_RE = re.compile(r"DSP dump:\s+(\w+)")
 DATA_RE    = re.compile(r"^\s*([0-9a-fA-F]+)\s*:\s*(.+?)\s*$")
 WORD_RE    = re.compile(r"[0-9a-fA-F]{1,4}")
 
-
 def parse_txt(path):
     """Return dict {section_name: {addr: word}}."""
     sections = defaultdict(dict)
@@ -67,14 +69,12 @@ def parse_txt(path):
                 sections[cur][base + i] = int(w, 16) & 0xFFFF
     return sections
 
-
 def merge(sections):
     """Flatten all sections into one {addr: word} dict (last writer wins)."""
     out = {}
     for s in sections.values():
         out.update(s)
     return out
-
 
 def emit_slice(words, start_addr, length, out_path):
     with open(out_path, "wb") as fp:
@@ -83,7 +83,6 @@ def emit_slice(words, start_addr, length, out_path):
     filled = sum(1 for a in range(start_addr, start_addr + length) if a in words)
     print(f"[txt2bin] slice {length} words at {start_addr:#06x} → {out_path} "
           f"({filled} filled, {length - filled} zero-filled gaps)")
-
 
 def emit_section(words, name, out_path):
     if not words:
@@ -96,7 +95,6 @@ def emit_section(words, name, out_path):
     filled = len(words)
     print(f"[txt2bin] section {name}: {n} words [{lo:#06x}..{hi:#06x}] → "
           f"{out_path} ({filled} filled, {n - filled} zero-filled gaps)")
-
 
 def main():
     ap = argparse.ArgumentParser(
@@ -138,7 +136,7 @@ def main():
         # No flags + output given → split each section into OUTPUT.SECTION.bin.
         # Sections live in different address spaces (data vs program) and may
         # overlap in DSP address, so a single merged flat file would be
-        # ambiguous. One file per section keeps things semantically clean.
+        # ambiguous.
         base = args.output
         if base.lower().endswith(".bin"):
             base = base[:-4]
@@ -150,7 +148,6 @@ def main():
             any_emitted = True
         if not any_emitted:
             sys.exit("[txt2bin] no non-empty sections found in input")
-
 
 if __name__ == "__main__":
     main()

@@ -1,15 +1,15 @@
 #!/bin/bash
-# fetch-rom.sh [--dest DIR]... [--version 3606|3311] [--force]
-#
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
+# fetch-rom.sh [--dest DIR]...
 # Fetches the TI Calypso DSP ROM from FreeCalypso and converts it into
 # calypso_dsp.{DROM,PDROM,PROM0..3}.bin, which c54x_exe (--rom-dir) and QEMU
-# read. The repository does NOT contain the ROM: it is downloaded on demand,
+# read.
 # and the conversion (tools/dsp_txt2bin.py) is checked against SHA256SUMS.<version>.
-#
-#   --dest DIR   where to write the .bin files (repeatable; default: this rom/ dir)
-#   --version V  3606 (default, the one of this repository) or 3311 (D-Sample)
-#   --force      download again even if the .bin files are present and correct
-#
+# --dest DIR where to write the .bin files (repeatable; default: this rom/ dir)
+# --version V 3606 (default, the one of this repository) or 3311 (D-Sample)
+# --force download again even if the .bin files are present and correct
 # Registers is not ROM: calypso_dsp.Registers.bin (register snapshot, reset
 # state of the core) stays in the repository and is copied as is to each
 # --dest.
@@ -27,13 +27,12 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ ${#DESTS[@]} -gt 0 ] || DESTS=("$ICI")
-# [2026-12-04] FreeCalypso's own publication (the TI ROM is not redistributed from our repositories);
-# FREECALYPSO_URL=file:///dir takes a local copy (install.sh, Dockerfile, a dump of your own phone).
+# FreeCalypso's own publication (the TI ROM is not redistributed from our repositories);
 URL="${FREECALYPSO_URL:-https://www.freecalypso.org/pub/GSM/Calypso}/dsp-rom-${VERSION}-dump.txt"
 SOMMES="$ICI/SHA256SUMS.$VERSION"
 ROMS="DROM PDROM PROM0 PROM1 PROM2 PROM3"
 
-# Already in place and correct in ALL destinations? Nothing to do.
+# Already in place and correct in ALL destinations?
 bon() {   # $1 = directory
     [ -f "$SOMMES" ] || return 1
     local r; for r in $ROMS; do [ -f "$1/calypso_dsp.$r.bin" ] || return 1; done

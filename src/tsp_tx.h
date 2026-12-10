@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * tsp_tx.h - the FINAL uplink burst of the ROM, as it hands it to the ABB.
  *
  * Every frame, the ROM builds in data[0x3cbb..] the TSP script for the TWL3025 (PROM0
@@ -16,8 +21,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* SB, DUMMY, FB: the bursts of a BTS (trx firmware, start-native.sh --osmo-trx), sent by the
- * RACH task that the extcode hijacks; published in calypso_tx_rom for the air. */
 enum tsp_tx_type { TSP_TX_INCONNU = 0, TSP_TX_RACH = 1, TSP_TX_NB = 2, TSP_TX_SB = 3, TSP_TX_DUMMY = 4, TSP_TX_FB = 5 };
 
 struct tsp_tx_burst {
@@ -30,10 +33,7 @@ struct tsp_tx_burst {
     uint16_t adresse;       /* address of the 0x1c0a marker in data memory */
 };
 
-/* Looks for the TSP script in data[0x3cbb..0x3d00[ and reads the burst from it. Returns true if a
- * complete burst (16 BULDATA words) is present; `nouveau` tells whether it differs from the 16 words
- * of the previous call (same process): this is the "a burst has just been sent" signal when no ring
- * pointer has moved (RACH). */
+/* Looks for the TSP script in data[0x3cbb..0x3d00[ and reads the burst from it. */
 bool tsp_tx_lire(const uint16_t *data, struct tsp_tx_burst *b, bool *nouveau);
 
 #endif

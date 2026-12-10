@@ -1,58 +1,47 @@
 #!/bin/bash
-# =============================================================================
-#  install.sh - builds c54x_exe (the Calypso DSP outside QEMU) and installs its ROM
-# =============================================================================
-#
-#  Standalone: it needs the qosmo SOURCES (cloned, not built: c54x_exe compiles
-#  hw/arm/calypso/l1-dsp/ of that tree) and libosmocore with libosmocoding,
-#  visible to pkg-config - which anyone with an Osmocom stack already has.
-#  This is also THE script called by the osmo-operator Dockerfile (stage l1),
-#  its Dockerfile.run, start-docker.sh, the ISO and the native installation
-#  (install_modules/45-calypso.sh): a single list of commands.
-#
-#      ./install.sh                 everything: build, rom, verify
-#      ./install.sh --check         prerequisites and state, MODIFIES NOTHING
-#      ./install.sh --list          the steps and the values retained
-#      ./install.sh --print-deps    the apt packages, on one line
-#      sudo ./install.sh --deps     installs the missing apt packages, nothing else
-#      sudo ./install.sh --with-deps   the missing packages, then everything
-#      ./install.sh --only rom      one or more steps (comma-separated list)
-#      ./install.sh --skip verify   all but those
-#      ./install.sh --reinstall     replays even what is already done
-#      ./install.sh -v              command output on screen (otherwise: log)
-#
-#  Options, and the variable that does the same (the option wins):
-#      --qosmo DIR      QOSMO        $GSM_ROOT/qosmo     the compiled sources
-#      --rom-dir DIR    ROM_DIR      $GSM_ROOT           where to put the ROM (repeatable); without
-#                                                        the option: ROM_DIR AND rom/ of this repo
-#                                                        (Dockerfile:736). c54x_exe reads it from
-#                                                        --rom-dir, /opt/GSM by default (src/main.c:79)
-#      --portable       PORTABLE=1   0                   CFLAGS of Dockerfile:735, without -march=native:
-#                                                        for a binary that will run on another CPU
-#      --dest DIR                                        copies this repo into DIR (without .git or binaries)
-#                                                        and builds there: the current tree is untouched
-#                       GSM_ROOT     /opt/GSM     ROM_VERSION 3606     LOG_DIR /tmp/c54x_exe-install
-#                       FREECALYPSO_URL: ROM mirror (rom/fetch-rom.sh)
-#
-#  Correspondence with osmo-operator/Dockerfile: each step cites its lines,
-#  those of the Dockerfile at commit 4266c8b, when it still carried these
-#  commands (stage l1, 723-741; packages 156-205). It now calls this script.
-# -----------------------------------------------------------------------------
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
+# install.sh - builds c54x_exe (the Calypso DSP outside QEMU) and installs its ROM
+# Standalone: it needs the qosmo SOURCES (cloned, not built: c54x_exe compiles
+# hw/arm/calypso/l1-dsp/ of that tree) and libosmocore with libosmocoding,
+# visible to pkg-config - which anyone with an Osmocom stack already has.
+# This is also THE script called by the osmo-operator Dockerfile (stage l1),
+# its Dockerfile.run, start-docker.sh, the ISO and the native installation
+# (install_modules/45-calypso.sh): a single list of commands.
+# ./install.sh everything: build, rom, verify
+# ./install.sh --check prerequisites and state, MODIFIES NOTHING
+# ./install.sh --list the steps and the values retained
+# ./install.sh --print-deps the apt packages, on one line
+# sudo ./install.sh --deps installs the missing apt packages, nothing else
+# sudo ./install.sh --with-deps the missing packages, then everything
+# ./install.sh --only rom one or more steps (comma-separated list)
+# ./install.sh --skip verify all but those
+# ./install.sh --reinstall replays even what is already done
+# ./install.sh -v command output on screen (otherwise: log)
+# Options, and the variable that does the same (the option wins):
+# --qosmo DIR QOSMO $GSM_ROOT/qosmo the compiled sources
+# --rom-dir DIR ROM_DIR $GSM_ROOT where to put the ROM (repeatable); without
+# the option: ROM_DIR AND rom/ of this repo
+# (Dockerfile:736).
+# --rom-dir, /opt/GSM by default (src/main.c:79)
+# --portable PORTABLE=1 0 CFLAGS of Dockerfile:735, without -march=native:
+# for a binary that will run on another CPU
+# and builds there: the current tree is untouched
+# GSM_ROOT /opt/GSM ROM_VERSION 3606 LOG_DIR /tmp/c54x_exe-install
+# Correspondence with osmo-operator/Dockerfile: each step cites its lines,
+# those of the Dockerfile at commit 4266c8b, when it still carried these
+# commands (stage l1, 723-741; packages 156-205).
 set -uo pipefail
 ICI="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# ═════════════════════════════════════════════════════════════════════════════
-#  THE CONTRACT - that of osmo-operator/install_modules/_lib/inst.sh
-# ═════════════════════════════════════════════════════════════════════════════
-#  IDENTICAL copy in qosmo/install.sh, c54x_exe/install.sh and
-#  grgsm_exe/install.sh: each repo must be able to install on its own, without
-#  osmo-operator. A fix here is carried over to the other two.
-#
-#  Four functions per step, only `run` is mandatory:
-#     inst_<step>_check     prerequisites, READ ONLY        0 ok · 1 missing · 4 not applicable
-#     inst_<step>_done      already done?                   0 yes · 1 no
-#     inst_<step>_run       does the work                   0 ok · 1 failure · 3 already done
-#     inst_<step>_verify    check AFTER the fact            0 ok · 1 failure
-# -----------------------------------------------------------------------------
+# THE CONTRACT - that of osmo-operator/install_modules/_lib/inst.sh
+# grgsm_exe/install.sh: each repo must be able to install on its own, without
+# osmo-operator.
+# Four functions per step, only `run` is mandatory:
+# inst_<step>_check prerequisites, READ ONLY 0 ok · 1 missing · 4 not applicable
+# inst_<step>_done already done?
+# inst_<step>_run does the work 0 ok · 1 failure · 3 already done
+# inst_<step>_verify check AFTER the fact 0 ok · 1 failure
 readonly INST_RC_OK=0 INST_RC_FAIL=1 INST_RC_DONE=3 INST_RC_NA=4
 declare -a INST_ORDER=()
 declare -A INST_DESC=()
@@ -78,7 +67,7 @@ ecrivable() { local d="$1"; while [ ! -e "$d" ] && [ "$d" != / ]; do d="$(dirnam
 absolu() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
 
 # exige "what is needed" "advice if absent" command...: a prerequisite
-# condition. Under --check it is printed (ok / MISSING + advice); otherwise it
+# condition.
 # is remembered, and the first missing one gives the reason for the failure.
 _MANQUE=()
 exige() {
@@ -101,9 +90,7 @@ bilan_exige() {
     local plus=""; [ ${#_MANQUE[@]} -gt 1 ] && plus=" (+$(( ${#_MANQUE[@]} - 1 )) more, --check)"
     inst_fail "missing: ${_MANQUE[0]}$plus"
 }
-# ═════════════════════════════════════════════════════════════════════════════
-#  THE COMPONENT - c54x_exe
-# ═════════════════════════════════════════════════════════════════════════════
+# THE COMPONENT - c54x_exe
 COMPOSANT=c54x_exe
 : "${GSM_ROOT:=/opt/GSM}"
 : "${QOSMO:=$GSM_ROOT/qosmo}"
@@ -119,10 +106,10 @@ CFLAGS_PORTABLE="-O3 -g -Wall -Werror=format -Werror=format-extra-args -Wno-unus
 ROMS="DROM PDROM PROM0 PROM1 PROM2 PROM3"
 
 # apt packages, taken from the single list of osmo-operator/Dockerfile:
-#   :159      build-essential pkg-config curl       compilation; curl for rom/fetch-rom.sh
-#   :166      python3                               tools/dsp_txt2bin.py (ROM conversion)
+# :159 build-essential pkg-config curl compilation; curl for rom/fetch-rom.sh
+# :166 python3 tools/dsp_txt2bin.py (ROM conversion)
 # libosmocore / libosmocoding are NOT apt packages in the image: it compiles
-# them (Dockerfile:260-311). Here they are only required, through pkg-config.
+# them (Dockerfile:260-311).
 PAQUETS=(build-essential pkg-config python3 curl)
 
 options_composant() {
@@ -141,7 +128,7 @@ apres_options() {
         d="$(absolu "${d%/}")"; in_liste "$d" "${l[@]+"${l[@]}"}" || l+=("$d")
     done
     ROM_DIRS=("${l[@]}")
-    # --dest: a COPY is built. The binary in service (a bench running on
+    # --dest: a COPY is built.
     # $ICI/c54x_exe) is not rewritten under its feet.
     if [ -n "$DEST" ] && [ "$ACTION" = install ]; then
         DEST="$(absolu "$DEST")"
@@ -184,7 +171,6 @@ rom_valide() {
     for r in $ROMS Registers; do [ -f "$1/calypso_dsp.$r.bin" ] || return 1; done
     ( cd "$1" && sha256sum -c --quiet "$s" ) >/dev/null 2>&1
 }
-# A copy already verified on this machine, among the destinations and rom/.
 rom_source_locale() {
     local d; for d in "${ROM_DIRS[@]}" "$ICI/rom"; do rom_valide "$d" && { printf '%s\n' "$d"; return 0; }; done
     return 1
@@ -243,7 +229,6 @@ inst_rom_check() {
     local d; for d in "${ROM_DIRS[@]}"; do
         exige "$d writable (ROM)" "sudo, or --rom-dir DIR" ecrivable "$d"
     done
-    # The network, python3 and curl are only needed if no valid copy exists anywhere.
     if ! rom_source_locale >/dev/null; then
         exige "python3 (tools/dsp_txt2bin.py)" "apt-get install python3" have_cmd python3
         exige "curl or wget (FreeCalypso download)" "apt-get install curl" sh -c 'command -v curl || command -v wget'
@@ -251,8 +236,7 @@ inst_rom_check() {
     bilan_exige
 }
 inst_rom_run() {
-    # 1. A copy already verified on this machine? copy it over, without network.
-    #    (the equivalent of cp c54x_exe/rom/*.bin /opt/GSM/ in Dockerfile.run:188 and start-docker.sh)
+    # (the equivalent of cp c54x_exe/rom/*.bin /opt/GSM/ in Dockerfile.run:188 and start-docker.sh)
     local src d r args=()
     if src="$(rom_source_locale)"; then
         for d in "${ROM_DIRS[@]}"; do
@@ -266,8 +250,7 @@ inst_rom_run() {
             inst_say "DSP ROM $ROM_VERSION copied from $src to $d (checksum verified)"
         done
     fi
-    # 2. rom/fetch-rom.sh does the rest: downloads, converts, verifies, installs
-    #    (Dockerfile:736). Everything already in place: it says so and downloads nothing.
+    # (Dockerfile:736).
     for d in "${ROM_DIRS[@]}"; do args+=(--dest "$d"); done
     bash "$ICI/rom/fetch-rom.sh" --version "$ROM_VERSION" "${args[@]}" \
         || { inst_hint "network? a mirror: FREECALYPSO_URL=..."; inst_fail "rom/fetch-rom.sh failed"; return $INST_RC_FAIL; }
@@ -276,10 +259,8 @@ inst_rom_run() {
 inst_rom_verify() { inst_rom_done && inst_ok || inst_fail "ROM incomplete or checksum mismatch in ${ROM_DIRS[*]}"; }
 
 # ── verify: the DSP alone ─────────────────────────────────────────────────────
-# README.md:66: "the ROM alone, without ARM: does it boot?". Outside --arm,
+# README.md:66: "the ROM alone, without ARM: does it boot?".
 # c54x_exe works on a PRIVATE API RAM: no /dev/shm, no socket, no
-# /tmp/c54x-pont - a bench running alongside sees nothing of it. The caller's
-# CALYPSO_* (probes, traces) are removed so that it stays that way.
 INST_REGISTER verify "Check: c54x_exe --trames 200 (the ROM alone)"
 sans_calypso_env() {
     local v u=(); for v in $(compgen -e); do case "$v" in CALYPSO_*) u+=(-u "$v") ;; esac; done
@@ -300,16 +281,12 @@ inst_verify_run() {
         || { inst_fail "unexpected output (no 'sections loaded' or no 'summary over 200 frames')"; return $INST_RC_FAIL; }
     inst_ok
 }
-# ═════════════════════════════════════════════════════════════════════════════
-#  THE ENGINE - IDENTICAL copy in the three repos (see THE CONTRACT)
-# ═════════════════════════════════════════════════════════════════════════════
-#  Same flow as osmo-operator/install.sh: for each retained step,
-#  "already done?" (except --reinstall), prerequisites, work, check. The first
-#  failure stops everything, says why and shows the tail of the step's log.
-#  The component provides: COMPOSANT, PAQUETS, LOG_DIR, the steps, and the
-#  hooks options_composant / apres_options / resume_composant /
-#  avant_etapes / apres_etapes.
-# -----------------------------------------------------------------------------
+# Same flow as osmo-operator/install.sh: for each retained step,
+# "already done?" (except --reinstall), prerequisites, work, check.
+# failure stops everything, says why and shows the tail of the step's log.
+# The component provides: COMPOSANT, PAQUETS, LOG_DIR, the steps, and the
+# hooks options_composant / apres_options / resume_composant /
+# avant_etapes / apres_etapes.
 ACTION=install ONLY="" SKIP="" WITH_DEPS=0
 : "${REINSTALL:=0}" "${VERBOSE:=0}"
 _ARGS_ORIG=("$@")

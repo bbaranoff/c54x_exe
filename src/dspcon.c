@@ -1,33 +1,9 @@
-/* dspcon - the Calypso DSP for qosmocon: c54x_exe on the mask-ROM, ready for QEMU.
- *
- * [2026-12-04] The pendant of qosmocon (qosmo/tools/qosmocon): qosmocon starts
- * qemu-system-arm -M calypso and loads the ARM firmware, dspcon starts the
- * C54x on the TI mask-ROM (calypso_dsp.*.bin) and serves it to QEMU on a
- * socket. QEMU joins it through CALYPSO_DSP_EXTERN=<socket>; from then on the
- * DSP runs frame-locked on the ARM (src/pont.c: one GO per TDMA frame).
- *
- *   dspcon [-r ROMDIR] [-s SOCKET] [-L LOG] [-P PIDFILE] [-w SECONDS] [--rom ROM.txt | ROM.txt] [-- c54x_exe options]
- *
- *   ROM.txt  [2026-12-06] the TI mask-ROM dump as FreeCalypso publishes it (dsp-rom-3606-dump.txt,
- *            address and fetch command in dspcon -h): converted into calypso_dsp.*.bin in ROMDIR
- *            (-r, else ~/.cache/dspcon/rom), which c54x_exe then reads. The ROM is not ours to ship.
- *   -r  directory of calypso_dsp.*.bin          (default $GSM_ROOT, else /opt/GSM, then ~/.cache/dspcon/rom
- *       when the ROM is not there; c54x_exe --rom-dir)
- *   -s  socket QEMU joins                       (default /tmp/calypso_dsp.sock)
- *   -L  log of c54x_exe                         (default: standard output)
- *   -P  pid file (the pid of dspcon: SIGTERM to dspcon stops c54x_exe)
- *   -w  seconds to wait for QEMU, then a warning (default 0: no limit, no warning)
- *   -b  c54x_exe binary                         (default: next to dspcon, then PATH)
- *
- * It prints, on its standard output:
- *   dspcon: DSP ready on SOCKET (c54x_exe pid N, ROM ROMDIR)
- *   dspcon: synchronised on qosmocon (ARM connected)
- * [2026-12-06] HOT PLUG: qosmocon may come and go (start in any order). When it leaves,
- * c54x_exe waits for the next one on the same socket; the firmware of the next one
- * reboots the DSP. Every arrival and departure is printed (in yellow on a terminal).
- * and exits with the status of c54x_exe. The API RAM shm is made 0666
- * (the umask would leave 0644, and harvard.sh, run as a user, writes it).
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
  */
+/* dspcon - the Calypso DSP for qosmocon: c54x_exe on the mask-ROM, ready for QEMU. */
 #define _GNU_SOURCE
 #include <glob.h>
 #include <errno.h>
@@ -97,9 +73,6 @@ static void usage(const char *n)
 	exit(2);
 }
 
-/* [2026-12-06] ROM.txt -> calypso_dsp.*.bin in dest (tools/dsp_txt2bin.py of this tree, as
- * rom/fetch-rom.sh does), Registers.bin from the tree, sums checked against rom/SHA256SUMS.3606.
- * Paths go through the environment: nothing of them is interpreted by the shell. */
 static int rom_from_txt(const char *txt, const char *dest)
 {
 	char self[PATH_MAX], tree[PATH_MAX];
@@ -118,8 +91,6 @@ static int rom_from_txt(const char *txt, const char *dest)
 	setenv("DSPCON_TREE", tree, 1);
 	n = system("set -e; mkdir -p \"$DSPCON_DEST\"\n"
 		   "python3 \"$DSPCON_TREE/tools/dsp_txt2bin.py\" \"$DSPCON_TXT\" \"$DSPCON_DEST/calypso_dsp.bin\" >/dev/null\n"
-		   /* Registers is not ROM: the snapshot of this tree (reset state of the core), ALWAYS -
-		    * the converter writes one from the dump's « regs » section, which is not it. */
 		   "cp -f \"$DSPCON_TREE/rom/calypso_dsp.Registers.bin\" \"$DSPCON_DEST/\"\n"
 		   "if [ -f \"$DSPCON_TREE/rom/SHA256SUMS.3606\" ]; then\n"
 		   "  (cd \"$DSPCON_DEST\" && sha256sum -c --quiet \"$DSPCON_TREE/rom/SHA256SUMS.3606\" >/dev/null 2>&1) \\\n"
@@ -133,12 +104,6 @@ static int rom_from_txt(const char *txt, const char *dest)
 	return 0;
 }
 
-/* [2026-12-06] fs.protected_regular: in /dev/shm (sticky), opening with O_CREAT a file that
- * ANOTHER user owns is refused (EACCES), root included, unless the owner is the owner of the
- * directory (root). A bench run once as a user then as root left such files: c54x_exe died on
- * calypso_api_ram, QEMU silently stopped publishing calypso_horloge (no registration: the
- * bridge dated the uplink 300 000 frames off). Root gives them to root, 0666: every account
- * can then reopen them. Another account can only be told. */
 static void shm_partage(void)
 {
 	glob_t g;
@@ -190,10 +155,6 @@ static double now(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-/* [2026-12-06] The interface Osmocom <-> phone (interface repository, `interface --help`):
- * KEY=VALUE lines of /etc/default/osmo-interface (OSMO_INTERFACE), then of its defaults
- * ($GSM_ROOT/interface/interface.env, OSMO_INTERFACE_DEFAULTS). The environment wins, then the
- * first file: setenv(..., 0). no_rf and dspcon/qosmocon read the same files. */
 static int interface_file(const char *path)
 {
 	char line[512];
@@ -236,15 +197,7 @@ static int interface_file(const char *path)
 	return n;
 }
 
-/* c54x_exe runs in lockstep against osmo-bts-trx on the wall clock: 4.615 ms a frame, every frame.
- * dspcon puts itself in SCHED_FIFO on a dedicated cpu before the fork, so c54x_exe inherits both from
- * its first frame. The cpu follows the rule of banc-rt (osmo-dsp's osmo-banc-perf service), which
- * then keeps the rest of the machine and the IRQs off it: the first thread of the third physical
- * core, its SMT sibling left empty (a busy sibling costs the DSP 20-40 %).
- *   DSPCON_RT=0         nothing
- *   DSPCON_RT_PRIO=2    SCHED_FIFO priority (osmo-bts-trx stays above: banc-rt puts it at 3)
- *   DSPCON_RT_CPU=N     the cpu; -1: no pinning
- * When real time is refused (no root, no rtprio): nice -10. */
+/* c54x_exe runs in lockstep against osmo-bts-trx on the wall clock: 4.615 ms a frame, every frame. */
 static int cpu_dsp_defaut(void)
 {
 	int vus[1024] = { 0 }, n = 0, premier[3];
@@ -332,19 +285,7 @@ static void perf_rt(void)
 	fprintf(stderr, "dspcon: perf: no priority (root or rtprio needed): frames may be late under load\n");
 }
 
-/* [2026-12-07] THE BENCH PROFILE OF osmo-operator, WHAT THE c54x_exe PROCESS READS, BY DEFAULT AT EVERY RUN.
- * osmo-operator set it (startup_scripts/14-demarrage.sh, the « ROM max » profile of scripts/dsp-rom-max.sh
- * in /etc/default/osmo-banc, perf.sh), with c54x_exe/run.sh; it was lost when the bench was split into
- * dspcon / qosmocon / interface (« TOA AVG is not 16 qbits » came back). Each variable is in the package
- * of the program that reads it: here those of c54x_exe (qosmo's l1-dsp sources and src/pont.c, montant.c),
- * QEMU's in qosmocon (qosmo), the bridge's in interface.env. A value already given wins: setenv(.., 0).
- *   CALYPSO_BSP_NB_MARGE=2       NB TOA 4 = 16 qbits, what the osmocom-bb layer1 wants (code default 3: 20)
- *   NORM_TC .. BCTC_ETENDU       the C54x core as the silicon (TC, delay slots, OVM, MAC, extended BC tc)
- *   CALYPSO_A5=1, CALYPSO_VSP=1  the A5 coprocessor (the ROM deciphers), the voice port (ROM vocoder)
- *   MONTANT_*                    the uplink by the ROM: access burst, SDCCH/SACCH, final bursts
- *   CALYPSO_RHEA_DMA_XFER=1      without it the API page is never filled: no SB, no BCCH, no SI
- *   LOCKSTEP, STREAM             one frame at a time, in FN order, with QEMU
- *   PONT_DONE_TOT, PONT_DSP_SLICE, CALYPSO_REJEU_ENREG   perf.sh */
+/* THE BENCH PROFILE OF osmo-operator, WHAT THE c54x_exe PROCESS READS, BY DEFAULT AT EVERY RUN. */
 static const char *const profil_banc[][2] = {
 	{ "CALYPSO_BSP_NB_MARGE", "2" },
 	{ "CALYPSO_NORM_TC", "0" },
@@ -377,10 +318,6 @@ static void profil_par_defaut(void)
 		setenv(profil_banc[i][0], profil_banc[i][1], 0);
 }
 
-/* [2026-12-07] INSNS=auto of osmo-operator (14-demarrage.sh, c54x_exe/run.sh insns_auto): a CEILING of
- * instructions per frame, the maximum frequency of cpu 0 divided by the number of cpus, times one TDMA
- * frame (4.615 ms), never below 130000 (a TCH frame needs up to 87000). It costs nothing when unused:
- * c54x_exe stops at the DSP's IDLE. Given when the command line has no --insns. */
 static long insns_auto(void)
 {
 	long khz = 0, n = sysconf(_SC_NPROCESSORS_CONF), v;
@@ -412,10 +349,8 @@ static void interface_load(void)
 		fprintf(stderr, "interface : %s illisible : réglages par défaut du programme\n", d);
 }
 
-/* [2026-12-06] Its role, in yellow, on every start (stderr; plain when not a terminal) */
-/* Is someone LISTENING on this unix socket? Read from /proc/net/unix (flag __SO_ACCEPTCON), never
- * by connecting: the one listening would take that for its peer. A file left by a dead process is
- * not a listener. */
+/* Its role, in yellow, on every start (stderr; plain when not a terminal) */
+/* Is someone LISTENING on this unix socket? */
 static int socket_listened(const char *path)
 {
 	char line[512];
@@ -442,9 +377,6 @@ static int socket_listened(const char *path)
 	return found;
 }
 
-/* ONE DSP per /dev/shm: c54x_exe and its bridge write fixed /dev/shm/calypso_* files, so a second one - even
- * on another socket - breaks the phone already running. A lock held for the life of the process
- * (and of its children). One more phone has its own /dev/shm: sudo interface instance N dspcon. */
 static int shm_lock(void)
 {
 	int fd = open("/dev/shm/calypso_dspcon.lock", O_RDWR | O_CREAT, 0666);
@@ -469,7 +401,7 @@ int main(int argc, char **argv)
 	const char *rom = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM", *sock = "/tmp/calypso_dsp.sock", *log = NULL;
 	const char *pidfile = NULL, *bin = NULL, *rom_txt = NULL;
 	int rom_given = 0, dl_rom_web = 0;
-	/* [2026-12-06] verbosity: 0 dspcon only, 1 + c54x_exe (default), 2 + one line per frame */
+	/* verbosity: 0 dspcon only, 1 + c54x_exe (default), 2 + one line per frame */
 	int verb = (getenv("DSPCON_VERBOSE") && *getenv("DSPCON_VERBOSE")) ? atoi(getenv("DSPCON_VERBOSE")) : 1;
 	static char last[4096];
 	static char rom_dl[PATH_MAX];
@@ -510,14 +442,12 @@ int main(int argc, char **argv)
 		default: usage(argv[0]);
 		}
 	}
-	/* [2026-12-06] ROM.txt: the first argument that is not after « -- » */
+	/* ROM.txt: the first argument that is not after « -- » */
 	if (!rom_txt && optind < argc && strcmp(argv[optind - 1], "--")) {
 		rom_txt = argv[optind++];
 		if (optind < argc && !strcmp(argv[optind], "--"))
 			optind++;
 	}
-	/* [2026-12-06] --dl-rom-web: the TI ROM is redistributed by nobody here; the user asks for it,
-	 * it is fetched from FreeCalypso into ~/.cache/dspcon, its SHA-256 checked, then used as --rom. */
 	if (dl_rom_web && !rom_txt) {
 		const char *home = getenv("HOME");
 
@@ -544,16 +474,13 @@ int main(int argc, char **argv)
 		}
 		if (rom_from_txt(rom_txt, rom) != 0)
 			return 1;
-		/* [2026-12-07] --dl-rom-web only fetches and converts, then ends: no DSP is started (it was
-		 * started before, and had to be stopped with Ctrl-C). Then: dspcon. */
 		if (dl_rom_web) {
 			fprintf(stderr, "dspcon: --dl-rom-web: ROM ready in %s. Now: dspcon\n", rom);
 			return 0;
 		}
 	} else if (!rom_given) {
-		/* [2026-12-06] no option: $GSM_ROOT (else /opt/GSM) first, and when the ROM is not there,
-		 * the directory --dl-rom-web converted it into (~/.cache/dspcon/rom). Without this a
-		 * plain « dspcon » after « dspcon --dl-rom-web » ended on « ROM missing ». */
+		/* no option: $GSM_ROOT (else /opt/GSM) first, and when the ROM is not there, the directory
+		 * --dl-rom-web converted it into (~/.cache/dspcon/rom). */
 		const char *home = getenv("HOME");
 		char ici[PATH_MAX + 32], cache[PATH_MAX + 32];
 
@@ -574,15 +501,14 @@ int main(int argc, char **argv)
 	shm_partage();
 	interface_load();
 	perf_rt();
-	/* [2026-12-06] the pacing qosmocon gives QEMU by default (LOCKSTEP=1, STREAM=1): c54x_exe shows it
-	 * in « clocking: ». [2026-12-07] with it, the whole bench profile (profil_banc above). */
+	/* the pacing qosmocon gives QEMU by default (LOCKSTEP=1, STREAM=1): c54x_exe shows it in «
+	 * clocking: ». */
 	profil_par_defaut();
 
 	static char insns_txt[32];
 
 	args = calloc(argc + 10, sizeof(char *));
 	args[a++] = (char *)bin;
-	/* --arm first: the bench finds the DSP with pgrep 'c54x_exe --arm' */
 	args[a++] = "--arm"; args[a++] = (char *)sock;
 	args[a++] = "--rom-dir"; args[a++] = (char *)rom;
 	if (verb >= 2)
@@ -654,15 +580,15 @@ int main(int argc, char **argv)
 					line[ll] = 0;
 					if (ll)
 						memcpy(last, line, ll + 1);
-					/* quiet: what c54x_exe complains about is still said (« ROM missing »: it goes on
-					 * without its ROM, and nothing else would tell) */
+					/* quiet: what c54x_exe complains about is still said (« ROM missing »: it goes on without its
+					 * ROM, and nothing else would tell) */
 					if (verb < 1 && !log && (strstr(line, "missing") || strstr(line, "rror") || strstr(line, "ERR")
 								  || strstr(line, "annot") || strstr(line, "ailed"))) {
 						printf("dspcon: c54x_exe: %s\n", line);
 						fflush(stdout);
 					}
 					ll = 0;
-					/* [2026-12-06] hot plug: every QEMU that comes and goes */
+					/* hot plug: every QEMU that comes and goes */
 					if (strstr(line, "ARM connected")) {
 						joined++;
 						role(joined == 1 ? "dspcon: synchronised on qosmocon (ARM connected)"

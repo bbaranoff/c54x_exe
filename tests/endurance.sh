@@ -1,5 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # Copyright (C) 2026 Bastien Baranoff
 # Real-time endurance on the running bench (QEMU + c54x_exe through dspcon), machine loaded by
 # stress-ng (CPU on every core, disk). Start dspcon just before, so that the [chrono-cumul] counts

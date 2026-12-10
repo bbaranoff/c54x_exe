@@ -1,5 +1,7 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later AND TU-Berlin-2.0
 ; Copyright (C) 2026 Bastien Baranoff
+; Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+; Not affiliated with or endorsed by Osmocom.
 ;
 ; vocodeur.s - full-rate speech codec (GSM 06.10) of the free ROM, a port of libgsm 1.0.22
 ; (the reference used by gapk), bit-exact with it. libgsm's notice, kept as its licence asks:
@@ -30,8 +32,7 @@
 ;   and the 32-bit saturation of ADD Smem, 16 is GSM_ADD. Loops in RPTB.
 ;   gsm_asr / gsm_asl by 0..15 : one LD A, ASM, A.
 ;   SASR(x, n)       : LD / ADD with a negative shift (arithmetic, SXM).
-; No SAT, EXP, NORM or MACR, and no BC on C / NC (the emulated core decodes F808h / F80Ch as
-; BANZ).
+; No SAT, EXP, NORM or MACR.
 ;
 ; State in 6000h..63FFh (decoder) and 6400h..67FFh (encoder): zeroed by voc_init, as
 ; gsm_create() does (nrp = 40).
@@ -44,15 +45,15 @@ D_J             .set    6140h
 D_NRP           .set    6141h
 D_MSR           .set    6142h
 D_PAR           .set    6150h           ; 76 parameters in : LARc[8], 4 x (Nc, bc, Mc, xmaxc, xMc[13])
-D_ERP           .set    61A0h           ; 40
-D_WT            .set    61D0h           ; 160
+D_ERP           .set    61A0h
+D_WT            .set    61D0h
 D_S             .set    6270h           ; 160 samples out
 D_LARP          .set    6310h           ; 8 : LARp, then rp
-VT_FAC          .set    6320h           ; 8  } copied from tab_voc by voc_init
-VT_QLB          .set    6328h           ; 4  }
+VT_FAC          .set    6320h           ; 8 } copied from tab_voc by voc_init
+VT_QLB          .set    6328h
 VT_LARK         .set    632Ch           ; 24 } (B x 2, MIC, INVA) for the 8 LAR
-VT_NRFAC        .set    6344h           ; 8  }
-VT_DLB          .set    634Ch           ; 4  }
+VT_NRFAC        .set    6344h
+VT_DLB          .set    634Ch
 VT_H            .set    6350h           ; 11 } weighting filter
 VT_LARQ         .set    635Bh           ; 32 } (A, B, MAC, MIC) for the 8 LAR
 VT_N            .set    91              ; words of tab_voc
@@ -80,7 +81,7 @@ VOC_FIN_D       .set    63A0h           ; end of the decoder state zeroed by voc
 E_DP0           .set    6400h           ; 280 : dp0, dp = E_DP0 + 120
 E_DP            .set    6478h
 E_E             .set    6520h           ; 50 : e[-5..44], e = E_E + 5
-E_U             .set    6560h           ; 8
+E_U             .set    6560h
 E_LARPP         .set    6570h           ; 2 x 8
 E_J             .set    6580h
 E_Z1            .set    6581h
@@ -95,7 +96,7 @@ B_MUTE_DL       .set    4000h           ; B_MUTE_VOCODEC_DL : loudspeaker silent
 VSP_DRR         .set    0020h           ; microphone sample (in)
 VSP_DXR         .set    0021h           ; loudspeaker sample (out)
 VSP_SPC         .set    0022h           ; port control : XRST | RRST
-IMR_VSP         .set    0010h           ; IT 20
+IMR_VSP         .set    0010h
 V_ANU           .set    6A00h           ; 512 : microphone ring
 V_AND           .set    6C00h           ; 512 : loudspeaker ring
 V_ULW           .set    6E00h           ; ring counters (16 bits, modular)
@@ -111,14 +112,14 @@ VOC_FIN_V       .set    6E30h
 VT_NSH          .set    6F40h           ; 16 : 0, -1, ..., -15 (ASM for asr_v)
 ; encoder scratch
 E_SIN           .set    6600h           ; 160 samples in
-E_SO            .set    66A0h           ; 160
+E_SO            .set    66A0h
 E_PAR           .set    6740h           ; 76 parameters out (gsm_explode order)
 E_LACF          .set    67A0h           ; 9 longs
-E_P             .set    67C0h           ; 9
-E_K             .set    67D0h           ; 9
-E_X             .set    6800h           ; 40
-E_XM            .set    6830h           ; 13
-E_WT            .set    6840h           ; 40
+E_P             .set    67C0h
+E_K             .set    67D0h
+E_X             .set    6800h
+E_XM            .set    6830h
+E_WT            .set    6840h
 EX_NC           .set    6900h
 EX_NUM          .set    6901h
 EX_DEN          .set    6902h
@@ -155,7 +156,6 @@ EX_LRES         .set    6924h
 EX_LPOW         .set    6926h
 EX_EM           .set    6928h
 
-; ---------------------------------------------------------------------------------------------
 ; voc_init : codec state as gsm_create() leaves it
 voc_init:
         STM     #D_DP0, AR2
@@ -199,10 +199,10 @@ s16_h:
         LD      #32767, A
         RET
 s16_b:
-        LD      #8000h, A               ; -32768 (SXM)
+        LD      #8000h, A
         RET
 
-; asr_v : A >>= *(VX_SH) (0..15), arithmetic. Uses AR0.
+; asr_v : A >>= *(VX_SH) (0..15), arithmetic.
 asr_v:
         BITF    *(VX_SH), #0FFF0h       ; 0..15 : one shift by ASM = -n
         BC      av_n, TC
@@ -224,8 +224,7 @@ av_1:
         SFTA    A, -1
         B       av_l
 
-; ---------------------------------------------------------------------------------------------
-; fr_dec : Gsm_Decoder. In : D_PAR (76 parameters, gsm_explode order). Out : D_S (160).
+; fr_dec : Gsm_Decoder.
 fr_dec:
         PSHM    ST1
         PSHM    AR5
@@ -260,7 +259,7 @@ fd_sf:
         POPM    ST1
         RET
 
-; rpe_dec : Gsm_RPE_Decoding, AR5 -> (Nc, bc, Mc, xmaxc, xMc[13]). Out : D_ERP.
+; rpe_dec : Gsm_RPE_Decoding, AR5 -> (Nc, bc, Mc, xmaxc, xMc[13]).
 rpe_dec:
         CALL    xm_em
         B       rd_inv
@@ -569,7 +568,7 @@ tr_l:
         BANZ    tr_l, *AR7-
         RET
 tr_neg:
-        NEG     A                       ; temp = LARp == MIN_WORD ? MAX_WORD : -LARp
+        NEG     A                       ; temp = LARp == MIN_WORD ?
         SSBX    OVM                     ; sat16 inline : A << 16 saturated at 32 bits, then back
         SFTA    A, 15                   ; (SFTA shifts at most 15)
         SFTA    A, 1
@@ -660,8 +659,7 @@ pp_fin:
         RSBX    FRCT
         RET
 
-; =============================================================================================
-; fr_enc : Gsm_Coder. In : E_SIN (160 samples). Out : E_PAR (76 parameters, gsm_explode order).
+; fr_enc : Gsm_Coder.
 fr_enc:
         PSHM    ST1
         PSHM    AR5
@@ -743,7 +741,7 @@ fe_dp:
         POPM    ST1
         RET
 
-; sat32 : A <- A saturated to 32 bits (GSM_L_ADD). Uses B.
+; sat32 : A <- A saturated to 32 bits (GSM_L_ADD).
 sat32:
         LD      A, B
         SFTA    B, -15
@@ -760,7 +758,7 @@ s32_b:
         LD      #8000h, 16, A
         RET
 
-; asl_v : A <<= *(VX_SH). Uses AR0.
+; asl_v : A <<= *(VX_SH).
 asl_v:
         BITF    *(VX_SH), #0FFF0h       ; 0..15 : one shift by ASM = n
         BC      al_n, TC
@@ -779,7 +777,7 @@ al_1:
         SFTA    A, 1
         B       al_l
 
-; norm : gsm_norm(A), A > 0 on 32 bits -> A. Uses B.
+; norm : gsm_norm(A), A > 0 on 32 bits -> A.
 norm:
         ST      #0, *(EX_N)
 nm_l:
@@ -795,7 +793,7 @@ nm_f:
         LD      *(EX_N), A
         RET
 
-; gdiv : A <- gsm_div(*(EX_NUM), *(EX_DEN)), 0 <= num <= den. Uses B, AR0.
+; gdiv : A <- gsm_div(*(EX_NUM), *(EX_DEN)), 0 <= num <= den.
 gdiv:
         LD      *(EX_NUM), A
         BC      gd_0, AEQ
@@ -970,7 +968,7 @@ rf_a:
         STL     A, *AR4+
         BANZ    rf_a, *AR7-
         STM     #E_PAR, AR5
-        ST      #1, *(EX_I)             ; n
+        ST      #1, *(EX_I)
 rf_n:
         LD      *(E_P + 1), A           ; temp = GSM_ABS(P[1])
         ABS     A
@@ -1116,7 +1114,7 @@ qu_l:
         SFTA    A, -16
         RSBX    OVM
         SFTA    A, -9
-        LD      A, B                    ; temp > MAC ? MAC - MIC : temp < MIC ? 0 : temp - MIC
+        LD      A, B                    ; temp > MAC ?
         SUB     *AR3(2), B
         BC      qu_h, BGT
         LD      A, B
@@ -1147,7 +1145,7 @@ sa_flt:
         SSBX    FRCT                    ; 2 a b : GSM_MULT_R(a, b) = high word of 2 a b + 8000h
         SSBX    OVM                     ; 32-bit saturation = GSM_ADD on the high words
 sa_k:
-        LD      *AR4, 16, A             ; di = sav = *s ; A(15-0) = FFFFh (see sf_k)
+        LD      *AR4, 16, A
         OR      #0FFFFh, A
         STH     A, *(EX_SAV)
         STM     #D_LARP, AR2
@@ -1189,11 +1187,11 @@ lp_m:
         STL     A, *(EX_SMAX)
 lp_m1:
         BANZ    lp_m, *AR7-
-        LD      *(EX_SMAX), 16, A       ; temp = dmax ? gsm_norm(dmax << 16) : 0
+        LD      *(EX_SMAX), 16, A       ; temp = dmax ?
         BC      lp_t, AEQ
         CALL    norm
 lp_t:
-        LD      A, B                    ; scal = temp > 6 ? 0 : 6 - temp
+        LD      A, B                    ; scal = temp > 6 ?
         SUB     #6, B
         BC      lp_s0, BGT
         NEG     A
@@ -1315,7 +1313,7 @@ ltp_ana:
         STLM    A, AR2
         NOP
         NOP
-        LD      *AR2, T                 ; bp
+        LD      *AR2, T
         LD      *(EX_PDP), A
         SUB     *AR5, A
         STLM    A, AR2                  ; dp[k - Nc]
@@ -1398,7 +1396,7 @@ gs_n:
         SUB     #4, A
         BC      gs_m, ALT
         LD      *(EX_I), A
-        STL     A, *AR5(2)              ; Mc
+        STL     A, *AR5(2)
         LD      #E_X, A                 ; xM[i] = x[Mc + 3 i]
         ADD     *(EX_I), A
         STLM    A, AR2
@@ -1485,11 +1483,8 @@ aq_q:
         MVDD    *AR2+, *AR3+
         RET
 
-; =============================================================================================
-; l1phy speech path : the microphone and the loudspeaker through the voice port, coded here.
-;
 ; it_vsp (IT 20, one sample at 8 kHz) : DRR -> microphone ring, loudspeaker ring -> DXR (0 when
-; empty). Interrupts the IDLE loop (the frame work runs in it_trame, interrupts masked).
+; empty).
 it_vsp:
         PSHM    ST0
         PSHM    ST1
@@ -1531,7 +1526,7 @@ iv_fin:
         RETE
 
 ; voc_ul : the last 160 microphone samples coded (fr_enc) into TCH_ENC (17 words, TI order :
-; d(0..181), 4 zeros, d(182..259)). Out : AR2 = TCH_ENC, for parole_ul. The read point follows
+; d(0..181), 4 zeros, d(182..259)).
 ; the ring 160 by 160 ; it is set back 224 behind the writer (64 samples of margin) when it
 ; falls under 160 or over 416 behind.
 voc_ul:
@@ -1621,8 +1616,8 @@ vp_r:
         RET
 
 ; voc_dl : the downlink frame of parole_dl (d(0..259) in TCH_D_DL, CRC in V_CRC) decoded
-; (fr_dec) into the loudspeaker ring. Bad frame : the previous frame again once, then silence
-; (06.11 substitution, simplified). voc_fac : a block stolen by FACCH, a bad frame.
+; (fr_dec) into the loudspeaker ring.
+; (06.11 substitution, simplified).
 ; B_MUTE_VOCODEC_DL : silence.
 voc_fac:
         PSHM    ST1
@@ -1742,8 +1737,7 @@ vd_mot:
         BANZ    vd_mot, *AR7-
         RET
 
-
-; tables (libgsm table.c), copied to VT_FAC.. by voc_init
+; tables (libgsm table.c), copied to VT_FAC..
 tab_voc:
         .word   18431, 20479, 22527, 24575, 26623, 28671, 30719, 32767     ; FAC (4.6)
         .word   3277, 11469, 21299, 32767                                  ; QLB (4.3b)

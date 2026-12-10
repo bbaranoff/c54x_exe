@@ -1,57 +1,40 @@
 #!/bin/bash
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # isoler.sh - reserve CPU cores for the real-time chain (c54x_exe, QEMU, ...), for the bridge and for the
 # core network, and keep the desktop off them.
-#
-#   ./isoler.sh on        1. cores: user.slice / system.slice / init.scope restricted to the OTHER cpus
-#                            (systemd AllowedCPUs=, runtime: gone at reboot), movable IRQs moved away too
-#                         2. chain: writes /run/c54x-isol.env; run.sh reads it and launches the chain
-#                            with taskset -c <reserved> chrt -f <prio> (its RT_CPUS / RT_FIFO), in banc.slice
-#                         3. bridge + core network, on their own reserved cpus (CPUS_RESEAU):
-#                            - the BRIDGE (pont_dsp.py / pont.py / air.py) alone on the first core of the set
-#                              (run.sh: RT_CPUS_PONT), nothing else is ever scheduled there
-#                            - the core network (osmo-stp/hlr/mgw/msc/bsc/ggsn/sgsn, sip-connector, asterisk,
-#                              and the BTS side: osmo-bts-trx, osmo-pcu) in reseau.slice on the rest of the set:
-#                              a runtime drop-in Slice=reseau.slice per unit (taken at the unit's next start),
-#                              the same daemons launched outside systemd are moved there at once
-#                            - a qosmo (qemu-system-arm) launched outside run.sh (the fork's 40-qemu.sh, a
-#                              tmux pane) is moved to banc.slice and pinned on QEMU's core
-#                         4. frequency: performance profile + governor, warns when on battery
-#                         5. kernel housekeeping off the reserved cpus: unbound workqueues and the movable
-#                            kernel threads (jbd2, kswapd, rcu_preempt...) on the desktop's cpus
-#                         6. the real-time GUARD (c54x-garde, see below)
-#   ./isoler.sh adopter   only the "moved at once" part of step 3, for daemons started after "on"
-#                         (osmo-operator's start.sh calls it once the core and the BTS are up)
-#   ./isoler.sh off       undo everything
-#   ./isoler.sh status    what is in place, who runs on the reserved cpus
-#   ./isoler.sh grub      print (does NOT apply) the boot-time isolation: isolcpus / nohz_full / rcu_nocbs
-#   ./isoler.sh garde     the guard loop itself (run by "on" as the transient unit c54x-garde)
-#
-# THE GUARD: REAL TIME WITHOUT FREEZING THE MACHINE. A SCHED_FIFO thread that never sleeps (QEMU's TCG
+# ./isoler.sh on 1.
+# - the BRIDGE (pont_dsp.py / pont.py / air.py) alone on the first core of the set
+# (run.sh: RT_CPUS_PONT), nothing else is ever scheduled there
+# - the core network (osmo-stp/hlr/mgw/msc/bsc/ggsn/sgsn, sip-connector, asterisk,
+# and the BTS side: osmo-bts-trx, osmo-pcu) in reseau.slice on the rest of the set:
+# a runtime drop-in Slice=reseau.slice per unit (taken at the unit's next start),
+# - a qosmo (qemu-system-arm) launched outside run.sh (the fork's 40-qemu.sh, a
+# kernel threads (jbd2, kswapd, rcu_preempt...) on the desktop's cpus
+# (osmo-operator's start.sh calls it once the core and the BTS are up)
+# ./isoler.sh off undo everything
+# ./isoler.sh status what is in place, who runs on the reserved cpus
+# ./isoler.sh grub print (does NOT apply) the boot-time isolation: isolcpus / nohz_full / rcu_nocbs
 # vCPU, a polling loop) leaves the kernel threads bound to its cpu (kworker, ksoftirqd) 5 % of the time
-# (sched_rt_runtime_us); this kernel has no RCU_BOOST either. Work queued there then crawls, and whatever
-# waits for it (file system, memory, GPU) with it: the whole desktop freezes. Such a thread gains nothing
-# from SCHED_FIFO on a cpu reserved for it. c54x-garde (FIFO 50, on the desktop's cpus) keeps SCHED_FIFO
+# (sched_rt_runtime_us); this kernel has no RCU_BOOST either.
+# waits for it (file system, memory, GPU) with it: the whole desktop freezes.
+# from SCHED_FIFO on a cpu reserved for it.
 # for the threads that sleep and wake up (what real time is for) and:
-#   - a user real-time thread above GARDE_BUSY % (90) of a cpu for GARDE_DUREE s (5) in a row goes back to
-#     SCHED_OTHER nice GARDE_NICE (-10): still alone on its reserved cpu, but the kernel gets in again
-#   - a kernel stall (RCU stall, workqueue lockup, soft lockup, hung task) or Tctl above TEMP_MAX (95 °C):
-#     EVERY user real-time thread goes back to SCHED_OTHER at once
-# Each action is logged (journal: -t c54x-garde, and ./isoler.sh status). GARDE=0 ./isoler.sh on: no guard.
-#
-#   BUREAU=4           logical cpus left to the desktop and the other services (default: 4 when the machine
-#                      still has four cores for the bench then, 2 otherwise); everything else is shared
-#                      between the chain and the bridge + core network, according to the number of cores of
-#                      the machine (table below, "THE LAYOUT FOLLOWS THE MACHINE")
-#   CPUS=8-15          cpus of the chain, to force them
-#   CPUS_RESEAU=2-7    cpus of the bridge + core network, to force them (CPUS_RESEAU= empty: none, bridge and
-#                      core network stay where they were)
-#   FIFO=20            SCHED_FIFO priority of the chain (stay below 50; FIFO= empty: keep run.sh's nice)
-#   RESEAU_UNITES="osmo-msc ..."   the units of the core network (default: the list above)
-#   GARDE=1            the guard (GARDE=0: none); GARDE_BUSY=90 GARDE_DUREE=5 GARDE_NICE=-10 TEMP_MAX=95
-#   RELANCER=1         ./isoler.sh on restarts the core units that are running, so that they move now
-#
+# - a user real-time thread above GARDE_BUSY % (90) of a cpu for GARDE_DUREE s (5) in a row goes back to
+# SCHED_OTHER nice GARDE_NICE (-10): still alone on its reserved cpu, but the kernel gets in again
+# - a kernel stall (RCU stall, workqueue lockup, soft lockup, hung task) or Tctl above TEMP_MAX (95 °C):
+# EVERY user real-time thread goes back to SCHED_OTHER at once
+# Each action is logged (journal: -t c54x-garde, and ./isoler.sh status).
+# BUREAU=4 logical cpus left to the desktop and the other services (default: 4 when the machine
+# between the chain and the bridge + core network, according to the number of cores of
+# the machine (table below, "THE LAYOUT FOLLOWS THE MACHINE")
+# CPUS=8-15 cpus of the chain, to force them
+# CPUS_RESEAU=2-7 cpus of the bridge + core network, to force them (CPUS_RESEAU= empty: none, bridge and
+# FIFO=20 SCHED_FIFO priority of the chain (stay below 50; FIFO= empty: keep run.sh's nice)
+# RESEAU_UNITES="osmo-msc ..." the units of the core network (default: the list above)
 # run.sh picks this up by itself (launch only; RT_CPUS / RT_FIFO / RT_CPUS_PONT in the environment keep
-# priority, ISOL_FAIT=1 ./run.sh ignores the isolation). Nothing here survives a reboot.
+# priority, ISOL_FAIT=1 ./run.sh ignores the isolation).
 set -uo pipefail
 ENVF=/run/c54x-isol.env
 ETAT=/run/c54x-isol.etat
@@ -70,14 +53,11 @@ moins() { comm -23 <(etendre "$1" | tr ' ' '\n' | sort) <(etendre "$2" | tr ' ' 
 topo() { lscpu -p=CPU,CORE | grep -v '^#'; }                       # "cpu,core" lines
 # the "cpu,core" lines of the cpu list $1, sorted by core then cpu
 topo_de() { topo | awk -F, -v l=" $(etendre "$1") " 'index(l, " "$1" ")' | sort -t, -k2n -k1n; }
-# THE LAYOUT FOLLOWS THE MACHINE. The desktop keeps BUREAU logical cpus, rounded up to whole physical cores:
-# 4 when that still leaves four cores to the bench, 2 otherwise. Every other core goes to the bench:
-#   cores for the bench   1    2    3    4    5    6    7    8   ...
-#   chain                 1    2    2    2    3    3    4    4   (half, rounded up; two as soon as possible)
-#   bridge + core network 0    0    1    2    2    3    3    4   (the rest)
-# e.g. 8 cores / 16 threads: desktop 0-3, bridge 4-5, core network 6-9, chain 10-15 (dsp 10, qemu 12-13,
-# rest 14-15); 4 cores / 8 threads: desktop 0-1, bridge 2, core network 3, chain 4-7. A single core: nothing
-# is reserved. The physical cores, the best for real time first: the fast ones (hybrid cpus: the P cores,
+# chain 1 2 2 2 3 3 4 4 (half, rounded up; two as soon as possible)
+# bridge + core network 0 0 1 2 2 3 3 4 (the rest)
+# e.g.
+# rest 14-15); 4 cores / 8 threads: desktop 0-1, bridge 2, core network 3, chain 4-7.
+# is reserved.
 # within 20 % of the fastest), then the highest numbered; core 0 (boot cpu, IRQs) goes to the desktop.
 BUREAU="${BUREAU:-auto}"
 coeurs_tries() {
@@ -195,7 +175,6 @@ noyau_rendre() {
     rm -f "$ETAT.wq" "$ETAT.kthr"
 }
 
-# --- the real-time guard (see the header) -----------------------------------------------------------
 GARDE_UNITE=c54x-garde
 GARDE_LOG=/run/c54x-isol.garde
 GARDE_BUSY="${GARDE_BUSY:-90}"
@@ -232,7 +211,6 @@ garde() {
     tick="$(getconf CLK_TCK)"
     declare -A prec=() chaud=()
     noter "guard active: a real-time thread above $GARDE_BUSY % for ${GARDE_DUREE} s goes back to SCHED_OTHER; kernel stall or Tctl > $TEMP_MAX °C: all of them"
-    # the kernel log, from now on: stalls -> emergency
     ( dmesg -W 2>/dev/null || dmesg -w 2>/dev/null ) | while read -r l; do
         case "$l" in
             *"detected stall"*|*"rcu: INFO"*|*"workqueue lockup"*|*"soft lockup"*|*"hard LOCKUP"*|*"blocked for more than"*)
@@ -346,14 +324,13 @@ reseau_poser() {
     fi
     adopter
 }
-# a transient scope "$1-adopte-*.scope" in the slice $2 that takes the processes $3.. (their threads follow)
+# a transient scope "$1-adopte-*.scope" in the slice $2 that takes the processes $3..
 adopter_dans() {
     local nom="$1" tranche="$2"; shift 2
     busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit \
         'ssa(sv)a(sa(sv))' "$nom-adopte-$(date +%s%N).scope" fail 2 PIDs au "$#" "$@" Slice s "$tranche" 0 >/dev/null
 }
 noms_de() { local p; for p in "$@"; do printf '%s(%s) ' "$(cat "/proc/$p/comm" 2>/dev/null)" "$p"; done; }
-# qemu-system-arm outside banc.slice: not launched by run.sh, so confined with the desktop
 errants_qemu() {
     local p; for p in $(pgrep -x qemu-system-arm 2>/dev/null); do
         case "$(cut -d: -f3- "/proc/$p/cgroup" 2>/dev/null)" in /banc.slice/*) ;; *) echo "$p" ;; esac
@@ -446,7 +423,6 @@ status)
     for t in "${TRANCHES[@]}" "$TRANCHE_RESEAU"; do printf '  %-13s effective cpus %s\n' "$t" "$(cat "/sys/fs/cgroup/$t/cpuset.cpus.effective" 2>/dev/null || echo "$TOUS (no cpuset)")"; done
     printf '  governor      %s   boost %s   mains %s\n' "$(sort -u /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor | paste -sd,)" \
         "$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || echo '?')" "$(secteur && echo yes || echo NO)"
-    # real-time budget: a SCHED_FIFO cpu above sched_rt_runtime_us (950 ms per s) is frozen for the rest of the second
     _rt="$CPUS${C_PONT:+,$C_PONT}"
     printf '  rt budget     %s ms used of %s per second, cpus %s (throttled now: %s; since boot: %s)\n' \
         "$(for c in $(etendre "$_rt"); do grep -A12 "^rt_rq\[$c\]" /sys/kernel/debug/sched/debug 2>/dev/null | awk '/rt_time/ { printf "%d ", $3 }'; done)" \

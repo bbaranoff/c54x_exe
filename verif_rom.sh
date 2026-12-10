@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # Copyright (C) 2026 Bastien Baranoff
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
@@ -27,7 +30,6 @@ ORIGINAL=https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt
 # SHA-256 taken from the original on 2026-10-29 (721860 bytes).
 REF_SHA256=e35798f50fd0a29aa61cd53e417c010d7f172582c7bc055211daab8af1e05470
 MIRRORS=(
-    # [2026-12-04] FreeCalypso's public dump, nowhere else: we do not redistribute the TI ROM
     # (REF_SHA256 checks it; a dump of your own phone: tools/dsp-dump-test.sh in c54x_exe)
     https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt
 )

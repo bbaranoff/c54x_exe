@@ -1,73 +1,62 @@
 #!/usr/bin/env bash
-# run.sh - the MOBILE side of the Calypso bench, process by process, without the network.
-#
-# [2026-12-04] THREE PHASES, as osmo-operator/start.sh runs them (after the operator):
-#   ./run.sh --dsp      PHASE DSP    dspcon: c54x_exe on the TI mask-ROM, served on DSP_SOCK  (step 1, b)
-#   ./run.sh --qosmo    PHASE QOSMO  qosmocon: QEMU -M calypso joined to the DSP + romload,
-#                                    then the mobile (or the transceiver)                     (steps 2, 3, 4)
-#   ./run.sh --norf     PHASE NORF   norf: the bridge to the BTS, or the air; the voice port  (step 5)
-#   ./run.sh            the three in a row
-#
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
+# THREE PHASES, as osmo-operator/start.sh runs them (after the operator):
+# ./run.sh --dsp PHASE DSP dspcon: c54x_exe on the TI mask-ROM, served on DSP_SOCK (step 1, b)
+# ./run.sh --qosmo PHASE QOSMO qosmocon: QEMU -M calypso joined to the DSP + romload,
+# then the mobile (or the transceiver) (steps 2, 3, 4)
+# ./run.sh --norf PHASE NORF norf: the bridge to the BTS, or the air; the voice port (step 5)
+# ./run.sh the three in a row
 # Two setups (MODE):
-#   dsp    (default) 1. c54x_exe --arm   the TMS320C54x DSP, TI mask-ROM, outside QEMU
-#                    2. qosmo            the ARM + osmocom-bb layer1 (CALYPSO_DSP_EXTERN=1)
-#                    3. osmocon          romload on the serial0 pty, L1CTL relay
-#                    4. mobile           osmocom-bb layer 2/3
-#                    5. pont_dsp.py      (PONT=1) BTS bursts -> DSP (--dsp-port 6702);
-#                                        the DSP bridge (pont/dsp/), TCH switch followed from the firmware
-#   grgsm            2. qosmo            the ARM + layer1 with the gr-gsm layer 1 (shunt)
-#                    3. osmocon  4. mobile  5. pont.py (PONT=1) BTS bursts -> gr-gsm L1
+# dsp (default) 1.
+# the DSP bridge (pont/dsp/), TCH switch followed from the firmware
+# grgsm 2.
 # The bridge needs the BTS (osmo-bts-trx, TRXD 5700): without network it starts and waits.
-#   OSMO_TRX=1       THE PHONE IS THE TRX OF BTS#0 (start-native.sh --osmo-trx):
-#                    2. qosmo on trx.highram.elf (osmocom-bb-transceiver, "trx" app by Sylvain Munaut)
-#                    4. transceiver (host, osmocom-bb-transceiver, patches/osmocom-bb-transceiver-qemu-bench)
-#                       INSTEAD OF mobile: L1CTL on $L2_SOCK, TRXD 5700-5702 facing osmo-bts-trx,
-#                       --no-sync (no cell to listen to), a single RX timeslot (OSMO_TRX_TS_MASK=0x01);
-#                       the TX mask stays 0xe3 (TS 5,6,7,0,1): prim_bts.c only serves the TS0 BCCH if
-#                       tx_start == 5 (TX window shifted by 3 slots). -m 0x01 would also set
-#                       TX=0x01 -> tx_start 0 -> dummy on every frame (DUMMY only, FB 0, SB 0).
-#                    5. no bridge: it would hold the same ports 5700-5702 (PONT forced to 0)
-#                    OSMO_TRX_ARGS (default "--no-sync -e 3", + "-r $OSMO_TRX_RT" SCHED_RR 20), TRANSCEIVER (binary path).
-#   INSTANCE=2       A SECOND COMPLETE CHAIN next to the first (banc-mobile while banc-trx runs):
-#                    run.sh re-executes itself in a private mount namespace where /dev/shm IS
-#                    /dev/shm/calypso2 (as seen from the host), and the host's real /dev/shm is
-#                    visible at /run/calypso-shm-hote; no /dev/shm/... path in the code changes.
-#                    RUNDIR /tmp/c54x-pont2, L1CTL /tmp/osmocom_l2_2, DSP socket /tmp/calypso_dsp2.sock,
-#                    monitor, gdb 1235/44445, keyboard /tmp/calypso_keys2.sock, BSP udp 6712, mobile VTY
-#                    +100, 4347 (copy of mobile_pont.cfg; 4257 belongs to osmo-ggsn), PANNEAU_LOGS=none. AIR=1 (default in instance 2):
-#                    step 5 = pont/air.py, the air between the two Calypsos (TX bursts of one to the BSP
-#                    of the other) instead of the bridge.
-#   FIRMWARE_APP=rssi  a firmware app ALONE on the ARM + the DSP (rssi, menu, hello_world,
-#                    snake_game...: board/compal_e88/<app>.highram.elf): steps 1-3, neither mobile
-#                    nor bridge. The C123 screen and keyboard are emulated (qosmo:
-#                    calypso_st7558.c -> /dev/shm/calypso_lcd, calypso_armio.c <- /tmp/calypso_keys.sock);
-#                    the window: c123 (osmo-gtk/tools/osmo-c123-gtk.py)
-#
-#   ./run.sh                 launch everything      ./run.sh --status    what is running
-#   MODE=grgsm ./run.sh      gr-gsm setup           ./run.sh --logs      follow the logs
-#   PONT=1 ./run.sh          with the bridge        ./run.sh --stop      stop everything, clean up
-#   ./run.sh --step N        a single step (the previous ones must be running)
+# OSMO_TRX=1 THE PHONE IS THE TRX OF BTS#0 (start-native.sh --osmo-trx):
+# INSTEAD OF mobile: L1CTL on $L2_SOCK, TRXD 5700-5702 facing osmo-bts-trx,
+# --no-sync (no cell to listen to), a single RX timeslot (OSMO_TRX_TS_MASK=0x01);
+# the TX mask stays 0xe3 (TS 5,6,7,0,1): prim_bts.c only serves the TS0 BCCH if
+# tx_start == 5 (TX window shifted by 3 slots).
+# TX=0x01 -> tx_start 0 -> dummy on every frame (DUMMY only, FB 0, SB 0).
+# OSMO_TRX_ARGS (default "--no-sync -e 3", + "-r $OSMO_TRX_RT" SCHED_RR 20), TRANSCEIVER (binary path).
+# run.sh re-executes itself in a private mount namespace where /dev/shm IS
+# /dev/shm/calypso2 (as seen from the host), and the host's real /dev/shm is
+# visible at /run/calypso-shm-hote; no /dev/shm/...
+# RUNDIR /tmp/c54x-pont2, L1CTL /tmp/osmocom_l2_2, DSP socket /tmp/calypso_dsp2.sock,
+# monitor, gdb 1235/44445, keyboard /tmp/calypso_keys2.sock, BSP udp 6712, mobile VTY
+# step 5 = pont/air.py, the air between the two Calypsos (TX bursts of one to the BSP
+# of the other) instead of the bridge.
+# FIRMWARE_APP=rssi a firmware app ALONE on the ARM + the DSP (rssi, menu, hello_world,
+# snake_game...: board/compal_e88/<app>.highram.elf): steps 1-3, neither mobile
+# nor bridge.
+# calypso_st7558.c -> /dev/shm/calypso_lcd, calypso_armio.c <- /tmp/calypso_keys.sock);
+# the window: c123 (osmo-gtk/tools/osmo-c123-gtk.py)
+# ./run.sh launch everything ./run.sh --status what is running
+# MODE=grgsm ./run.sh gr-gsm setup ./run.sh --logs follow the logs
+# PONT=1 ./run.sh with the bridge ./run.sh --stop stop everything, clean up
+# ./run.sh --step N a single step (the previous ones must be running)
 # Variables: MODE, PONT, LOCKSTEP (1: QEMU waits for the DSP on every frame), INSNS (auto: freq/nproc),
-#   VERB (-v), IQ (none|fcch|cell|...), AMP (30000),
-#   QOSMO, FIRMWARE_ELF, FIRMWARE_BIN, DSPCON, QOSMOCON, MOBILE, MOBILE_CFG, PONT_PY, RUNDIR, L2_SOCK.
-#   UL_RAW (1: the bridge sends the ROM's final bursts as they are; 0: host coding), MONTANT_EFFACE_TASK_RA.
-#   Real time: RT_NICE (-10 by default, empty = none), RT_FIFO (SCHED_FIFO, e.g. 20, root), RT_CPUS (taskset,
-#   e.g. 1-3), RT_RENICE_AUTRES (e.g. 15: renice of the panel tools); ./run.sh --charge  who consumes what.
-# Details, expectations and checks: LAUNCH.md alongside. Noise (BRUIT_MODE, inactive by default): BRUIT_ block at the end.
+# VERB (-v), IQ (none|fcch|cell|...), AMP (30000),
+# QOSMO, FIRMWARE_ELF, FIRMWARE_BIN, DSPCON, QOSMOCON, MOBILE, MOBILE_CFG, PONT_PY, RUNDIR, L2_SOCK.
+# UL_RAW (1: the bridge sends the ROM's final bursts as they are; 0: host coding), MONTANT_EFFACE_TASK_RA.
+# Real time: RT_NICE (-10 by default, empty = none), RT_FIFO (SCHED_FIFO, e.g.
+# e.g.
+# Details, expectations and checks: LAUNCH.md alongside.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # ISOLATION (./isoler.sh on): the desktop and the services are confined to the non-reserved cpus by
 # their cgroup, and so is this shell when it comes from a terminal: taskset onto the reserved cpus
-# would be refused. A launch therefore moves itself once into banc.slice (no cpu restriction), keeps
+# would be refused.
 # the helpers (BTS, panel...) on the ordinary cpus, and hands the reserved ones to the chain through
-# RT_CPUS / RT_FIFO (the environment keeps priority). ISOL_FAIT=1 ./run.sh: ignore the isolation.
+# RT_CPUS / RT_FIFO (the environment keeps priority).
 if [ -r /run/c54x-isol.env ] && [ -z "${ISOL_FAIT:-}" ] && [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null; then
     case "${1:-}" in ""|--step|--dsp|--qosmo|--norf)
         . /run/c54x-isol.env
         # Instance 1, RT_CPUS not forced: the DSP alone on one thread of the first reserved core, QEMU on
-        # the second core, the rest of the chain on what is left. Measured 2026-11-20 (camped, idle): on
+        # the second core, the rest of the chain on what is left.
         # 12-15 as a whole the DSP and the QEMU vCPU sat on the two threads of the SAME core 45 % of the
-        # time; split, "DSP >4.62 ms" goes from ~23 to ~10 frames per 1000. The other instances run on
+        # time; split, "DSP >4.62 ms" goes from ~23 to ~10 frames per 1000.
         # ISOL_CPUS_INSTANCES: the cores beyond the DSP's and QEMU's when the machine has them, the
         # whole reserved set otherwise.
         # The bridge (pont_dsp.py / pont.py / air.py) alone on its own reserved core, and the BTS that
@@ -84,15 +73,14 @@ fi
 MODE="${MODE:-dsp}"
 PONT="${PONT:-0}"
 # INSTANCE=N (N != 1): private /dev/shm = the host's /dev/shm/calypsoN; the real /dev/shm stays
-# readable at /run/calypso-shm-hote (the air reads the TX ring of instance 1 there). The processes
-# launched here inherit the namespace; --stop/--status re-run with INSTANCE=N enter it too.
+# readable at /run/calypso-shm-hote (the air reads the TX ring of instance 1 there).
 INSTANCE="${INSTANCE:-1}"
 # PER-INSTANCE SETTINGS: instances/instance-$INSTANCE.env (written by the web page tools/osmo-reglages.py,
-# template instances/instance.env.example). `: "${VAR:=value}"` lines: the environment (start-native.sh, command
-# line) keeps priority, then the file, then the defaults below. Exported (set -a) for c54x_exe/QEMU/bridge.
+# template instances/instance.env.example).
+# line) keeps priority, then the file, then the defaults below.
 INSTANCE_ENV="${INSTANCE_ENV:-/opt/GSM/osmo-operator/instances/instance-$INSTANCE.env}"
 # The plan and the parameters of the mobiles (ARFCN of each BTS, stick, VTY, sockets): ONE source,
-# operator/lib/ms-cfg.sh. The BTS a mobile camps on is MS_BTS (0 main cell, 1 side-car).
+# operator/lib/ms-cfg.sh.
 MS_CFG_LIB="${MS_CFG_LIB:-${OPERATOR_ROOT:-/opt/GSM/operator}/lib/ms-cfg.sh}"
 # shellcheck source=/opt/GSM/operator/lib/ms-cfg.sh
 . "$MS_CFG_LIB" || { printf '\033[1;31m[run] FAILED:\033[0m %s missing (osmo-operator)\n' "$MS_CFG_LIB" >&2; exit 1; }
@@ -125,21 +113,18 @@ if [ "$INSTANCE" != 1 ]; then
 fi
 AIR="${AIR:-0}"
 AIR_PY="${AIR_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/air.py}"
-# [2026-12-04] norf (no_rf/pont/norf.py, /usr/local/bin/norf): the air, the bridge and the
-# voice port of the bench without RF - the arguments of each instance are computed there, once.
+# norf (no_rf/pont/norf.py, /usr/local/bin/norf): the air, the bridge and the
 NORF="${NORF:-$(command -v norf || echo "${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/norf.py")}"
 QOSMO="${QOSMO:-/opt/GSM/qosmo}"
-# [2026-12-10] THE BINARIES ARE THE SYSTEM'S: /usr/local/bin (make install, local builds), then /usr/bin
-# (packages), never a source tree. QEMU alone may also sit next to qosmocon (package install,
-# /opt/GSM/qemu-install/bin). QEMU=, QOSMOCON=, DSPCON=, C54X_BIN= still win.
+# THE BINARIES ARE THE SYSTEM'S: /usr/local/bin (make install, local builds), then /usr/bin
+# (packages), never a source tree.
+# /opt/GSM/qemu-install/bin).
 bin_banc() {
     local d
     for d in /usr/local/bin /usr/bin; do [ -x "$d/$1" ] && { printf '%s/%s' "$d" "$1"; return 0; }; done
     printf '/usr/local/bin/%s' "$1"
 }
-# [2026-12-04] THE TWO LAUNCHERS. dspcon (this repository, src/dspcon.c): c54x_exe on the mask-ROM,
-# served on DSP_SOCK. qosmocon (qosmo, tools/qosmocon): qemu-system-arm -M calypso joined to that
-# socket (CALYPSO_DSP_EXTERN) AND the romload of the firmware - osmocon's options and sockets.
+# served on DSP_SOCK.
 DSPCON="${DSPCON:-$(bin_banc dspcon)}"
 C54X_BIN="${C54X_BIN:-$(bin_banc c54x_exe)}"
 QOSMOCON="${QOSMOCON:-$(bin_banc qosmocon)}"
@@ -147,7 +132,7 @@ if [ -z "${QEMU:-}" ]; then
     QEMU="$(bin_banc qemu-system-arm)"
     [ -x "$QEMU" ] || QEMU="$(dirname "$(readlink -f "$QOSMOCON")")/qemu-system-arm"
 fi
-# Firmware: the original layer1.highram, unmodified. FIRMWARE_ELF=... for another binary.
+# Firmware: the original layer1.highram, unmodified.
 _FW=/opt/GSM/firmware/board/compal_e88
 # OSMO_TRX=1: trx.highram firmware (the Calypso transmits the BTS), host app transceiver.
 OSMO_TRX="${OSMO_TRX:-0}"
@@ -157,9 +142,7 @@ if [ -n "$FIRMWARE_APP" ]; then
     FIRMWARE_BIN="${FIRMWARE_ELF%.elf}.bin"
     PONT=0
 fi
-# RSSI: realistic air by default (calypso_bsp.c CALYPSO_AIR_NIVEAUX: the cell only on its ARFCN, DL/UL
 # levels, noise elsewhere) and, with a classic BTS (pont_dsp.py alive), no air.py: the downlink arrives
-# through the bridge's copy (PONT_DSP_COPIES, udp 6762). Set here and not in banc-rssi, so that any
 # launcher gets the same behaviour.
 if [ "$FIRMWARE_APP" = rssi ]; then
     export CALYPSO_AIR_NIVEAUX="${CALYPSO_AIR_NIVEAUX:-1}"
@@ -169,8 +152,7 @@ fi
 # OSMO_TRX_TS1=1 (instance 1, with OSMO_TRX=1): a SECOND Calypso TRX for TS1 (TCH/F, the calls): the
 # instance OSMO_TRX_TS1_INSTANCE (3) is launched before the transceiver (steps 1-3 only, OSMO_TRX_PHONE=2:
 # trx firmware, L1CTL /tmp/osmocom_l2_3, no transceiver, no air) and the transceiver takes
-# "-2 -L /tmp/osmocom_l2_3" (phone 2 = TS1 TX+RX, prim_bts.c SLOT 0 / tn 1). Its BSP (udp 6752) has no
-# SB to align on: CALYPSO_BSP_TRX_OFFSET=-1 (firmware fn = tick - 1, measured on phone 1). The air
+# "-2 -L /tmp/osmocom_l2_3" (phone 2 = TS1 TX+RX, prim_bts.c SLOT 0 / tn 1).
 # (instance 2) also connects this ring (--c-ring/--c-port).
 # OSMO_TRX_TS1=0 by default: the 2nd phone has an independent fn (downlink TCH ~80 bits wrong for the
 # mobile, ASSIGNMENT FAILURE); only the ONE Calypso TS0+TS1 setup (OSMO_TRX_TCH=1) completes a call.
@@ -185,9 +167,8 @@ if [ "$OSMO_TRX" = 1 ] && [ "$AIR" = 1 ] && [ "$INSTANCE" != 1 ] && [ "$OSMO_TRX
     OSMO_TRX=0
 fi
 if [ "$OSMO_TRX" = 1 ]; then
-    # The trx firmware OVERRIDES: /etc/default/osmo-banc (GPRS profile) sets FIRMWARE_ELF=layer1.highram.gprs
     # in the environment, and a "${FIRMWARE_ELF:-trx}" would let it through: the transceiver would speak
-    # BTS_MODE (0x1f) to a layer1 that does not know it. OSMO_TRX_FIRMWARE=<elf> for another trx.
+    # BTS_MODE (0x1f) to a layer1 that does not know it.
     [ -n "${FIRMWARE_ELF:-}" ] && [ "${FIRMWARE_ELF##*/}" != "${OSMO_TRX_FIRMWARE:-trx.highram.elf}" ] \
         && printf '\033[1m[run dsp]\033[0m OSMO_TRX=1: firmware %s ignored, trx.highram.elf instead\n' "$FIRMWARE_ELF"
     FIRMWARE_ELF="${OSMO_TRX_FIRMWARE:-$_FW/trx.highram.elf}"
@@ -198,8 +179,7 @@ if [ "$OSMO_TRX" = 1 ]; then
     [ -x "$TRANSCEIVER" ] || TRANSCEIVER="$(command -v transceiver || echo "$TRANSCEIVER")"
     # OSMO_TRX_TCH=1 (default): the phone serves TS0 AND TS1 (TCH/F, the calls): masks 0x03, the patched
     # firmware transmits both slots of its TX window (prim_bts.c) and reports TS1 from rx[2]; c54x_exe
-    # publishes both bursts from the page (CALYPSO_TRX_TX_SLOTS=2) and writes the TS1 uplink into the
-    # page. OSMO_TRX_TCH=0: TS0 only (0x01).
+    # page.
     # with phone 2 (OSMO_TRX_TS1=1) phone 1 keeps TS0 only: OSMO_TRX_TCH=0
     OSMO_TRX_TCH="${OSMO_TRX_TCH:-$([ "$OSMO_TRX_TS1" = 1 ] && echo 0 || echo 1)}"
     if [ "$OSMO_TRX_TCH" = 1 ] && [ "$OSMO_TRX_PHONE" != 2 ]; then
@@ -209,8 +189,7 @@ if [ "$OSMO_TRX" = 1 ]; then
     fi
     OSMO_TRX_TS_MASK="${OSMO_TRX_TS_MASK:-0x01}"
     # TX mask 0x01: ONE TX window (tx_start 0, TPU slot 5 = downlink TS0), the one the ROM plays as a
-    # RACH and that c54x_exe captures (TSP script 0x3cbb). The original 0xe3 (multiple window 5,6,7,0,1)
-    # is not served by the bench: only the first burst (dummy) would go out. The fixed trx firmware
+    # RACH and that c54x_exe captures (TSP script 0x3cbb).
     # (prim_bts.c, SLOT/tn) targets TS0 whatever tx_start.
     OSMO_TRX_TX_MASK="${OSMO_TRX_TX_MASK:-0x01}"
     # -r PRIO (SCHED_RR, main.c rt_prio; OSMO_TRX_RT= empty to do without); -e 1 for debugging (-e 3 by default)
@@ -220,46 +199,39 @@ if [ "$OSMO_TRX" = 1 ]; then
     # the BTS repeats its bursts (dummy, FB): c54x_exe publishes every frame with a TX task, not just new ones
     export MONTANT_ROM_TX_CHAQUE="${MONTANT_ROM_TX_CHAQUE:-1}"
     # the BSP plays the uplink bursts (air.py, GSM fn of the mobile) at the trx firmware's frame, aligned on
-    # the fn of the transmitted SB (pont.c -> calypso_bsp_trx_calage); CALYPSO_BSP_TRX_DELTA adjusts (default -2
     # with the patched firmware BTS_RX_LAG 3: uplink burst fn X is played one frame after the native window,
     # margin for the air)
     export CALYPSO_BSP_TRX="${CALYPSO_BSP_TRX:-1}"
     # trx firmware BTS_RX_LAG 12 (prim_bts.c): uplink burst fn X is played 11 frames after its native
     # window; margin for the round-trip latency of the air + the lag of the emulated mobile
     export CALYPSO_BSP_TRX_DELTA="${CALYPSO_BSP_TRX_DELTA:--11}"
-    # phone 2 (TS1): no SB transmitted, fixed fn/tick offset (see OSMO_TRX_TS1)
     [ "$OSMO_TRX_PHONE" = 2 ] && export CALYPSO_BSP_TRX_OFFSET="${CALYPSO_BSP_TRX_OFFSET:--1}"
 fi
 FIRMWARE_ELF="${FIRMWARE_ELF:-$_FW/layer1.highram.elf}"
 FIRMWARE_BIN="${FIRMWARE_BIN:-${FIRMWARE_ELF%.elf}.bin}"
 # FIRMWARE_FLASH=<4 MiB image>: a REAL firmware in flash (FreeCalypso Magnetite, c139 target:
-# Compal bootloader in sector 0 + fwimage.bin at 0x10000, see scripts/magnetite-c139.sh (repository scripts)
-# and doc/magnetite.md) instead of the osmocom-bb layer1. QEMU starts at 0 in the flash (no -kernel,
-# CPU ti925t = ARMv4T like the ARM7TDMI), the screen is the C139's (CALYPSO_LCD=c139, uWire), the
+# and doc/magnetite.md) instead of the osmocom-bb layer1.
 # L23 stack and the UI are INSIDE the firmware: no osmocon (rvinterf decodes the RVTMUX traces on
-# the modem pty, socket $RUNDIR/rvinterf.sock for fc-shell / fc-fsio), no mobile. The DSP (step 1)
-# and the air or the bridge (step 5) are unchanged. start-native.sh --ms-magnetite sets it.
+# the modem pty, socket $RUNDIR/rvinterf.sock for fc-shell / fc-fsio), no mobile.
+# and the air or the bridge (step 5) are unchanged.
 FIRMWARE_FLASH="${FIRMWARE_FLASH:-}"
 # the TRX of the BTS (OSMO_TRX=1) or phone 2 of the TRX are NEVER Magnetite
 if [ -n "$FIRMWARE_FLASH" ] && { [ "$OSMO_TRX" = 1 ] || [ "$OSMO_TRX_PHONE" = 2 ]; }; then
     printf '\033[1m[run dsp]\033[0m OSMO_TRX=1: FIRMWARE_FLASH=%s ignored, this instance is the BTS TRX (trx firmware)\n' "$FIRMWARE_FLASH"
     FIRMWARE_FLASH=""
 fi
-# Magnetite (real TI firmware in flash): no pacer catch-up. With catch-up (20), the ARM chains the
+# Magnetite (real TI firmware in flash): no pacer catch-up.
 # late frames, the L1 saturates and the watchdog resets the firmware (freeze).
 if [ -n "$FIRMWARE_FLASH" ]; then
     export CALYPSO_PACER_RATTRAPAGE="${CALYPSO_PACER_RATTRAPAGE:-0}"
     export CALYPSO_PONT_ARM_LOCK="${CALYPSO_PONT_ARM_LOCK:-1}"
     # TI L1: SB window opened at the end of the previous frame (otherwise BCCH shifted by one frame,
-    # CRC KO on every block) and NB TOA targeted at 3 (margin 1); see calypso_bsp.c sb_fin_trame()
     export CALYPSO_BSP_SB_FIN_TRAME="${CALYPSO_BSP_SB_FIN_TRAME:-1}"
     export CALYPSO_BSP_NB_MARGE="${CALYPSO_BSP_NB_MARGE:-1}"
-    # NB TOA canned at the TI target (pont.c). Off by default: it requires a c54x_exe built with the
-    # init_done guard, without which the canning overwrites the DSP code during the boot.
+    # NB TOA canned at the TI target (pont.c).
     export PONT_CAN_NB_TOA="${PONT_CAN_NB_TOA:-}"
     # fake air: noise outside the cell's ARFCN (calypso_bsp.c faux_air_*), ARFCN of the radio plan
     # SB modulated like FB/NB: the SB settings made for the osmocom layer1 (instant 0.35, spread 1.0,
-    # noise 3000), which ignores the SB angle, bias the measured angle (+166 at 0 Hz); the TI L1 uses
     # it for the AFC (-700 -> -673, ~224 Hz of real offset) and would lose the SB then the BCCH
     export CALYPSO_BSP_SB_DEC="${CALYPSO_BSP_SB_DEC:-0.5}" CALYPSO_BSP_SB_SYM="${CALYPSO_BSP_SB_SYM:-0.3}" CALYPSO_BSP_SB_NOISE="${CALYPSO_BSP_SB_NOISE:-0}"
     export CALYPSO_BSP_BRUIT_FOND="${CALYPSO_BSP_BRUIT_FOND:-1}"   # noise instead of zeros (PM = 0 -> L1 recovery)
@@ -270,15 +242,13 @@ if [ -n "$FIRMWARE_FLASH" ]; then
     export CALYPSO_RACH_VERS_AIR="${CALYPSO_RACH_VERS_AIR:-1}"   # RACH of the TI firmware published to the air (pont.c)
     # classic BTS: the SDCCH/SACCH bursts of the TI firmware are in calypso_tx_rom (TSC 7, fn of the ROM),
     # but pont_dsp would drop them for lack of an announced dedicated channel (calypso_dcch_cfg comes from
-    # the QEMU L1CTL tap, absent without the osmocom layer1). PONT_UL_TN_DEFAUT=0: TS0 (SDCCH/4 of the
-    # bench) when nothing is announced. PONT_UL_RAW_DCCH_HOTE=1 (host coding) remains available.
+    # the QEMU L1CTL tap, absent without the osmocom layer1).
     export PONT_UL_TN_DEFAUT="${PONT_UL_TN_DEFAUT:-0}"
     # uplink TCH by the HOST (FACCH, SACCH/T, speech coded by the bridge from a_fu/a_du): the ROM's TSP
     # script only yields 2 "unknown" bursts on the TI firmware's TCH, so the FACCH SABM would never reach
-    # the BTS. 14-demarrage.sh exports PONT_UL_RAW_TCH=1 for the ROM vocoder of the osmocom mobile: forced
-    # to 0 here (PONT_UL_RAW_TCH_MAGNETITE to override).
+    # the BTS.
     export PONT_UL_RAW_TCH="${PONT_UL_RAW_TCH_MAGNETITE:-0}"
-    # NO fn or RA correction (AIR_B_FN_DELTA, MONTANT_RACH_DIFFERE: 0). The TI L1's RA_R traces the REQUEST
+    # NO fn or RA correction (AIR_B_FN_DELTA, MONTANT_RACH_DIFFERE: 0).
     # (MPHC_RA_REQ); the RACH leaves after the random draw, just before RA_C, and c54x_exe publishes the
     # same ra at the RA_C fn: fn and RA are right without correction.
     export AIR_B_FN_DELTA="${AIR_B_FN_DELTA:-0}"
@@ -293,21 +263,19 @@ MOBILE="${MOBILE:-$(command -v mobile || echo /usr/local/bin/mobile)}"
 MOBILE_CFG="${MOBILE_CFG:-$HERE/mobile_pont.cfg}"
 # Two entry points for the same pont/ package: pont_dsp.py for the dsp setup
 # (--dsp-port 6702), pont.py for the grgsm setup, which keeps its own
-# defaults. PONT_PY forces one or the other.
+# defaults.
 if [ "$MODE" = grgsm ]; then
     PONT_PY="${PONT_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/pont.py}"
 else
     PONT_PY="${PONT_PY:-${INTERFACE_ROOT:-${NO_RF_ROOT:-/opt/GSM/interface}}/pont/pont_dsp.py}"
 fi
 RUNDIR="${RUNDIR:-/tmp/c54x-pont}"
-# REAL TIME. Under load (test campaign, panel, ffmpeg) the chain c54x_exe <-> QEMU <-> osmocon/mobile
 # <-> bridge misses ticks and the sound cuts out: the frame is 4.615 ms, the work takes ~1.2 ms
 # ([chrono]: A 0.33 + go 0.40 + B 0.16 + qemu <0.32), and the CFS scheduler readily sets a process
-# aside for 5 to 10 ms when the cores are busy. The five processes of the chain are therefore
+# aside for 5 to 10 ms when the cores are busy.
 # launched with a priority: RT_NICE=-10 by default (RT_NICE= empty to do nothing), RT_FIFO=<prio> for
 # SCHED_FIFO (chrt -f, root; stay below 50, the kernel threads are above), RT_CPUS=<list> to pin them
-# (taskset -c, e.g. 1-3: core 0 stays for the rest of the system). RT_RENICE_AUTRES=<n> additionally
-# lowers the panel tools (osmo-fft-snap, osmo-panel, osmo-topzone, osmo-ts-probe, conky) to nice n.
+# (taskset -c, e.g.
 # ./run.sh --charge shows who consumes what.
 RT_NICE="${RT_NICE--10}"
 RT_FIFO="${RT_FIFO:-}"
@@ -316,7 +284,7 @@ RT_RENICE_AUTRES="${RT_RENICE_AUTRES:-}"
 # RT_CPUS_DSP / RT_CPUS_QEMU: their own cpus for c54x_exe and QEMU (default: RT_CPUS, like the rest).
 RT_CPUS_DSP="${RT_CPUS_DSP:-$RT_CPUS}"
 RT_CPUS_QEMU="${RT_CPUS_QEMU:-$RT_CPUS}"
-# RT_CPUS_PONT: the cpus of the bridge and of the air (default: RT_CPUS). RT_CPUS_CN: the cpus of the core
+# RT_CPUS_PONT: the cpus of the bridge and of the air (default: RT_CPUS).
 # network, where step 4b restarts the BTS (default: no pinning).
 RT_CPUS_PONT="${RT_CPUS_PONT:-$RT_CPUS}"
 RT_CPUS_CN="${RT_CPUS_CN:-}"
@@ -351,14 +319,13 @@ GDB_TELNET="${GDB_TELNET:-44444}"
 GDB_TELNET_PY="${GDB_TELNET_PY:-$QOSMO/tools/gdb-telnet.py}"
 # 120000 by default: the budget of the TRX's DSP (instance 1, booted at the first IDLE); a smaller
 # budget (16000) leaves the DSP of the Magnetite instance in "occupe boot" forever, and a TCH
-# frame needs up to 87000 insn/frame (see start-native.sh).
-# INSNS=auto (default): the budget follows the machine. The maximum frequency of the DSP's cpu (the one
+# INSNS=auto (default): the budget follows the machine.
 # isoler.sh reserves for it, RT_CPUS_DSP; else the first of RT_CPUS; else cpu 0) divided by nproc --all
 # (every cpu, not the affinity mask run.sh is re-executed under), times one TDMA frame (4.615 ms):
-#     Ryzen 7 5800U: 4507 MHz / 16 = 282 MHz -> 1 300 000 insn/frame.
+# Ryzen 7 5800U: 4507 MHz / 16 = 282 MHz -> 1 300 000 insn/frame.
 # It is a CEILING, not a cost: c54x_run stops as soon as the DSP reaches IDLE (and fast-forwards its
 # idle loop), so a frame that needs 87000 still costs 87000 (rejouer, 2000 frames: 0.05 ms/frame with
-# 130000 or 1300000, same SB decoded). Never below 130000 (the measured need, see above). INSNS=N forces it.
+# 130000 or 1300000, same SB decoded).
 insns_auto() {
     local cpu khz n
     cpu="${RT_CPUS_DSP:-${RT_CPUS:-0}}"; cpu="${cpu%%[,-]*}"
@@ -387,29 +354,27 @@ AMP="${AMP:-30000}"
 DSP_SOCK="${DSP_SOCK:-/tmp/calypso_dsp.sock}"
 DSP_SHM=/dev/shm/calypso_api_ram
 
-# THE SHOWCASE: THE SAME LOGS AS IN SHUNT MODE. The panel (tmux calypso,
+# THE SHOWCASE: THE SAME LOGS AS IN SHUNT MODE.
 # osmo-fft-snap) follows /run/user/0/osmo-nitb/logs/{qemu,osmocon,mobile}.log
-# and /dev/shm/pont.log, those written by the grgsm setup. The REAL file is
+# and /dev/shm/pont.log, those written by the grgsm setup.
 # therefore placed at the panel's path and $RUNDIR/<name>.log becomes a link to
 # it -- not the other way round: an already open `tail -F` refuses a file
-# replaced by a link ("untailable symbolic link"). PANNEAU_LOGS=none to touch
+# replaced by a link ("untailable symbolic link").
 # nothing.
 PANNEAU_LOGS="${PANNEAU_LOGS:-/run/user/0/osmo-nitb/logs}"
 # The panel's FFT reads /tmp/iq_fft_ms.fifo, which pont.py only fills when
-# recording is active: --no-record would silence it. PONT_AIRREC=0 turns it off.
+# recording is active: --no-record would silence it.
 PONT_AIRREC="${PONT_AIRREC:-1}"
-# [2026-12-03] THE MARGIN AHEAD OF A NORMAL BURST. With 3 silent samples the ROM measures an NB
 # TOA of 5; the osmocom-bb layer1 wants 4 (16 qbits, layer1/toa.c) and printed "TOA AVG is not
 # 16 qbits, correcting (got 20)" every 250 bursts, for ever (moving tpu_offset moves nothing
-# here). 2 gives TOA 4: tried on the bench, no message left, the mobile camps, CRC 0.
 # Magnetite set its own value (1) above.
 export CALYPSO_BSP_NB_MARGE="${CALYPSO_BSP_NB_MARGE:-2}"
-# [2026-12-03] FIDELITY OF THE C54x CORE, BY DEFAULT FOR EVERY START. These switches make the emulated DSP
+# FIDELITY OF THE C54x CORE, BY DEFAULT FOR EVERY START.
 # execute the ROM as the silicon does: BCD on TC and on the carry evaluated for real WITH their two delay
-# slots, BC TC after a normalisation, logical OVM, MAC. Until now only start-native.sh exported them
+# slots, BC TC after a normalisation, logical OVM, MAC.
 # (14-demarrage.sh, profile --vocodeur-rom): a chain started any other way (lone firmware, run.sh by hand)
-# ran a core where `bcd X, tc` always jumped and skipped its delay slots. Seen with compal_dsp_dump, whose
-# read loop then dumped the wrong memory. A value already in the environment wins (X=0 turns one off).
+# ran a core where `bcd X, tc` always jumped and skipped its delay slots.
+# read loop then dumped the wrong memory.
 export CALYPSO_NORM_TC="${CALYPSO_NORM_TC:-0}"
 export CALYPSO_C54X_BCTC_NORM="${CALYPSO_C54X_BCTC_NORM:-1}"
 export CALYPSO_C54X_BCD_CARRY="${CALYPSO_C54X_BCD_CARRY:-1}"
@@ -418,10 +383,6 @@ export CALYPSO_MAC="${CALYPSO_MAC:-1}"
 export CALYPSO_C54X_BCD_TC="${CALYPSO_C54X_BCD_TC:-1}"
 export CALYPSO_C54X_BC_TC="${CALYPSO_C54X_BC_TC:-1}"       # real TC on every BC TC/NTC (2026-12-03, checked: SMS, USSD, call, voice)
 export CALYPSO_C54X_BCTC_COMBO="${CALYPSO_C54X_BCTC_COMBO:-1}"
-# [2026-12-07] THE REST OF osmo-operator's PROFILE FOR THE DSP, BY DEFAULT AT EVERY RUN (it was only in
-# osmo-operator: /etc/default/osmo-banc of scripts/dsp-rom-max.sh, 14-demarrage.sh, perf.sh). What c54x_exe
-# reads; QEMU's is in qosmo (environnement/bench.env), the bridge's in interface.env. Same values as
-# dspcon's fallback (src/dspcon.c profil_banc), for a dspcon started without this script.
 export CALYPSO_C54X_BCTC_ETENDU="${CALYPSO_C54X_BCTC_ETENDU:-1}"  # BC tc/ntc on the true TC after cmpr/bit/bitt, cmpm/bitf + ST
 export CALYPSO_A5="${CALYPSO_A5:-1}"                            # A5 coprocessor of the silicon: the ROM deciphers
 export MONTANT_EFFACE_TASK_RA="${MONTANT_EFFACE_TASK_RA:-0}"    # RACH: the ROM codes the access burst
@@ -433,9 +394,7 @@ export PONT_DONE_TOT="${PONT_DONE_TOT:-1}"                      # perf.sh: DSP p
 export PONT_DSP_SLICE="${PONT_DSP_SLICE:-0}"                    # perf.sh: the core chooses its yield boundaries
 export CALYPSO_REJEU_ENREG="${CALYPSO_REJEU_ENREG:-0}"          # perf.sh: TCH replay capture only when diagnosing
 # THE DEFAULT PROFILE IS "FAITHFUL DSP + ROM VOCODER" (as start-native.sh --vocodeur-rom): the ROM vocodes
-# through the modelled voice port, and its uplink TCH bursts go on the air. Not for a lone application
-# firmware (FIRMWARE_APP: no call, and its voice port would open a second audio bridge next to the bench's).
-# BANC_VOCODEUR=hote, CALYPSO_VSP=0 or PONT_UL_RAW_TCH=0 in the environment still choose otherwise.
+# through the modelled voice port, and its uplink TCH bursts go on the air.
 if [ -z "$FIRMWARE_APP" ]; then
     export BANC_VOCODEUR="${BANC_VOCODEUR:-rom}"
     export CALYPSO_VSP="${CALYPSO_VSP:-1}"
@@ -481,7 +440,7 @@ etape1() {   # the DSP (dsp setup only)
     echo $! > "$RUNDIR/dsp.pid"
     attendre 5 test -S "$DSP_SOCK" || rater "c54x_exe did not open $DSP_SOCK (see $RUNDIR/dsp.log)"
     # shm at 0666: the umask lowers c54x_exe's 0666 request to 0644, which prevents a harvard.sh
-    # run under the user account from writing the API RAM (d@!, sb/si3 demos). Forced here.
+    # run under the user account from writing the API RAM (d@!, sb/si3 demos).
     attendre 3 test -e "$DSP_SHM" && chmod 0666 "$DSP_SHM" 2>/dev/null || true
     dire "1. dspcon (c54x_exe --arm)  pid $(pid_de dsp)  ($INSNS insn/frame$INSNS_SOURCE, iq=$IQ, $DSP_SHM, $DSP_SOCK)"; bruit_dire_dsp
 }
@@ -497,23 +456,21 @@ etape2() {   # the ARM
     vitrine qemu
     # gdb on the ARM: QEMU gdbstub on tcp::$GDB_STUB, and the qosmo telnet
     # console (tools/gdb-telnet.py) on port $GDB_TELNET:
-    #     telnet 0 44444      (Ctrl-C stops the ARM, "continue &" resumes it)
+    # telnet 0 44444 (Ctrl-C stops the ARM, "continue &" resumes it)
     # As long as nobody is connected, gdb does not run and the ARM is not
-    # touched. GDB=0: neither stub nor console.
+    # touched.
     local gdb_opt=()
     [ "$GDB" = 1 ] && gdb_opt=(-gdb "tcp:127.0.0.1:$GDB_STUB")
     # ASSEMBLY_LOGS=1 (start-native.sh --assembly-logs): asm trace of the ARM in
-    # qemu-asm.log, each block once, at its translation. in_asm only by default.
+    # qemu-asm.log, each block once, at its translation.
     # ASSEMBLY_LOGS_FLAGS=in_asm,exec,nochain also logs every executed block
     # (nochain, otherwise chained blocks are only seen once): the ARM then takes
     # ~62 ms per frame instead of 0.4 ([chrono] go); the DSP in lockstep follows,
     # but the bridge's slaved clock (no_rf/pont/trx.py, ceiling
-    # 4 x FRAME_DUR) runs thousands of frames ahead, the BSP no longer finds the
     # bursts and mobile sees no cell (FBSB result=255).
-    # THE TRACE GOES TO THE DISK, NOT TO THE TMPFS. $RUNDIR is in /tmp (4.7 GB
     # tmpfs): with exec,nochain the trace fills /tmp within minutes, and an rm
     # frees nothing as long as QEMU keeps the file open (/proc/<pid>/fd/N must be
-    # truncated). Written to ASSEMBLY_LOGS_DIR (/var/tmp/c54x-pont, on the disk)
+    # truncated).
     # and $RUNDIR/qemu-asm.log becomes a link; the archives leave it alone
     # (garder_journaux).
     if [ "${ASSEMBLY_LOGS:-0}" = 1 ]; then
@@ -523,10 +480,10 @@ etape2() {   # the ARM
         [ "$asm_dir" != "$RUNDIR" ] && ln -s "$asm_dir/qemu-asm.log" "$RUNDIR/qemu-asm.log"
         local asm_cible="$asm_dir/qemu-asm.log"
         # ASSEMBLY_LOGS_FIFO=1: QEMU writes into a FIFO on /dev/shm and a cat drains
-        # it to the file on the disk. qemu_log_unlock() does an fflush() on EVERY
+        # it to the file on the disk.
         # line (util/log.c): with exec,nochain that is one write(2) per executed
         # block (~830 per frame), about ten us on the disk against 1 to 2 us on a
-        # pipe. The reader is launched BEFORE QEMU: its fopen(fifo, "w") blocks as
+        # pipe.
         # long as nobody reads.
         if [ "${ASSEMBLY_LOGS_FIFO:-0}" = 1 ]; then
             local asm_fifo="/dev/shm/qemu-asm.fifo"
@@ -538,16 +495,16 @@ etape2() {   # the ARM
         gdb_opt+=(-d "${ASSEMBLY_LOGS_FLAGS:-in_asm}" -D "$asm_cible")
         [ -n "${ASSEMBLY_LOGS_FILTRE:-}" ] && gdb_opt+=(-dfilter "$ASSEMBLY_LOGS_FILTRE")
         # QEMU_LOG_BUFFERED (qosmo's util/log.c): fully buffered -D file, no more
-        # fflush() per line. 4 MiB by default when tracing.
+        # fflush() per line.
         export QEMU_LOG_BUFFERED="${QEMU_LOG_BUFFERED:-4194304}"
-        # RING OF EXECUTED BLOCKS, BY DEFAULT WITH ASSEMBLY_LOGS=1. The TCG plugin tbring
+        # RING OF EXECUTED BLOCKS, BY DEFAULT WITH ASSEMBLY_LOGS=1.
         # (qosmo/tools/qosmo-tbring) pushes the PC of every EXECUTED block, chained blocks
         # included, into an mmap ring: 8 bytes per block, no text in the loop, no nochain,
         # the ARM runs as in production (-d exec,nochain: 150 MB/s of text, 20 GB in 130 s).
-        # 64 GiB ring = 2^33 blocks, i.e. ~12 h of ARM at 180 000 blocks/s; SPARSE file on
-        # the disk ($asm_dir, not the tmpfs), it only weighs what has been written. Read
+        # 64 GiB ring = 2^33 blocks, i.e.
+        # the disk ($asm_dir, not the tmpfs), it only weighs what has been written.
         # back live, at any time, without stopping QEMU:
-        #     tbring-dump -n 500 -f $asm_dir/qemu-tbring -e $FIRMWARE_ELF -a $asm_dir/qemu-asm.log
+        # tbring-dump -n 500 -f $asm_dir/qemu-tbring -e $FIRMWARE_ELF -a $asm_dir/qemu-asm.log
         # (the in_asm trace, one block per translation, serves as disassembly table).
         # ASSEMBLY_LOGS_RING=0 turns it off; ASSEMBLY_LOGS_RING_ENTRIES (power of 2) and
         # ASSEMBLY_LOGS_RING_FILE change the size and the location.
@@ -568,7 +525,7 @@ etape2() {   # the ARM
     # RING OF THE BUS ACCESSES (qosmo/tools/qosmo-tbring/busring.c), on by default (BUS_RING=0
     # turns it off): every load/store of the ARM into the peripheral space (>= 0xFFD00000) is a
     # 32-byte record (time, PC, address, value) in /dev/shm/calypso_bus (the instance's own
-    # /dev/shm), the disassembly of its instruction in calypso_bus.asm. Read by the chip viewer
+    # /dev/shm), the disassembly of its instruction in calypso_bus.asm.
     # (osmo-operator/tools/IC-gtk.py): each access drawn on its wire, its instruction on a click.
     if [ "${BUS_RING:-1}" = 1 ]; then
         local busring="${BUSRING_SO:-$QOSMO/tools/qosmo-tbring/libbusring.so}"
@@ -580,18 +537,17 @@ etape2() {   # the ARM
         fi
     fi
     # QEMU_DEBUG_FLAGS=int,guest_errors: log of the ARM's exceptions (PC of the Data
-    # Abort, access to an unmapped address) in $RUNDIR/qemu-debug.log. Without
+    # Abort, access to an unmapped address) in $RUNDIR/qemu-debug.log.
     # ASSEMBLY_LOGS only (a single -d/-D per QEMU command line).
     if [ -n "${QEMU_DEBUG_FLAGS:-}" ] && [ "${ASSEMBLY_LOGS:-0}" != 1 ]; then
         gdb_opt+=(-d "$QEMU_DEBUG_FLAGS" -D "$RUNDIR/qemu-debug.log")
     fi
-    # QEMU_ICOUNT=auto|shift=N,... (start-native.sh --icount): -icount.
+    # QEMU_ICOUNT=auto|shift=N,...
     case "${QEMU_ICOUNT:-}" in ''|0|off) ;; *) gdb_opt+=(-icount "$QEMU_ICOUNT") ;; esac
     # QEMU polls the DSP every frame/64 (0.07 ms) instead of frame/16
     # (0.29 ms): the serial part of a frame (DONE of phase A, GO) pays this
     # latency twice -- [chrono] measurement on TCH.
     CALYPSO_PONT_RETRY_DIV="${CALYPSO_PONT_RETRY_DIV:-64}" \
-    # FIRMWARE_FLASH: the flash (working copy in $RUNDIR, kept between two launches for the
     # FFS; FLASH_RESET=1 or a newer image replace it) replaces -kernel, and qosmocon loads
     # nothing (-n: QEMU only, rvinterf takes the modem pty at step 3)
     local fw_opt=() qc_opt=(-m romload -i 100 -s "$L2_SOCK" -l "$RUNDIR/osmocom_loader" -k "$FIRMWARE_ELF")
@@ -631,7 +587,6 @@ etape2() {   # the ARM
     [ "$GDB" = 1 ] && dire "   gdb ARM : telnet 0 $GDB_TELNET  (stub tcp::$GDB_STUB, log $RUNDIR/gdb.log)"
     case "${QEMU_ICOUNT:-}" in ''|0|off) ;; *) dire "   icount : $QEMU_ICOUNT" ;; esac
     [ -n "${QEMU_DEBUG_FLAGS:-}" ] && [ "${ASSEMBLY_LOGS:-0}" != 1 ] && dire "   QEMU log -d $QEMU_DEBUG_FLAGS: $RUNDIR/qemu-debug.log"
-    # mailbox monitor (CALYPSO_MAILBOX=1): two files, one per side
     if [ -n "${CALYPSO_MAILBOX:-}" ] && [ "${CALYPSO_MAILBOX}" != 0 ]; then
         local _mb="${CALYPSO_MAILBOX_FILE:-${LOG_DIR:-/tmp/calypso/logs}/mailbox.log}"
         dire "   mailbox ARM<->DSP: ${_mb} (DSP side, c54x_exe) and ${_mb%.log}-arm.log (ARM side, QEMU); CALYPSO_MAILBOX=$CALYPSO_MAILBOX"
@@ -659,11 +614,10 @@ etape3() {   # the romload (done by qosmocon, started at step 2)
     dire "3. qosmocon romload done  pid $(pid_de osmocon)  L1CTL on $L2_SOCK"
 }
 
-# BANC_VOCODEUR=rom: the ROM vocodes (modelled voice port, CALYPSO_VSP=1).
 # The mobile must then be in `io-handler l1phy` -- the only mode where the firmware
 # lifts the vocoder mutes (prim_tch.c:101-111) -- and WITHOUT io-tch-format or ALSA in
 # the tch-voice block: under l1phy the mobile refuses io-tch-format and drops the WHOLE
-# file. The variant is therefore generated here from MOBILE_CFG, never written by hand.
+# file.
 config_vocodeur_rom() {
     local src="$1" dst="$RUNDIR/mobile_pont_rom.cfg"
     awk '
@@ -694,7 +648,6 @@ etape4_trx() {   # OSMO_TRX=1: the host app transceiver, instead of the mobile
     [ -x "$TRANSCEIVER" ] || rater "transceiver missing: $TRANSCEIVER (make -C /opt/GSM/osmocom-bb-transceiver/src/host/layer23/src/transceiver)"
     local p
     # LOCAL column of ss ($4; $5 is the peer), all states: with "-uan | grep" the peer column would match
-    # too (osmo-bts-trx 5800 -> 127.0.0.1:5700 would pass for a holder), and "-uln" does not see the
     # transceiver's sockets, which are CONNECTED (ESTAB) to the BTS, not listening.
     for p in 5700 5701 5702; do
         ss -uanH 2>/dev/null | awk -v p="$p" '$4 ~ ("[:.]" p "$") {found=1} END {exit !found}' \
@@ -702,18 +655,16 @@ etape4_trx() {   # OSMO_TRX=1: the host app transceiver, instead of the mobile
     done
     vitrine transceiver
     # -l: osmocon's L1CTL socket; -m: RX timeslot mask (a single one to begin with); the TX mask
-    # keeps its default 0xe3 (OSMO_TRX_TX_MASK to force it: -M), see the header
     ${PRIO[@]+"${PRIO[@]}"} stdbuf -oL -eL "$TRANSCEIVER" -l "$L2_SOCK" -m "$OSMO_TRX_TS_MASK" ${OSMO_TRX_TX_MASK:+-M "$OSMO_TRX_TX_MASK"} ${OSMO_TRX_BSIC:+-b "$OSMO_TRX_BSIC"} $args_ts1 $OSMO_TRX_ARGS > "$RUNDIR/transceiver.log" 2>&1 &
     echo $! > "$RUNDIR/transceiver.pid"
     attendre 10 sh -c "ss -uanH 2>/dev/null | awk '\$4 ~ /[:.]5702\$/ {f=1} END {exit !f}'" || rater "transceiver is not listening on 5700-5702 (see $RUNDIR/transceiver.log)"
     vivant transceiver || rater "transceiver stopped: $(tail -1 "$RUNDIR/transceiver.log")"
     # osmo-bts-trx (BTS#0) EXITS when the transceiver disappears ("No more clock from
     # transceiver", bts_shutdown exit 1): after a --stop the BTS is gone, and the fork's plan
-    # (qosmo/run.sh --only bts) refuses to restart it alone (bsc dependency). It is restarted here
-    # like the 60-bts.sh module, in the panel's log. OSMO_TRX_BTS_RELANCE=0 to do nothing.
+    # (qosmo/run.sh --only bts) refuses to restart it alone (bsc dependency).
+    # like the 60-bts.sh module, in the panel's log.
     if [ "${OSMO_TRX_BTS_RELANCE:-1}" = 1 ]; then
         local bts_cfg="${BTS_CFG:-/etc/osmocom/osmo-bts-trx.cfg}" bts_bin bts_log bts_pid _i
-        # The previous BTS may still be shutting down (bts_shutdown: up to 70 s measured):
         # wait until it is gone, or until it has switched the firmware on (POWERON -> "BTS MODE: 7 514").
         for _i in $(seq 1 "${OSMO_TRX_BTS_ATTENTE:-90}"); do
             pgrep -f -- "osmo-bts-trx -c $bts_cfg\$" >/dev/null 2>&1 || break
@@ -737,13 +688,11 @@ etape4_trx() {   # OSMO_TRX=1: the host app transceiver, instead of the mobile
     dire "4. transceiver  pid $(pid_de transceiver)  L1CTL $L2_SOCK  TRXD 5700-5702 <- osmo-bts-trx  timeslots RX $OSMO_TRX_TS_MASK TX ${OSMO_TRX_TX_MASK:-0xe3}  bsic ${OSMO_TRX_BSIC:-?}  ($OSMO_TRX_ARGS)${args_ts1:+  + phone 2 TS1: $args_ts1}"
 }
 
-# CALYPSO_L2_CLIENT (start.sh --ccch_scan | --bcch_scan | --cell_log, exported by
-# startup_scripts/06-banc-dsp-menu.sh): another osmocom-bb layer-2 client takes the
 # L1CTL socket INSTEAD of mobile (one client only: they would fight over the socket).
 # Same pid/log names as the mobile (mobile.pid, mobile.log), so --stop/--status hold.
-#   ccch_scan  listens to the CCCH, GSMTAP to 127.0.0.1  (osmocom-bb burst_ind)
-#   bcch_scan  reads the BCCH of the radio-plan ARFCN, VTY like the mobile
-#   cell_log   cell log in $RUNDIR/cell_log.txt (CELL_LOG_ARGS, default -n: no RACH)
+# ccch_scan listens to the CCCH, GSMTAP to 127.0.0.1 (osmocom-bb burst_ind)
+# bcch_scan reads the BCCH of the radio-plan ARFCN, VTY like the mobile
+# cell_log cell log in $RUNDIR/cell_log.txt (CELL_LOG_ARGS, default -n: no RACH)
 etape4_l2_client() {
     local c="$1" bin args=() arfcn
     bin="$(command -v "$c" || echo "/usr/local/bin/$c")"
@@ -804,7 +753,7 @@ etape4() {   # the mobile
     fi
     vitrine mobile
     # Resync on the chosen cell: 8 attempts instead of 1 (gsm322.c,
-    # sync_retries_selection). The DSP only passes the SB once in three to
+    # sync_retries_selection).
     # five, and two failures are enough for the "no service" loop.
     # grgsm setup: binary default, unchanged.
     local retries=""
@@ -830,8 +779,6 @@ etape5_air() {   # AIR=1: the air between the two Calypsos (norf air: pont/air.p
     etape5_vsp
 }
 
-# the voice port (CALYPSO_VSP=1): PCM rings of the DSP <-> PulseAudio, also in air mode (the call's
-# sound otherwise goes through the bridge; without it the call is established but silent). Launched in
 # the instance's namespace: /dev/shm/calypso_pcm_ul and _dl are those of THIS mobile.
 etape5_vsp() {
     [ "${CALYPSO_VSP:-0}" = 1 ] || return 0
@@ -858,17 +805,14 @@ etape5() {   # the TRX bridge (PONT=1): BTS bursts to layer 1
     # UL_RAW=0: coding and A5 on the host side (PONT_UL_ROM remains the xCCH path).
     # ARM asm trace: the ARM+DSP pair can run at 14 times real time (exec,nochain).
     # The bridge's slaved clock (pont/trx.py) only goes down to 4 times below
-    # real time by default; it is allowed 16 times (measured: 10 to 14 times;
     # beyond 16 the pause requested from osmo-bts-trx between two IND CLOCK
-    # approaches its 50-frame limit, see trx.py run_clock). PONT_HORLOGE_MAX
-    # already set in the environment is honoured. (norf sets it, and PONT_UL_RAW from UL_RAW.)
+    # already set in the environment is honoured.
     ( bruit_env_pont && export PONT_PY ASSEMBLY_LOGS="${ASSEMBLY_LOGS:-0}" UL_RAW="${UL_RAW:-1}" \
         && exec ${PRIO_PONT[@]+"${PRIO_PONT[@]}"} "$NORF" pont "${extra[@]}" ) > "$RUNDIR/pont.log" 2>&1 &
     echo $! > "$RUNDIR/pont.pid"
     attendre 10 grep -aq "pont TRX : ports" "$RUNDIR/pont.log" || rater "pont.py did not announce itself (see $RUNDIR/pont.log)"
     dire "5. pont (norf)  pid $(pid_de pont)  TRXD 5700-5702 <- BTS; to $([ "$MODE" = dsp ] && echo "the DSP (udp 6702)" || echo "the gr-gsm L1 (udp 4730/4731)")"
     [ "${ASSEMBLY_LOGS:-0}" = 1 ] && dire "   slaved clock: slowdown up to ${PONT_HORLOGE_MAX:-16} x real time (PONT_HORLOGE_MAX)"
-    # voice port (CALYPSO_VSP=1): PCM rings of the DSP <-> PulseAudio
     etape5_vsp
 }
 
@@ -879,9 +823,8 @@ arreter() {
         rm -f "$RUNDIR/$n.pid"
     done; bruit_arreter
     sleep 1
-    # FULL STOP OF AN INSTANCE N != 1 (banc-rssi --stop): processes without a pid file or whose pid was
     # lost (relaunch over a live instance) would keep the BSP port (udp 6762 held by a ghost c54x_exe, the
-    # new one receiving nothing). Everything holding the instance's own resources is swept.
+    # new one receiving nothing).
     if [ "$INSTANCE" != 1 ]; then
         # Not "$RUNDIR/": a mere tail -F of its logs, or the shell that launched --stop, would match.
         local motif="$DSP_SOCK|$MONITOR|$L2_SOCK|--stub $GDB_STUB |--port $GDB_TELNET "
@@ -899,16 +842,14 @@ arreter() {
         fi
     fi
     rm -f "$DSP_SHM" "$DSP_SOCK" "$L2_SOCK" "$MONITOR" "$RUNDIR/modem.pty" /dev/shm/qemu-asm.fifo
-    # Mobile sockets: they do not disappear with it. A leftover "sap" or
+    # Mobile sockets: they do not disappear with it.
     # "ms_data" (tch-data, mobile_pont.cfg) file makes the bind of the next
     # run fail with EADDRINUSE, and the mobile starts without its data path
     # without saying so.
     # ONLY for instance 1: these sockets are in the SHARED /tmp and belong to the mobile of
-    # instance 1; banc-rssi --stop (instance 4) must not erase them under the running mobile (SAP, tch-data).
     [ "$INSTANCE" = 1 ] && rm -f /tmp/osmocom_sap /tmp/ms_data
     # Bench clock (calypso_bsp.c -> pont/trx.py): left in place, pont.py
     # would slave its first second to the frame of a dead session and the BTS
-    # would stay frozen waiting for a DSP that no longer exists.
     rm -f /dev/shm/calypso_horloge
     # Uplink side-bands (src/montant.c): otherwise pont.py re-reads the last
     # record of a previous session at startup.
@@ -916,10 +857,10 @@ arreter() {
           /dev/shm/calypso_tch_facch_ul /dev/shm/calypso_tch_sacch_ul \
           /dev/shm/calypso_tch_ul
     # TCH announcement by the DSP bridge (pont/dsp/tch.py -> montant.c
-    # scruter_tch). dsp setup only: in grgsm this file belongs to QEMU's
+    # scruter_tch).
     # gr-gsm L1, it is left alone.
     if [ "$MODE" = dsp ]; then
-        # A new DSP starts its ROM TX sequence at zero. A bridge that opens
+        # A new DSP starts its ROM TX sequence at zero.
         # the previous ring before the first RACH otherwise consumes stale
         # bursts and can miss the new session's first access requests.
         rm -f /dev/shm/calypso_tch_cfg /dev/shm/calypso_tx_rom \
@@ -937,14 +878,12 @@ statut() {
     [ -f "$RUNDIR/osmocon.log" ] && grep -a "FB0\|FB1\|SB\|BSIC" "$RUNDIR/osmocon.log" | tail -1
 }
 
-# KEEP THE DSP AND BRIDGE LOGS. dsp.log is overwritten at every launch and
 # pont.log is emptied by vitrine; neither is in the panel's archives
-# (osmo-nitb/archives). The previous session is stored in
+# (osmo-nitb/archives).
 # $RUNDIR/archives/<date of dsp.log>/ and JOURNAUX_GARDES (10) of them are
-# kept. JOURNAUX_GARDES=0 keeps nothing.
+# kept.
 JOURNAUX_GARDES="${JOURNAUX_GARDES:-10}"
 # firmware_seul_sans_air N: instance N holds a lone firmware (mark left by osmo-firmware-seul.sh)
-# that does not run on air.py (classic BTS: it listens through the bridge's copy)
 firmware_seul_sans_air() {
     local d="/tmp/c54x-pont$1" p
     [ -e "$d/firmware-seul" ] || return 1
@@ -970,30 +909,26 @@ garder_journaux() {
 }
 
 # NOISE INJECTOR, INACTIVE BY DEFAULT (BRUIT_MODE and BRUIT_SNR_DB empty: nothing
-# changes, not one more line on screen). Placed here, at the end of the file, so that
+# changes, not one more line on screen).
 # the line numbers cited by the wiki (Lancer-a-la-main.md...) stay right; the steps
 # above only call bruit_env_dsp, bruit_dire_dsp, bruit_env_pont, bruit_arreter and
 # bruit_statut, without effect by default.
 # Single source: operator/operateur/tools/injecteur_bruit.py ($OPERATEUR_TREE, else
-# /opt/GSM/osmo-operator, else the osmo-operator clone next to this one). No link in this
+# /opt/GSM/osmo-operator, else the osmo-operator clone next to this one).
 # repository: an absolute link breaks for whoever clones elsewhere than /opt/GSM.
-#   BRUIT_MODE     ber | souple | iq (EXPERIMENTAL) | relais: step b (--step b), between the
-#                  DSP and QEMU in the sequence, between the bridge and the L1 in the flow.
-#     dsp   : c54x_exe listens on BRUIT_PORT_DSP (16702, CALYPSO_BSP_PORT), the injector takes
-#             127.0.0.1:6702 in its place; the bridge does not change (--dsp-port 6702). The BSP
-#             learns its uplink peer from the sender of the downlink: its uplink goes through
-#             the injector, which hands it unchanged to the bridge (5702) from 6702.
-#     grgsm : the injector listens on BRUIT_PORT_GRGSM (14730) and relays to QEMU 4730; the bridge
-#             sends there (PONT_GSMTAP_PORT, set at step 5). ber | relais only: QEMU
-#             receives already decoded L2 blocks.
-#     iq    : refused if CALYPSO_BSP_STREAM=1 (default of start-native.sh --dsp).
-#   BRUIT_BER (0..1), BRUIT_RAFALES (L bits), BRUIT_SNR_DB (dB), BRUIT_PERTE (0..1),
-#   BRUIT_TN (0 or 1,2...), BRUIT_GRAINE, BRUIT_STATS (10 s), BRUIT_OPTS (extra options),
-#   BRUIT_PORT_DSP, BRUIT_PORT_GRGSM, BRUIT_PY.
-#   BRUIT_SNR_DB WITHOUT BRUIT_MODE (dsp): no injector, AWGN of the C54x core -- c54x_exe
-#   receives CALYPSO_BSP_SNR_DB (and CALYPSO_BSP_BRUIT_GRAINE <- BRUIT_GRAINE), calypso_c54x.c.
+# BRUIT_MODE ber | souple | iq (EXPERIMENTAL) | relais: step b (--step b), between the
+# DSP and QEMU in the sequence, between the bridge and the L1 in the flow.
+# 127.0.0.1:6702 in its place; the bridge does not change (--dsp-port 6702).
+# learns its uplink peer from the sender of the downlink: its uplink goes through
+# the injector, which hands it unchanged to the bridge (5702) from 6702.
+# grgsm : the injector listens on BRUIT_PORT_GRGSM (14730) and relays to QEMU 4730; the bridge
+# sends there (PONT_GSMTAP_PORT, set at step 5).
+# receives already decoded L2 blocks.
+# BRUIT_TN (0 or 1,2...), BRUIT_GRAINE, BRUIT_STATS (10 s), BRUIT_OPTS (extra options),
+# BRUIT_PORT_DSP, BRUIT_PORT_GRGSM, BRUIT_PY.
+# BRUIT_SNR_DB WITHOUT BRUIT_MODE (dsp): no injector, AWGN of the C54x core -- c54x_exe
 # A refused configuration (--verifier) stops run.sh BEFORE any launch.
-# Log: $RUNDIR/bruit.log. Details: /opt/GSM/osmo-operator/wiki/Injecteur-bruit.md.
+# Log: $RUNDIR/bruit.log.
 BRUIT_MODE="${BRUIT_MODE:-}"
 BRUIT_SNR_DB="${BRUIT_SNR_DB:-}"
 BRUIT_PORT_DSP="${BRUIT_PORT_DSP:-16702}"
@@ -1026,7 +961,6 @@ bruit_preparer() {   # before step 1: decides BRUIT_ACTIF, checks the configurat
     [ -n "$BRUIT_MODE" ] || return 0
     if vivant bruit; then BRUIT_ACTIF=1; return 0; fi
     if [ "$MODE" = dsp ] && vivant dsp; then
-        # An already running c54x_exe can only be intercepted if it already listens on the moved port.
         if ! tr '\0' '\n' < "/proc/$(pid_de dsp)/environ" 2>/dev/null | grep -qx "CALYPSO_BSP_PORT=$BRUIT_PORT_DSP"; then
             dire "b. BRUIT_MODE=$BRUIT_MODE ignored: c54x_exe already runs on 6702, without injector (./run.sh --stop then ./run.sh)"
             return 0
@@ -1092,17 +1026,14 @@ mkdir -p "$RUNDIR"
 case "${1:-}" in
     --stop)   arreter; garder_journaux
               # phone 2 of the TRX (instance 3) goes down with instance 1
-              # [2026-12-03] NOT A LONE FIRMWARE: the Firmware tab may put one in instance 2 or 3
-              # (tools/osmo-firmware-seul.sh leaves the mark "firmware-seul" in its RUNDIR). It is
-              # not the bench's: a bench relaunch spares it, as it spares instance 4 - unless it
-              # runs on air.py, which would keep the old TX ring of instance 1 open (see below).
+              # NOT A LONE FIRMWARE: the Firmware tab may put one in instance 2 or 3
+              # (tools/osmo-firmware-seul.sh leaves the mark "firmware-seul" in its RUNDIR).
               if [ "$INSTANCE" = 1 ] && [ -d "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE" ] && [ -f "/tmp/c54x-pont$OSMO_TRX_TS1_INSTANCE/dsp.pid" ] \
                  && ! firmware_seul_sans_air "$OSMO_TRX_TS1_INSTANCE"; then
                   INSTANCE="$OSMO_TRX_TS1_INSTANCE" OSMO_TRX=1 OSMO_TRX_PHONE=2 AIR=0 bash "$0" --stop
               fi
               # the mobile over the air (instance 2) too: left alive across start-native.sh --bts --ms
               # relaunches, the air would keep the OLD TX ring of instance 1 open (file deleted): A->B
-              # frozen, no more downlink for the mobile, hence no more LU.
               if [ "$INSTANCE" = 1 ] && [ -d /tmp/c54x-pont2 ] && ls /tmp/c54x-pont2/*.pid >/dev/null 2>&1 \
                  && ! firmware_seul_sans_air 2; then
                   INSTANCE=2 AIR=1 OSMO_TRX=0 bash "$0" --stop

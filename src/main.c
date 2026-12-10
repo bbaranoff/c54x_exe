@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * c54x_exe - the Calypso TMS320C54x DSP, run without QEMU and without the ARM.
  *
  * Bench for the symptom recorded in the qemu-calypso README [2026-09-16]:
@@ -39,17 +44,11 @@ extern int c54x_rapide;      /* calypso_c54x.h : fast path of the core */
 uint32_t g_c54x_exe_fn;      /* non-static: pont.c updates it on every TICK */
 uint32_t calypso_trx_get_fn(void) { return g_c54x_exe_fn; }
 
-/* No interrupt controller here, so the ack the DSP raises has nowhere to go.
- * If DSP behaviour ever turns out to depend on that ack, this binary diverges
- * from QEMU at exactly this point. */
-
-/* The DARAM lock normally lives in l1-dsp/calypso_full_pcb.c, excluded from
- * this binary because it includes hw/core/cpu.h - all of QEMU behind it. Same
- * pthread_mutex: the DSP really locks. */
+/* The DARAM lock normally lives in l1-dsp/calypso_full_pcb.c, excluded from this binary because it
+ * includes hw/core/cpu.h - all of QEMU behind it. */
 QemuMutex calypso_pcb_daram_lock;
 
-/* Guest memory: with no ARM nobody writes into it, but shared sources
- * reference it. */
+/* Guest memory: with no ARM nobody writes into it, but shared sources reference it. */
 void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
 {
     (void)addr;
@@ -58,7 +57,7 @@ void cpu_physical_memory_rw(uint64_t addr, void *buf, uint64_t len, bool wr)
     }
 }
 
-/* ── ROMs at their silicon addresses (cf. calypso_trx.c of qosmo-dsp) ───── */
+/* ── ROMs at their silicon addresses (cf. */
 static const struct { const char *suffixe; uint32_t adresse; bool programme; }
 ROMS[] = {
     { "PROM0",  0x07000, true  },
@@ -67,7 +66,7 @@ ROMS[] = {
     { "PROM3",  0x38000, true  },
     { "DROM",   0x09000, false },
     { "PDROM",  0x0E000, false },   /* mapped on the DATA side ... */
-    { "PDROM",  0x0E000, true  },   /* ... AND on the PROGRAM side (IT vectors) */
+    { "PDROM",  0x0E000, true  },
 };
 
 static void usage(const char *prog)
@@ -114,7 +113,7 @@ static void usage(const char *prog)
 
 int main(int argc, char **argv)
 {
-    /* [2026-12-04] default: $GSM_ROOT (environment/paths.env), else /opt/GSM; --rom-dir wins */
+    /* default: $GSM_ROOT (environment/paths.env), else /opt/GSM; --rom-dir wins */
     const char *rom_dir = (getenv("GSM_ROOT") && *getenv("GSM_ROOT")) ? getenv("GSM_ROOT") : "/opt/GSM";
     const char *arm_sock = NULL;
     int rejeu = 0, bsic_rej = 7;
@@ -155,49 +154,33 @@ int main(int argc, char **argv)
         else { usage(argv[0]); return 2; }
     }
     if (plan) {
-        /* Multi-core: this process only supervises; each job is a fresh
-         * single-core c54x_exe (src/multi.c). */
+        /* Multi-core: this process only supervises; each job is a fresh single-core c54x_exe
+         * (src/multi.c). */
         if (!coeurs && getenv("COEURS")) coeurs = atoi(getenv("COEURS"));
         return multi_executer(plan, coeurs, sortie, delai);
     }
     if (coeurs) { fprintf(stderr, "--coeurs without --plan\n"); return 2; }
     if (insns < 0) {
-        /* [2026-09-20] 200000 under --arm: the FB search over whole 1250-symbol
-         * frames costs the ROM 24-36k instructions per frame, and a frame cut
-         * short by the budget leaves the ARM reading half-written results (a
-         * zeroed a_sch read as a CRC-OK SB). Silicon has ~360k cycles per frame
-         * at 78 MHz; 32000 was a bench constant, not a hardware one. */
         insns = arm_sock ? 130000 : 2300;
     }
     if (trames < 0) {
         trames = rejeu ? 4000 : 100;       /* an explicit --trames is honoured as is */
     }
     verbosite_installer(niveau);
-    /* Fast path of the core (calypso_c54x.h): on unless a probe is armed. */
     { const char *d = getenv("CALYPSO_DEBUG"), *r = getenv("CALYPSO_C54X_RAPIDE");
       c54x_rapide = (r && *r) ? (*r != '0') : !(d && *d); }
-    /* Pure probes of the core (c54x_internal.h): off by default; -vvvv and
-     * above turn them on, since that is the level at which they are read.
-     * Otherwise the core resolves CALYPSO_SONDES / CALYPSO_DEBUG at the first
-     * c54x_init. */
+    /* Pure probes of the core (c54x_internal.h): off by default; -vvvv and above turn them on,
+     * since that is the level at which they are read. */
 
     qemu_mutex_init(&calypso_pcb_daram_lock);
 
-    /* API RAM: private, or shared with the QEMU ARM. It must be installed
-     * BEFORE the ROMs, since the loader copies into it whatever falls inside
-     * the 0x0800 window. Under --arm the shared segment IS data[0x0800..] and
-     * api_ram aliases it, so every core write reaches the ARM by either
-     * path. */
+    /* API RAM: private, or shared with the QEMU ARM. */
     static uint16_t api_ram_privee[CALYPSO_API_WORDS];
     uint16_t *api_ram = api_ram_privee;
     C54xState *dsp;
     if (arm_sock || rejeu) {
-        /* A pending interrupt (IFR&IMR) is taken as soon as INTM drops: real
-         * C54x behaviour (SPRU131 ch.6), not a workaround. The core gates it
-         * behind CALYPSO_C54X_IRQ_LEVEL; turn it on here unless explicitly
-         * overridden (empty CALYPSO_C54X_IRQ_LEVEL turns it off). Applied to
-         * BOTH benches: the replay used to run the core without it and could
-         * not reproduce the bridge. */
+        /* A pending interrupt (IFR&IMR) is taken as soon as INTM drops: real C54x behaviour
+         * (SPRU131 ch.6), not a workaround. */
         const char *e = getenv("CALYPSO_C54X_IRQ_LEVEL");
         if (!e) setenv("CALYPSO_C54X_IRQ_LEVEL", "1", 1);
         else if (!*e) unsetenv("CALYPSO_C54X_IRQ_LEVEL");
@@ -205,7 +188,7 @@ int main(int argc, char **argv)
     if (arm_sock) {
         dsp = pont_allouer_dsp();
         if (!dsp) { return 1; }
-        c54x_cycles_table(dsp, c54x_cycles_defaut);   /* not allocated by c54x_init: install the default table here */
+        c54x_cycles_table(dsp, c54x_cycles_defaut);
         api_ram = &dsp->data[C54X_API_BASE];
     } else {
         dsp = c54x_init();
@@ -280,9 +263,6 @@ int main(int argc, char **argv)
         g_c54x_exe_fn = (uint32_t)t;
         c54x_run(dsp, (int)insns);
 
-        /* Count TRANSITIONS, not frames where the value is non-zero: the bit
-         * stays raised, so counting per frame reported "50 out of 50", which
-         * only measured how long the run lasted. */
         if (*d_fb_det && !fb_precedent) fb_vus++;
         fb_precedent = *d_fb_det;
 

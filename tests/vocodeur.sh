@@ -1,5 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # tests/vocodeur.sh - the free ROM's full-rate codec (rom-libre/vocodeur.s), in one command.
 # Builds the free ROM in a temporary directory, then:
 #   vocodeur_test dec, enc : fr_dec / fr_enc called alone in the emulated core, 5000 frames each

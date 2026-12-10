@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # run_si.sh - bring the mobile (c54x_exe DSP stack) up to decoding the BCCH of
 # the REAL network and reading a System Information, THEN check that the
-# decoded LAI matches the network config. Otherwise = FALSE POSITIVE, said so.
-#
+# decoded LAI matches the network config.
 # The chain runs NATIVE: no result scaffolding (no CAN_TOA / CAN_SB / forced
-# AFC / RHEA_DMA); the ROM's FB correlator, AFC and DMA do the work. Only the
+# AFC / RHEA_DMA); the ROM's FB correlator, AFC and DMA do the work.
 # pacing and burst feeding are set, and they fabricate no result:
-#   - CALYPSO_BSP_DIRECT_FEED=1  bursts delivered straight to the DSP buffers
-#   - CALYPSO_PONT_LOCKSTEP=1    QEMU frame paced on the DSP
-# A SI read here is an integration test of the whole chain
 # (sync -> BCCH -> L2/L3) against the network's own identity.
-#
-#   ./run_si.sh              # real chain (BTS + bridge)
-#   ./run_si.sh --secondes N # observation time (default 90)
-#   ./run_si.sh --stop       # stop everything
+# ./run_si.sh # real chain (BTS + bridge)
+# ./run_si.sh --secondes N # observation time (default 90)
+# ./run_si.sh --stop # stop everything
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RUNDIR=/tmp/c54x-pont
@@ -37,7 +35,7 @@ systemctl start osmo-bts-trx 2>/dev/null; sleep 3
 : > "$RUNDIR/mobile.log" 2>/dev/null; : > "$RUNDIR/osmocon.log" 2>/dev/null
 
 # real chain, NATIVE: no result scaffolding (CAN_TOA/CAN_SB/AFC_HZ/RHEA_DMA);
-# the ROM's FB correlator, AFC and DMA do the work. Only the pacing and the
+# the ROM's FB correlator, AFC and DMA do the work.
 # burst feeding are set, and they fabricate no result.
 export MODE=dsp PONT=1 IQ=none
 export CALYPSO_BSP_DIRECT_FEED=1 CALYPSO_PONT_LOCKSTEP=1   # pacing / feeding (not cheats)

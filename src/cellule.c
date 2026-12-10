@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * cellule.c - cell synchronisation bursts for the DSP.
  *
  * FCCH = 148 zero bits (45.002 5.2.4). SCH = 3 tail + 39 + 64 extended training
@@ -33,24 +38,7 @@ static const uint8_t factice[148] = {
 
 int cellule_sch_partout;      /* diagnostic: emit SCH on every non-FCCH frame */
 
-/* ---- BCCH / CCCH : normal bursts of the synthetic cell [2026-09-20] ----
- *
- * Downlink TN0 of a combined CCCH+SDCCH/4 cell (44.018 6.3.1.3, 45.002 clause
- * 7 table 3): BCCH norm on p51 2..5, CCCH on 6..9, 12..15, 16..19, SDCCH/4
- * elsewhere (left as dummy bursts). The BCCH block of 51-multiframe TC =
- * (fn / 51) % 8 carries SI1 (TC 0, 4), SI2 (1, 5), SI3 (2, 6), SI4 (3, 7);
- * the CCCH blocks carry an empty PAGING REQUEST TYPE 1. Coding is the one of
- * osmo-bts sched_lchan_xcch.c: gsm0503_xcch_encode() (Fire CRC, r=1/2
- * convolutional code, 4-burst diagonal interleaving) then 3 tail, 57 data,
- * hl, 26-bit training sequence BCC of the BSIC (45.002 5.2.3 set 1), hu, 57
- * data, 3 tail. The ROM demodulates with the TSC the ARM hands it in
- * dsp_load_rx_task(ALLC_DSP_TASK, burst_id, tsc), decodes the four bursts and
- * leaves 23 octets in a_cd[3..] with the Fire result in a_cd[0]; prim_rx_nb.c
- * copies them into an L1CTL_DATA_IND and mobile's rr reads the SI.
- *
- * Identity: MCC 001 MNC 01 LAC 1 CI 6001, ARFCN 514, the bench network of
- * /etc/osmocom (run_si.sh checks the decoded LAI against it). Override with
- * CELLULE_MCC / CELLULE_MNC / CELLULE_LAC / CELLULE_CI / CELLULE_ARFCN. */
+/* ---- BCCH / CCCH : normal bursts of the synthetic cell ---- */
 #include <arpa/inet.h>
 #include <osmocom/gsm/gsm48.h>
 #include <osmocom/gsm/gsm48_ie.h>
@@ -72,9 +60,9 @@ static const uint8_t train_nb[8][26] = {   /* 45.002 table 5.2.3a */
 int cellule_marge_nb = -1;    /* head margin of a normal burst; < 0: bare 148 samples */
 int cellule_tsc_force = -1;   /* training sequence of the normal bursts; < 0: BCC of the BSIC */
 double cellule_dec_nb = -1;
-double cellule_phase_nb = 0;  /* carrier phase (deg) of the last normal burst (probe) */  /* sampling instant used for the last normal burst (probe) */
+double cellule_phase_nb = 0;
 int cellule_fenetre_nb = 0;   /* one-shot NB window length in samples (0: 148 + 2 x margin) */
-int cellule_sans_bcch;        /* 1: dummy bursts on BCCH/CCCH, the old cell */
+int cellule_sans_bcch;
 
 static int env_int(const char *nom, int defaut)
 {
@@ -82,8 +70,7 @@ static int env_int(const char *nom, int defaut)
     return (e && *e) ? (int)strtol(e, NULL, 0) : defaut;
 }
 
-/* The 23 octets of the L2 frame carried by BCCH block TC (0..7), or by a CCCH
- * block (tc < 0). Buffers are static, the caller copies. */
+/* The 23 octets of the L2 frame carried by BCCH block TC (0..7), or by a CCCH block (tc < 0). */
 static const uint8_t *cellule_l2(int tc)
 {
     static uint8_t si1[23], si2[23], si3[23], si4[23], pag[23];
@@ -104,10 +91,6 @@ static const uint8_t *cellule_l2(int tc)
         memset(si3, GSM_MACBLOCK_PADDING, 23); memset(si4, GSM_MACBLOCK_PADDING, 23);
         memset(pag, GSM_MACBLOCK_PADDING, 23);
 
-        /* SI1: cell channel description in variable bitmap format (44.018
-         * 10.5.2.13.7, the layout gsm48_decode_freq_list() reads): ORIG-ARFCN
-         * = our carrier, no further bit set. Rest octet 0x2b: L, no NCH; L,
-         * band indicator 1800. */
         struct gsm48_system_information_type_1 *s1 = (void *)si1;
         s1->header.l2_plen = (uint8_t)((21 << 2) | 1);
         s1->header.rr_protocol_discriminator = GSM48_PDISC_RR;
@@ -118,7 +101,7 @@ static const uint8_t *cellule_l2(int tc)
         s1->cell_channel_description[1] = (uint8_t)((arfcn >> 1) & 0xff);
         s1->cell_channel_description[2] = (uint8_t)((arfcn & 1) << 7);
         s1->rach_control = rach;
-        {   /* self-check: decode what we encoded */
+        {
             static struct gsm_sysinfo_freq f[1024];
             memset(f, 0, sizeof f);
             gsm48_decode_freq_list(f, s1->cell_channel_description, 16, 0xce, 1);
@@ -139,8 +122,7 @@ static const uint8_t *cellule_l2(int tc)
         s2->ncc_permitted = 0xff;
         s2->rach_control = rach;
 
-        /* SI3: identity, combined CCCH, IMSI attach, no periodic LU. Rest
-         * octets 0x2b: every optional element absent (all L). */
+        /* SI3: identity, combined CCCH, IMSI attach, no periodic LU. */
         struct gsm48_system_information_type_3 *s3 = (void *)si3;
         s3->header.l2_plen = (uint8_t)((18 << 2) | 1);
         s3->header.rr_protocol_discriminator = GSM48_PDISC_RR;
@@ -153,7 +135,7 @@ static const uint8_t *cellule_l2(int tc)
         s3->control_channel_desc.att = 1;
         s3->control_channel_desc.bs_pa_mfrms = 0;      /* 2 multiframes */
         s3->control_channel_desc.t3212 = 0;
-        s3->cell_options.radio_link_timeout = 7;       /* 32 */
+        s3->cell_options.radio_link_timeout = 7;
         s3->cell_options.dtx = 2;
         s3->cell_options.pwrc = 0;
         s3->cell_sel_par = csp;
@@ -169,8 +151,8 @@ static const uint8_t *cellule_l2(int tc)
         s4->cell_sel_par = csp;
         s4->rach_control = rach;
 
-        /* CCCH: PAGING REQUEST TYPE 1, page mode normal, no identity (the
-         * fill osmo-bts sends on an idle paging block) */
+        /* CCCH: PAGING REQUEST TYPE 1, page mode normal, no identity (the fill osmo-bts sends on an
+         * idle paging block) */
         static const uint8_t vide[] = { 0x15, 0x06, 0x21, 0x00, 0x01, 0xf0 };
         memcpy(pag, vide, sizeof vide);
 
@@ -181,8 +163,7 @@ static const uint8_t *cellule_l2(int tc)
     switch (tc & 3) { case 0: return si1; case 1: return si2; case 2: return si3; default: return si4; }
 }
 
-/* Normal burst bid (0..3) of the block starting at fn0, or -1 if no block
- * starts there. The four bursts of one block are cached. */
+/* Normal burst bid (0..3) of the block starting at fn0, or -1 if no block starts there. */
 static int cellule_nb(uint32_t fn0, int bid, uint8_t bsic, uint8_t bits[148])
 {
     static uint32_t fn_cache = 0xffffffffu;
@@ -196,8 +177,8 @@ static int cellule_nb(uint32_t fn0, int bid, uint8_t bsic, uint8_t bits[148])
         gsm0503_xcch_encode(bursts, l2);
         fn_cache = fn0;
     }
-    /* CELLULE_NB_REPEAT=<k>: burst k of the block in all four positions, to
-     * hand the ROM's decoder four bursts it is known to demodulate. */
+    /* CELLULE_NB_REPEAT=<k>: burst k of the block in all four positions, to hand the ROM's decoder
+     * four bursts it is known to demodulate. */
     { static int rep = -2; if (rep == -2) rep = env_int("CELLULE_NB_REPEAT", -1); if (rep >= 0 && rep < 4) bid = rep; }
     const ubit_t *b = bursts + bid * 116;
     memset(bits, 0, 3);
@@ -208,12 +189,7 @@ static int cellule_nb(uint32_t fn0, int bid, uint8_t bsic, uint8_t bits[148])
     return 0;
 }
 
-/* sb_info of 44.018 9.1.30 for frame fn, byte layout of osmo-bts
- * sched_lchan_fcch_sch.c. T3' = (T3 - 1) / 10: the SCH sits on T3 in
- * {1,11,21,31,41}, so T3' in 0..4. Previously computed as T3 / 10 here and as
- * (T3 - 1) / 10 in pont.c: identical on real SCH frames, different at T3 = 50
- * under cellule_sch_partout. One encoder now, shared by cellule_burst() and
- * cellule_code_attendu(). */
+/* sb_info of 44.018 9.1.30 for frame fn, byte layout of osmo-bts sched_lchan_fcch_sch.c. */
 static void sb_info_de_fn(uint32_t fn, uint8_t bsic, uint8_t sb_info[4])
 {
     uint32_t t1 = fn / 1326, t2 = fn % 26, t3 = fn % 51;
@@ -223,11 +199,7 @@ static void sb_info_de_fn(uint32_t fn, uint8_t bsic, uint8_t sb_info[4])
     sb_info[2] = (uint8_t)(((t1 & 0x001) << 7) | ((t2 & 0x1f) << 2) | ((t3p & 0x6) >> 1));
     sb_info[3] = (uint8_t)(t3p & 0x1);
 }
-/* Caller sets the head margin; the tail margin is trimmed to keep 190 complex
- * samples in total. Sliding the burst inside that fixed-size buffer separates an
- * influence window that is an ABSOLUTE buffer index (late bits lose influence,
- * early ones gain it) from one RELATIVE to the burst start (the profile moves
- * with the burst and keeps its shape). */
+/* Caller sets the head margin; the tail margin is trimmed to keep 190 complex samples in total. */
 int cellule_marge_fin = -1;
 
 char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marge, int16_t *iq, int *n_iq)
@@ -243,16 +215,9 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         sb_info_de_fn(fn, bsic, sb_info);
         ubit_t code[78];
         gsm0503_sch_encode(code, sb_info);
-        /* Demodulator impulse response: flip exactly ONE of the 78 coded bits and
-         * watch which soft-bit positions at 0x2c72 move.
-         *   1 position          -> pure permutation, 78 runs give the whole table
-         *   3 or 4 around one   -> normal ISI, the chain is sound there
-         *   all of them         -> global, wrong traceback (on C54x: CMPS/TRN) */
+        /* Demodulator impulse response: flip exactly ONE of the 78 coded bits and watch which
+         * soft-bit positions at 0x2c72 move. */
         {
-            /* The flip must stay inside ONE frame: otherwise it perturbs the whole
-             * run history (scheduling, AFC) and the differential measurement then
-             * compares two histories instead of two bursts.
-             * REJEU_INVERSER_FN=<f> restricts the flip to frame f. */
             static int inv = -2; static long invfn = -2;
             if (inv == -2) { const char *e = calypso_getenv("REJEU_INVERSER_BIT"); inv = e ? atoi(e) : -1; }
             if (invfn == -2) { const char *e = calypso_getenv("REJEU_INVERSER_FN"); invfn = e ? atol(e) : -1; }
@@ -263,14 +228,7 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         memcpy(bits + 42, train_sb, 64);
         memcpy(bits + 106, code + 39, 39);
         memset(bits + 145, 0, 3);
-        /* Midamble probe: the 78 coded bits cannot reach the training sequence, yet
-         * that sequence is what channel estimation is supposed to use. If flipping
-         * one midamble bit leaves the soft bits untouched, the demodulator ignores
-         * the known sequence and equalises against an estimate built elsewhere. */
         {
-            /* Same one-frame confinement as the coded-bit flip; without it every SCH
-             * burst of the run is hit. REJEU_INVERSER_FN is shared with
-             * REJEU_INVERSER_BIT, so only one thing is probed at a time. */
             static int im = -2; static long imfn = -2;
             if (im == -2) { const char *e = calypso_getenv("REJEU_INVERSER_MIDAMBULE");
                             im = e ? atoi(e) : -1; }
@@ -286,8 +244,8 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         memcpy(bits, factice, 148);
         type = '.';
     }
-    /* CELLULE_NB_FINE=1 : burst position swept from 2.3 to 4.7 samples in 0.1
-     * steps by multiframe (head margin + sampling instant together) */
+    /* CELLULE_NB_FINE=1 : burst position swept from 2.3 to 4.7 samples in 0.1 steps by multiframe
+     * (head margin + sampling instant together) */
     if (type == 'B' || type == 'C') {
         static int fine = -2; if (fine == -2) fine = env_int("CELLULE_NB_FINE", 0);
         if (fine && cellule_marge_nb >= 0) {
@@ -302,16 +260,12 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         m_fin = (cellule_marge_fin >= 0) ? cellule_marge_fin : marge;
     } else if ((type == 'B' || type == 'C') && cellule_marge_nb >= 0) {
         /* the ROM takes 151 samples for an NB window (ALGTH 604): 3 + 148 */
-        /* exactly the window: a frame longer than the DMA window leaves
-         * samples in the RIF and the next burst starts on them */
+        /* exactly the window: a frame longer than the DMA window leaves samples in the RIF and the
+         * next burst starts on them */
         m_tete = cellule_marge_nb;
         m_fin = cellule_fenetre_nb > m_tete + 148 ? cellule_fenetre_nb - m_tete - 148 : 0;
     }
-    /* CELLULE_NB_AMP=<n>: amplitude of the normal bursts alone (FCCH/SCH keep
-     * amp), to probe the ROM's fixed-point headroom on the NB path. */
     if (type == 'B' || type == 'C') { static int nb_amp = -2; if (nb_amp == -2) nb_amp = env_int("CELLULE_NB_AMP", -1); if (nb_amp > 0) amp = nb_amp; }
-    /* CELLULE_NB_DEC=<x>|auto : sampling instant of the normal bursts alone
-     * (FCCH/SCH keep decalage); auto sweeps 0, 0.25, 0.5, 0.75 by multiframe */
     if (type == 'B' || type == 'C') {
         static int mode = -2; static double d = 0;
         if (mode == -2) { const char *e = calypso_getenv("CELLULE_NB_DEC"); mode = 0;
@@ -319,24 +273,15 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         if (mode == 1) decalage = d; else if (mode == 2) decalage = 0.25 * (double)((fn / 51u) % 4u);
         cellule_dec_nb = decalage;
     }
-    /* CELLULE_NB_SHIFT=<n> (experiment): transmit the normal burst with its
-     * bits shifted n positions earlier (bit i+n at position i, zeros at the
-     * end). Why: the ROM reads the training sequence of its equaliser output
-     * at index 58 of the decision buffer (bit 61 with 3 tail bits skipped),
-     * but the emulated equaliser puts bit i at index i-2, so the 26 TSC
-     * decisions agree with TSC2 at 12/26 as read and 26/26 shifted by one:
-     * the residual estimate then sees no signal, the soft-bit scale collapses
-     * to 2 and every quantised soft bit is +1. Shifting the bits by one is the
-     * test of that reading; it is not a fix. */
+    /* CELLULE_NB_SHIFT=<n> (experiment): transmit the normal burst with its bits shifted n
+     * positions earlier (bit i+n at position i, zeros at the end). */
     if (type == 'B' || type == 'C') {
         static int nsh = -2; if (nsh == -2) nsh = env_int("CELLULE_NB_SHIFT", 0);
         if (nsh > 0) { for (int i = 0; i < 148; i++) bits[i] = (i + nsh < 148) ? bits[i + nsh] : 0; }
         else if (nsh < 0) { for (int i = 147; i >= 0; i--) bits[i] = (i + nsh >= 0) ? bits[i + nsh] : 0; }
     }
-    /* CELLULE_NB_PHASE=<deg>|auto : carrier phase of the normal bursts (auto:
-     * 0, 22.5, 45, 67.5 degrees by multiframe). Samples exactly on the I/Q
-     * axes (decalage 0, phase 0) or exactly on the diagonals (decalage 0.5)
-     * are what a synthetic GMSK gives and what no radio ever gives. */
+    /* CELLULE_NB_PHASE=<deg>|auto : carrier phase of the normal bursts (auto: 0, 22.5, 45, 67.5
+     * degrees by multiframe). */
     double phase0 = 0.0;
     if (type == 'B' || type == 'C') {
         static int pm = -2; static double pd = 0;
@@ -348,12 +293,6 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
           if (q) phase0 = 90.0 * (double)((fn / 51u) % 4u) * M_PI / 180.0; }
         cellule_phase_nb = phase0 * 180.0 / M_PI;
     }
-    /* CELLULE_NB_MSK=1 (experiment): pure MSK for the normal bursts, no
-     * Gaussian filter: the phase advances linearly by +-90 degrees per bit,
-     * so a sample taken at decalage 0.5 sits EXACTLY on a diagonal, with
-     * |I| = |Q|. Tests whether the ROM's NB demodulator hard-decides on the
-     * signs of I and Q (measured: only decalage 0.5 ever works, 0.4 and 0.6
-     * fail on every burst, an equaliser would degrade smoothly). */
     static int nb_msk = -2; if (nb_msk == -2) nb_msk = env_int("CELLULE_NB_MSK", 0);
     if (nb_msk && (type == 'B' || type == 'C')) {
         int16_t *o = iq + 2 * (m_tete >= 0 ? m_tete : 0);
@@ -372,21 +311,12 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         } else *n_iq = 2 * 148;
         return type;
     }
-    /* CELLULE_SB_AMP=<n>: amplitude of the SCH only (FCCH and NB keep amp).
-     * The ROM's SNR on the SCH saturates at 16384. */
+    /* CELLULE_SB_AMP=<n>: amplitude of the SCH only (FCCH and NB keep amp). */
     if (type == 'S') { static int sba = -2; if (sba == -2) sba = env_int("CELLULE_SB_AMP", -1); if (sba > 0) amp = sba; }
     /* CELLULE_SB_PHASE=<deg> : carrier phase of the SCH burst */
     if (type == 'S') { static int sp = -2; if (sp == -2) sp = env_int("CELLULE_SB_PHASE", 0); phase0 = sp * M_PI / 180.0; }
     int16_t *burst_iq = iq;
     int fen_n = 148;              /* samples covered by the SCH spread and noise */
-    /* CELLULE_SB_GARDE=<mode>: THE GUARD IS NOT SILENCE. On the GSM downlink
-     * the BTS transmits continuously: the SCH is preceded by the TS7 signal and
-     * followed by TS1, not by 21 null samples. The ROM's equaliser never sees a
-     * silence -> signal edge on silicon, and it misreads the FIRST information
-     * bits (bits 5-15 of the word) when given one. Here the whole window
-     * (margin, burst, margin) is modulated in a single pass, the margins
-     * carrying guard bits: 1 = zeros, 2 = pseudo-random (seed = fn), 3 = ones.
-     * 0 = plain silence margins. */
     if (m_tete >= 0) {
         static int garde = -2; if (garde == -2) garde = env_int("CELLULE_SB_GARDE", 0);
         int tot = m_tete + 148 + m_fin;
@@ -408,7 +338,6 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         } else {
             memset(iq, 0, (size_t)m_tete * 2 * sizeof(int16_t));
             { static double fc = -2; if (fc == -2) { const char *e = calypso_getenv("CELLULE_SB_FC"); fc = (e && *e) ? atof(e) : 0; }
-              /* CELLULE_SB_FC=<kHz>: modelled receive chain (see gmsk_moduler_filtre) */
               if (type == 'S' && fc > 0) gmsk_moduler_filtre(bits, 148, amp, phase0, decalage, fc, iq + 2 * m_tete);
               else gmsk_moduler(bits, 148, amp, phase0, decalage, iq + 2 * m_tete); }
             memset(iq + 2 * (m_tete + 148), 0, (size_t)m_fin * 2 * sizeof(int16_t));
@@ -419,17 +348,8 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
         gmsk_moduler(bits, 148, amp, phase0, decalage, iq);
         *n_iq = 2 * 148;
     }
-    /* [2026-09-21] CELLULE_NB_ISI=<h1>[,<h2>[,<h3>]] : causal tail on the normal
-     * bursts, y[n] = x[n] + h1 x[n-1] + h2 x[n-2] + h3 x[n-3]. Why: the ROM
-     * correlates the 16 central TSC bits over 10 lags, then picks the 7-lag
-     * window of maximum energy (0x8551, sliding sum) and cuts its 5-tap
-     * channel estimate from it. Our GMSK at 1 sample/symbol has energy on 3
-     * lags only (main + the +-1 ISI), so three of the four windows tie to 0.1 %
-     * and the choice is decided by e[lag 8] against e[lag 1] = the GMSK +-2
-     * tap (912) against the data leakage: measured over 9 bursts, the window
-     * was right (s=2) exactly when e[8] > e[1]. A receiver's analogue filter
-     * spreads energy over the following lags and settles it; this tail does
-     * the same for the synthetic cell. */
+    /* CELLULE_NB_ISI=<h1>[,<h2>[,<h3>]] : causal tail on the normal bursts, y[n] = x[n] + h1 x[n-1]
+     * + h2 x[n-2] + h3 x[n-3]. */
     if (type == 'B' || type == 'C') {
         static int isi_n = -2; static double h[4];
         if (isi_n == -2) { isi_n = 0; const char *e = calypso_getenv("CELLULE_NB_ISI");
@@ -449,38 +369,19 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
             }
         }
     }
-    /* [2026-09-21] CELLULE_NB_SYM=<a> : symmetric spread y[n] = x[n] + a (x[n-1]
-     * + x[n+1]) on the normal bursts, timing unchanged. Why: the ROM zeroes
-     * every channel tap whose energy is below 1/16 of the window energy
-     * (0x7f0c-0x7f1c, threshold = total >> 4, i.e. 25 % in amplitude). The
-     * +-1 taps of our GMSK at 1 sample/symbol are 25 % (6467..7189 against a
-     * main tap of 27000): measured, the pre-cursor tap was kept (e = 4.70e7 >
-     * 4.50e7) on the bursts that decoded and zeroed (4.18e7 < 4.25e7) on the
-     * ones that did not, and a 5-tap model without its 25 % pre-cursor gives
-     * 45 % errors. A receiver's channel filter widens the pulse; a = 0.3 puts
-     * the +-1 taps near 55 % and the +-2 taps near 10 %, both far from the
-     * threshold, whatever the data. */
+    /* CELLULE_NB_SYM=<a> : symmetric spread y[n] = x[n] + a (x[n-1] + x[n+1]) on the normal bursts,
+     * timing unchanged. */
     if (type == 'B' || type == 'C') {
         /* default 0.3 since 2026-09-21 (the value that decodes SI1-4); 0 disables */
         static double a = -2; if (a == -2) { const char *e = calypso_getenv("CELLULE_NB_SYM"); a = (e && *e) ? atof(e) : 0.3; }
         gmsk_elargir(burst_iq, 148, a);
     }
-    /* CELLULE_SB_SYM=<a>: the same spread on the SCH. Without it the ROM
-     * returns CRC OK on about half the SCHs, with only bits 0-2 of the SB word
-     * wrong (...1b/1f/1d instead of ...1c): the same burst positions flip
-     * depending on the content, the "razor's edge" profile of the NBs without
-     * CELLULE_NB_SYM. 0 by default. */
+    /* CELLULE_SB_SYM=<a>: the same spread on the SCH. */
     if (type == 'S') {
         static double a = -2; if (a == -2) { const char *e = calypso_getenv("CELLULE_SB_SYM"); a = (e && *e) ? atof(e) : 0.0; }
         if (a != 0.0) gmsk_elargir(burst_iq, fen_n, a);
     }
-    /* CELLULE_SB_ISI=<h1>[,<h2>[,<h3>]]: the CAUSAL tail of CELLULE_NB_ISI, on
-     * the SCH. Same mechanism as for the NBs: the ROM picks the window of its
-     * channel estimate at the energy maximum over lags, our GMSK at 1
-     * sample/symbol leaves the windows tied and the neighbouring data decides;
-     * the misses then fall on the half BEFORE the training sequence and are
-     * fixed by the content. A causal tail (like the analogue filter of a real
-     * receiver) breaks the tie. Normalised by 1+sum(h) to stay within 16 bits. */
+    /* CELLULE_SB_ISI=<h1>[,<h2>[,<h3>]]: the CAUSAL tail of CELLULE_NB_ISI, on the SCH. */
     if (type == 'S') {
         static int isi_n = -2; static double h[4];
         if (isi_n == -2) { isi_n = 0; const char *e = calypso_getenv("CELLULE_SB_ISI");
@@ -497,9 +398,6 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
             }
         }
     }
-    /* CELLULE_SB_NOISE=<sigma>: the same Gaussian noise on the SCH (see
-     * CELLULE_NB_NOISE below: without noise, the scale of the ROM's soft bits
-     * collapses). 0 = unchanged. */
     if (type == 'S') {
         static double sigma = -2; if (sigma == -2) { const char *e = calypso_getenv("CELLULE_SB_NOISE"); sigma = (e && *e) ? atof(e) : 0.0; }
         if (sigma > 0) {
@@ -517,14 +415,8 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
             }
         }
     }
-    /* [2026-09-21] CELLULE_NB_NOISE=<sigma> : Gaussian noise on the normal
-     * bursts (deterministic seed per frame). Why: the ROM scales its soft bits
-     * by a noise estimate before the 4-bit quantiser (0x8168 -> 0x82d0, a
-     * 129-entry table indexed by soft >> 8); with a noiseless burst the scaled
-     * values are 2..5 instead of thousands, every index is 0 and all 116
-     * quantised soft bits come out +1 (measured in the storage at 0x4200 +
-     * 29 x burst): the sign is lost before the deinterleaver. A radio always
-     * carries noise; the cell now does too. */
+    /* CELLULE_NB_NOISE=<sigma> : Gaussian noise on the normal bursts (deterministic seed per
+     * frame). */
     if (type == 'B' || type == 'C') {
         static double sigma = -2; if (sigma == -2) { const char *e = calypso_getenv("CELLULE_NB_NOISE"); sigma = (e && *e) ? atof(e) : 0.0; }
         if (sigma > 0) {
@@ -541,11 +433,7 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
             }
         }
     }
-    /* [2026-09-21] CELLULE_NB_ZERO_DC=1 (experiment): remove the mean of the
-     * 148 samples of a normal burst. Measured: the ROM demodulates a normal
-     * burst perfectly when the data-induced mean of its samples is below ~7 %
-     * of the amplitude and loses it entirely above ~10 % (16 bursts of SI1-4,
-     * no exception), the SCH being immune. */
+    /* CELLULE_NB_ZERO_DC=1 (experiment): remove the mean of the 148 samples of a normal burst. */
     if (type == 'B' || type == 'C') {
         static int zdc = -2; if (zdc == -2) zdc = env_int("CELLULE_NB_ZERO_DC", 0);
         if (zdc) {
@@ -558,8 +446,7 @@ char cellule_burst(uint32_t fn, uint8_t bsic, int amp, double decalage, int marg
     return type;
 }
 
-/* Expected 78 coded bits for a frame, to compare sign by sign with the soft bits
- * the DSP produces. */
+/* Expected 78 coded bits for a frame, to compare sign by sign with the soft bits the DSP produces. */
 void cellule_code_attendu(uint32_t fn, uint8_t bsic, unsigned char *code78)
 {
     uint8_t sb_info[4];
@@ -569,10 +456,7 @@ void cellule_code_attendu(uint32_t fn, uint8_t bsic, unsigned char *code78)
     for (int i = 0; i < 78; i++) code78[i] = (unsigned char)code[i];
 }
 
-/* Reference demodulator, in C, to prove the samples handed to the DSP do carry the
- * message. GMSK at 1 sample/symbol: the phase advances by (pi/2)*alpha_n per symbol,
- * so alpha_n = sign(arg(x[n] * conj(x[n-1]))). Recover the alpha sequence, correlate
- * it with the midamble to find the offset, then read the data bits from there. */
+/* Reference demodulator, in C, to prove the samples handed to the DSP do carry the message. */
 #include <math.h>
 int cellule_demod_reference(const int16_t *x, int n_ech, unsigned char *bits148, int *offset)
 {
@@ -609,9 +493,6 @@ int cellule_demod_reference(const int16_t *x, int n_ech, unsigned char *bits148,
     return 0;
 }
 
-/* Raw DIFFERENTIAL bits d_i, with no differential decoding: an isolated error does
- * not propagate here, unlike in b_i = d_i XOR b_{i-1}. This is the honest measure of
- * demodulator quality. */
 int cellule_demod_d(const int16_t *x, int n_ech, int b0, unsigned char *d148)
 {
     if (b0 < 1 || b0 + 148 > n_ech) return -1;
@@ -627,17 +508,15 @@ int cellule_demod_d(const int16_t *x, int n_ech, int b0, unsigned char *d148)
 
 int cellule_train_sb(int i) { return (i >= 0 && i < 64) ? train_sb[i] : -1; }
 
-/* The dummy burst (45.002 5.2.6) as 148 GMSK samples: what the BCCH carrier
- * transmits on every timeslot that carries nothing else. The FB search of the
- * ROM receives the whole frame, so the seven other timeslots must look like a
- * real C0 carrier, not like silence. */
+/* The dummy burst (45.002 5.2.6) as 148 GMSK samples: what the BCCH carrier transmits on every
+ * timeslot that carries nothing else. */
 void cellule_factice(int amp, double decalage, int16_t *iq)
 {
     gmsk_moduler(factice, 148, amp, 0.0, decalage, iq);
 }
 
-/* The 148 bits of the TN0 burst of frame fn as cellule_burst() sends them, for
- * probes that look for them inside the DSP memory. 0 if it is a normal burst. */
+/* The 148 bits of the TN0 burst of frame fn as cellule_burst() sends them, for probes that look for
+ * them inside the DSP memory. */
 int cellule_bits_attendus(uint32_t fn, uint8_t bsic, uint8_t bits[148])
 {
     uint32_t p51 = fn % 51;
@@ -645,12 +524,6 @@ int cellule_bits_attendus(uint32_t fn, uint8_t bsic, uint8_t bits[148])
     return cellule_nb(fn - ((p51 % 10 - 2) & 3), (int)((p51 % 10 - 2) & 3), bsic, bits);
 }
 
-/* Expected decoder-side vectors for the block that ends at frame fn (burst 3):
- * the 456 convolutionally coded bits in deinterleaved order (45.003 4.1.4:
- * bit k of the coded block sits in burst k mod 4 at position 2*((49k) mod 57)
- * + ((k mod 8) div 4) of the 114 data bits) and the 184 information bits +
- * 40 parity + 4 tail (the 23 octets as sent, MSB first, then the Fire parity
- * as gsm0503 computes it: we only need the 184 here). */
 int cellule_bloc_attendu(uint32_t fn, uint8_t bsic, uint8_t code456[456], uint8_t info184[184])
 {
     uint32_t p51 = fn % 51;
@@ -667,17 +540,12 @@ int cellule_bloc_attendu(uint32_t fn, uint8_t bsic, uint8_t code456[456], uint8_
     }
     uint32_t tc = (fn0 / 51) % 8;
     const uint8_t *l2 = (p51 <= 5) ? cellule_l2((int)tc) : cellule_l2(-1);
-    /* [2026-09-21] LSB first within each octet: that is how gsm0503_xcch_encode
-     * unpacks the L2 frame before the Fire parity and the convolutional code
-     * (osmo_pbit2ubit_ext(..., lsb_mode=1)), so it is the bit order the ROM's
-     * Viterbi has to reproduce. MSB first gave a false "78 faux" on a correct
-     * block. */
     for (int i = 0; i < 184; i++) info184[i] = (l2[i / 8] >> (i % 8)) & 1;
     return 0;
 }
 
-/* The 228 bits the Viterbi decoder must output: 184 information bits, 40 Fire
- * parity bits, 4 tail bits (45.003 4.1.1-4.1.2). */
+/* The 228 bits the Viterbi decoder must output: 184 information bits, 40 Fire parity bits, 4 tail
+ * bits (45.003 4.1.1-4.1.2). */
 #include <osmocom/core/crc64gen.h>
 #include <osmocom/coding/gsm0503_parity.h>
 int cellule_u228_attendu(uint32_t fn, uint8_t bsic, uint8_t u228[228])

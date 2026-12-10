@@ -1,3 +1,6 @@
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 """cmp_codeur.py <trace>: the ROM FR encoder against libgsm, on the same 160 samples."""
 import ctypes, sys, numpy as np
 gsm = ctypes.CDLL("libgsm.so.1"); oc = ctypes.CDLL("/usr/local/lib/libosmocodec.so.4")

@@ -1,9 +1,12 @@
 #!/bin/bash
-# tests/shadow.sh : the ROM shadow against libosmocoding, in one command. Checks the ROM
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
+# tests/shadow.sh : the ROM shadow against libosmocoding, in one command.
 # (rom/SHA256SUMS.3606) before and after, builds dsp_tester, runs every test, writes the vectors
-# to tests/vecteurs/ and the output to tests/vecteurs/dsp_tester.out. Exit status: dsp_tester's
-# (number of failed tests; 100: ROM differs from the reference or build failed). No RF, nothing sent outside.
-#   ROM_DIR=~/.cache/dspcon/rom  OSMOBB=<osmocom-bb firmware tree>  QOSMO=<qosmo tree>
+# to tests/vecteurs/ and the output to tests/vecteurs/dsp_tester.out.
+# (number of failed tests; 100: ROM differs from the reference or build failed).
+# ROM_DIR=~/.cache/dspcon/rom OSMOBB=<osmocom-bb firmware tree> QOSMO=<qosmo tree>
 set -u
 ICI=$(cd "$(dirname "$0")/.." && pwd)
 ROM_DIR=${ROM_DIR:-$HOME/.cache/dspcon/rom}

@@ -1,65 +1,42 @@
 #!/bin/bash
-# =============================================================================
+# Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+# emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+# Not affiliated with or endorsed by Osmocom or TI.
 # scripts/dsp-rom-max.sh - workflow « the DSP does as much as possible in ROM ».
-# =============================================================================
-#
-# The DSP bench (c54x_exe, TI mask-ROM) can replace some ROM processing with
 # host reconstructions (pont.py, montant.c, qosmo): canned SB/TOA, RACH coded
 # by the bridge, uplink xCCH coding by the bridge, A5 deciphering by the
-# bridge... Each deviation is an environment switch (hacks_actifs() in
-# c54x_exe/src/pont.c prints them at startup). This workflow:
-#
-#   1. profil     writes the « ROM max » profile to /etc/default/osmo-banc:
-#                 every switch that has a ROM path is on ROM, no canned SB/TOA.
-#                 Persistent: every boot of the bench reads it.
-#   2. banc       restarts osmo-banc (--dsp) with this profile and waits for
-#                 camping (mobile VTY 4247).
-#   3. echelle    runs the ladder of /opt/GSM/tests/banc-max.sh --dsp on the
-#                 running stack: LU, SMS MO/MT, voice call, then the
-#                 « couverture » rung (tests/modules/99-couverture.sh), which
-#                 decides, processing by processing, ROM or HOST from the logs.
-#   4. bilan      reads couverture.txt back: what the ROM did, what stayed on
-#                 the host despite the profile (to fix), and what has no ROM
-#                 path wired (remaining work: uplink FACCH/SACCH-TCH/speech,
-#                 uplink A5 at the air fn, vocoding).
-#
+# bridge...
+# c54x_exe/src/pont.c prints them at startup).
+# every switch that has a ROM path is on ROM, no canned SB/TOA.
+# camping (mobile VTY 4247).
+# running stack: LU, SMS MO/MT, voice call, then the
+# « couverture » rung (tests/modules/99-couverture.sh), which
+# decides, processing by processing, ROM or HOST from the logs.
+# path wired (remaining work: uplink FACCH/SACCH-TCH/speech,
+# uplink A5 at the air fn, vocoding).
 # Usage: dsp-rom-max.sh [run|profile|report|status] [--no-restart] [--only=camp,attache]
-#   run (default)  1 -> 4            profile  write the profile only (1)
-#   report         read the latest /root/banc-max-*/couverture.txt (4)
-#   --no-restart   do not restart osmo-banc (the running stack already has the profile?)
-#   --only=...     passed to banc-max.sh (e.g. --only=camp,attache,couverture)
-#   --parole-rom   uplink TCH (speech, FACCH, SACCH/T) sent by the ROM:
-#                  CALYPSO_NORM_TC=0 + CALYPSO_C54X_BCTC_NORM=1 (emulator: speech frame
-#                  marker of PROM0 0x90a0) + PONT_UL_RAW_TCH=1.
-#                  Default; --parole-hote reverts (and turns off --vocodeur-rom).
-#   --vocodeur-rom the ROM FR codec does the vocoding (modelled SP0 voice port,
-#                  calypso_vsp.c): BANC_VOCODEUR=rom (mobile in l1phy, without GAPK) +
-#                  CALYPSO_VSP=1 (pont/vsp_audio.py <-> PulseAudio). Implies --parole-rom.
-#                  + emulator: CALYPSO_C54X_BCD_CARRY=1 (BCD on C/NC, FR unpacking PDROM 0xe458)
-#                  and CALYPSO_C54X_OVM_LOGIQUE=1 (SFTL/AND/OR/XOR/ROL do not saturate, PDROM
-#                  header 0xe4c4) and CALYPSO_MAC=1 (MACR/MASR/MACA/MASA/MPYA per SPRU172C):
-#                  without it the ROM FR decoder outputs a mirrored spectrum (1 kHz rendered
-#                  at ~3 kHz); with it, its replay output has the libgsm spectrum.
-#                  + CALYPSO_C54X_BCD_TC=1 (true TC on the 12 BCD tc/ntc: sign of the coder
-#                  reflection coefficients, Schur PDROM 0xe763/0xedc5) and
-#                  CALYPSO_C54X_BCTC_COMBO=1 (BC tc,nc,bio: ANDed conditions, isa 28). With
-#                  these flags and the ASM shift of ADD/SUB src,ASM, the ROM FR coder is
-#                  bit-exact with libgsm on ~99 % of the frames at replay.
-#                  Default; --vocodeur-hote goes back to GAPK.
-#   --fw-gprs      layer1 firmware with PDCH (layer1.highram.gprs.elf): the default;
-#   --fw-stock     the stock firmware (without GPRS)
-#
+# run (default) 1 -> 4 profile write the profile only (1)
+# --only=...
+# --parole-rom uplink TCH (speech, FACCH, SACCH/T) sent by the ROM:
+# marker of PROM0 0x90a0) + PONT_UL_RAW_TCH=1.
+# Default; --parole-hote reverts (and turns off --vocodeur-rom).
+# --vocodeur-rom the ROM FR codec does the vocoding (modelled SP0 voice port,
+# calypso_vsp.c): BANC_VOCODEUR=rom (mobile in l1phy, without GAPK) +
+# at ~3 kHz); with it, its replay output has the libgsm spectrum.
+# reflection coefficients, Schur PDROM 0xe763/0xedc5) and
+# these flags and the ASM shift of ADD/SUB src,ASM, the ROM FR coder is
+# bit-exact with libgsm on ~99 % of the frames at replay.
+# Default; --vocodeur-hote goes back to GAPK.
+# --fw-gprs layer1 firmware with PDCH (layer1.highram.gprs.elf): the default;
+# --fw-stock the stock firmware (without GPRS)
 # Unit: services/osmo-dsp-rom-max.service (oneshot, started on demand: a test
 # campaign has no business at boot; the profile, however, persists).
-# Journal: journalctl -u osmo-dsp-rom-max; reports: /root/banc-max-<date>/
-# -----------------------------------------------------------------------------
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEFAULTS=/etc/default/osmo-banc
 TESTS=/opt/GSM/tests
 FW_GPRS=/opt/GSM/firmware/board/compal_e88/layer1.highram.gprs.elf
 # --vocodeur-rom (hence --parole-rom) by default: a machine without
-# /etc/default/osmo-banc would otherwise run the ROM FR codec without its
 # emulator fixes (uplink silence frames, silent echo test).
 RESTART=1; ONLY=""; FWGPRS=1; PAROLE_ROM=1; VOCODEUR_ROM=1; ACTION=run
 MOB_VTY=4247
@@ -73,8 +50,7 @@ warn() { printf '  %s[ !! ]%s %s\n' "$C_WA" "$C_Z" "$*"; }
 titre(){ printf '\n%s== %s ==%s\n' "$C_B" "$*" "$C_Z"; }
 port_open() { timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null; }
 
-# ── 1. the ROM max profile ───────────────────────────────────────────────────
-# Each line: VARIABLE=value   # what it puts in the ROM (and the other value)
+# Each line: VARIABLE=value # what it puts in the ROM (and the other value)
 profil_lignes() { cat <<'P'
 MONTANT_EFFACE_TASK_RA=0
 MONTANT_ROM_UL=1
@@ -91,21 +67,18 @@ P
 }
 profil_doc() { cat <<'P'
 # ── profile « the ROM does the maximum » (scripts/dsp-rom-max.sh) ───────────
-# MONTANT_EFFACE_TASK_RA=0  RACH: the ROM keeps the task and codes the access burst (1: the bridge codes it)
-# MONTANT_ROM_UL=1          uplink SDCCH/SACCH: bursts coded by the ROM (0: host coding)
-# MONTANT_ROM_TX=1          final ROM bursts published to the bridge (calypso_tx_rom)
-# UL_RAW=1                  the bridge sends those bursts as is (0: recoding + A5 on the host)
-# PONT_DSP_DECHIFFRE=0      downlink A5: the ROM deciphers, not the bridge
-# CALYPSO_A5=1              A5 coprocessor of the silicon, modelled in c54x_exe (0: off)
-# MONTANT_REQREF=0          IMMEDIATE ASSIGNMENT: BTS reference left as is (1: qosmo realigns it on last_rach)
-# CALYPSO_C54X_BCTC_ETENDU=1  emulator: BC tc/ntc on the true TC after cmpr/bit/bitt and after cmpm/bitf + ST (0xb2c7, double I/Q buffer) (0: ACC heuristic)
-# PONT_CAN_TOA= / PONT_CAN_SB_TOA= / PONT_CAN_SB=   nothing canned: FB/SB/TOA by the ROM
+# MONTANT_EFFACE_TASK_RA=0 RACH: the ROM keeps the task and codes the access burst (1: the bridge codes it)
+# MONTANT_ROM_UL=1 uplink SDCCH/SACCH: bursts coded by the ROM (0: host coding)
+# MONTANT_ROM_TX=1 final ROM bursts published to the bridge (calypso_tx_rom)
+# UL_RAW=1 the bridge sends those bursts as is (0: recoding + A5 on the host)
+# PONT_DSP_DECHIFFRE=0 downlink A5: the ROM deciphers, not the bridge
+# MONTANT_REQREF=0 IMMEDIATE ASSIGNMENT: BTS reference left as is (1: qosmo realigns it on last_rach)
+# PONT_CAN_TOA= / PONT_CAN_SB_TOA= / PONT_CAN_SB= nothing canned: FB/SB/TOA by the ROM
 P
 }
 etape_profil() {
     titre "1. profil ROM max dans $DEFAULTS"
     # Without layer1.highram.gprs.elf the profile must not require it, otherwise
-    # the bench refuses to start: fall back to the stock firmware.
     if [ "$FWGPRS" = 1 ] && { [ ! -r "$FW_GPRS" ] || [ ! -r "${FW_GPRS%.elf}.bin" ]; }; then
         warn "$FW_GPRS absent : firmware d origine (compiler le layer1 GPRS pour --fw-gprs)"
         FWGPRS=0
@@ -123,15 +96,12 @@ etape_profil() {
       if [ "$FWGPRS" = 1 ]; then printf 'FIRMWARE_ELF=%s\nFIRMWARE_BIN=%s\n' "$FW_GPRS" "${FW_GPRS%.elf}.bin"
       else printf '# FIRMWARE_ELF=%s   # --fw-gprs : layer1 avec PDCH (L1CTL_GPRS_*)\n' "$FW_GPRS"; fi
       printf '# ── fin profil ROM max ──\n'; } >> "$DEFAULTS"
-    # No OSMO_BANC_ARGS="--dsp" here: in the unit, EnvironmentFile= takes
     # precedence over `systemctl set-environment` (launch.sh --grgsm) and the
-    # bench would start in DSP whatever is asked. DSP is the start-native.sh
     # default.
     sed -i '/^OSMO_BANC_ARGS=/d' "$DEFAULTS"
     ok "profil pose ($(profil_lignes | grep -c .) commutateurs)"; grep -E '^[A-Z_]+=' "$DEFAULTS" | sed 's/^/      /'
 }
 
-# ── 2. the bench ─────────────────────────────────────────────────────────────
 etape_banc() {
     titre "2. banc DSP (osmo-banc.service)"
     if [ "$RESTART" = 1 ]; then
@@ -151,7 +121,6 @@ etape_banc() {
     return 0
 }
 
-# ── 3. the ladder ────────────────────────────────────────────────────────────
 etape_echelle() {
     titre "3. echelle banc-max.sh --dsp --continue${ONLY:+ --only=$ONLY}"
     [ -x "$TESTS/banc-max.sh" ] || { ko "$TESTS/banc-max.sh absent"; return 1; }
@@ -165,7 +134,6 @@ etape_echelle() {
     return 0
 }
 
-# ── 4. the ROM / host report ────────────────────────────────────────────────
 etape_bilan() {
     titre "4. bilan ROM / hote"
     local rap; rap="$(ls -t /root/banc-max-*/couverture.txt 2>/dev/null | head -1)"
