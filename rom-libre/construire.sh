@@ -11,14 +11,15 @@
 #     && make all-ld MAKEINFO=true
 set -e
 ICI=$(cd "$(dirname "$0")" && pwd)
-B=$ICI/../build-tic54x
+B=${TIC54X_BUILD:-$ICI/../build-tic54x}     # tic54x-coff binutils build tree (TIC54X_BUILD=... elsewhere)
+LD=$B/ld/ld-new; [ -x "$LD" ] || LD=$B/ld-build/ld/ld-new
 OUT=${1:-$ICI/images}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 "$B/gas/as-new" -I "$ICI" -o "$T/rom.o" "$ICI/rom.s"
 # The .vect section is linked at 6F80h (below .text) then placed at FF80h: ld 2.42 checks the end of a tic54x
 # section in octets, and refuses FF80h + 128 words. The vectors hold no reference to themselves.
-"$B/ld-build/ld/ld-new" -T "$ICI/rom.ld" -o "$T/rom.out" "$T/rom.o"
+"$LD" -T "$ICI/rom.ld" -o "$T/rom.out" "$T/rom.o"
 for s in text boot vect; do "$B/binutils/objcopy" -O binary -j .$s "$T/rom.out" "$T/$s.bin"; done
 mkdir -p "$OUT"
 python3 - "$T" "$OUT" <<'PY'
