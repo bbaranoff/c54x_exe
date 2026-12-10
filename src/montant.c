@@ -223,16 +223,8 @@ static void publier_parole(const uint8_t *trame, int n, uint8_t fmt, uint32_t fn
 static bool prendre_ul(uint16_t *api_ram, unsigned off, uint8_t *out, int n)
 {
     uint16_t *w = &api_ram[(API_NDB + off) / 2];
-    static int consomme = -1;
     static struct { unsigned off; bool publie; uint8_t contenu[FR_BYTES]; } vu[4];
     static int nvu;
-    if (consomme < 0) {
-        const char *e = calypso_getenv("MONTANT_CONSOMME_BLUD");
-        consomme = (e && *e == '1') ? 1 : 0;
-        printf("  [montant] B_BLUD of the uplink buffers (a_cu, a_fu, a_du) %s\n",
-               consomme ? "cleared by the host after reading (MONTANT_CONSOMME_BLUD=1): the ROM sends neither FACCH nor speech"
-                        : "left to the ROM, which consumes it (MONTANT_CONSOMME_BLUD=1 for the old behaviour)");
-    }
     int k;
     for (k = 0; k < nvu && vu[k].off != off; k++) { }
     if (k == nvu && nvu < 4) { vu[nvu].off = off; vu[nvu].publie = false; nvu++; }
@@ -248,10 +240,6 @@ static bool prendre_ul(uint16_t *api_ram, unsigned off, uint8_t *out, int n)
         if (i + 1 < n) {
             out[i + 1] = second;
         }
-    }
-    if (consomme) {
-        w[0] &= (uint16_t)~B_BLUD;
-        return true;
     }
     if (k < nvu) {
         if (vu[k].publie && memcmp(vu[k].contenu, out, (size_t)n) == 0) return false;   /* already published, not yet consumed */
@@ -320,18 +308,14 @@ static uint32_t seq_facch;
 
 void montant_capter_fu(uint16_t *api_ram, uint32_t fn)
 {
-    static int on = -1;
-    if (on < 0) { const char *e = calypso_getenv("MONTANT_FU_AU_GO"); on = !(e && *e == '0'); }
-    if (!on || !g.sur_tch) return;
+    if (!g.sur_tch) return;
     uint8_t l2[23];
     if (prendre_ul(api_ram, NDB_A_FU, l2, 23)) {
         publier_l2(&fd_facch, SHM_FACCH_UL, &seq_facch, l2, TCHT_DSP_TASK, fn);
         if (g.facch++ < (unsigned long)journal())
             printf("  [montant] FACCH UL fn=%u (at GO)\n", fn);
     }
-    static int du = -1;
-    if (du < 0) { const char *e = calypso_getenv("MONTANT_DU_AU_GO"); du = !(e && *e == '0'); }
-    if (du) {
+    {
         uint8_t fr[FR_BYTES];
         if (prendre_ul(api_ram, NDB_A_DU_1, fr, FR_BYTES)) {
             parole_vers_pont(fr, TCHT_DSP_TASK, fn);
@@ -375,20 +359,7 @@ static bool capture_tch_ul(uint16_t *api_ram, uint16_t task_u, uint32_t fn)
 }
 
 /* Uplink SDCCH / SACCH. */
-#define SDCCH_TTL_DEFAUT      60   /* frames, like SDCCH_UL_DEDUP_TICKS */
-
-static int sabm_ttl(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e = calypso_getenv("MONTANT_SDCCH_TTL");
-        if (!e || !*e) {
-            e = calypso_getenv("MONTANT_SDCCH_REPETE");   /* alias */
-        }
-        v = (e && *e) ? atoi(e) : SDCCH_TTL_DEFAUT;
-    }
-    return v;
-}
+#define SDCCH_TTL             60   /* frames, like SDCCH_UL_DEDUP_TICKS */
 
 static void publier_sdcch(uint16_t task_u, uint32_t fn, const uint8_t *l2)
 {
@@ -406,7 +377,7 @@ static void publier_sdcch(uint16_t task_u, uint32_t fn, const uint8_t *l2)
 }
 
 /* Heuristic path: window scan, duplicate filter on the useful content, republication after
- * MONTANT_SDCCH_REPETE frames (0 = never). */
+ * SDCCH_TTL frames. */
 static void capture_sdcch_fenetre(uint16_t *api_ram, uint16_t task_u, uint32_t fn)
 {
     uint8_t fen[30];
@@ -426,13 +397,12 @@ static void capture_sdcch_fenetre(uint16_t *api_ram, uint16_t task_u, uint32_t f
         }
     }
     const uint8_t *l2 = fen + kk;
-    int repete = sabm_ttl();
     unsigned utile = 3u + (unsigned)(l2[2] >> 2);
     if (utile > 23u) {
         utile = 23u;
     }
     if (g.sdcch_a_dernier && !memcmp(g.sdcch_dernier, l2, utile) &&
-        (repete <= 0 || (uint32_t)(fn - g.sdcch_trame) < (uint32_t)repete)) {
+        (uint32_t)(fn - g.sdcch_trame) < SDCCH_TTL) {
         return;
     }
     memcpy(g.sdcch_dernier, l2, 23);
@@ -443,12 +413,7 @@ static void capture_sdcch_fenetre(uint16_t *api_ram, uint16_t task_u, uint32_t f
 
 static void capture_sdcch_ul(uint16_t *api_ram, uint16_t task_u, uint32_t fn)
 {
-    static int fenetre = -1;
-    if (fenetre < 0) {
-        const char *e = calypso_getenv("MONTANT_SDCCH_FENETRE");
-        fenetre = (e && *e == '1') ? 1 : 0;
-    }
-    if (!fenetre) {
+    {
         uint8_t l2[23];
         if (prendre_ul(api_ram, NDB_A_CU, l2, 23)) {
             g.blud_vu = true;
@@ -585,16 +550,9 @@ static bool tch_sur_tache(void)
 
 static void scruter_tch(uint32_t fn)
 {
-    static int fd = -1, coupe = -1;
+    static int fd = -1;
     static uint32_t seq, dernier_essai = UINT32_MAX;
 
-    if (coupe < 0) {
-        const char *e = calypso_getenv("MONTANT_TCH");
-        coupe = (e && *e == '0') ? 1 : 0;
-    }
-    if (coupe) {
-        return;
-    }
     if (fd < 0) {
         if (fn == dernier_essai) {
             return;
@@ -712,12 +670,11 @@ static void suivre_tache_tch(uint16_t *api_ram, unsigned pg, bool taches, uint32
         return;
     }
     /* TI FIRMWARE: ALLC AFTER THE TCH IS NOT NECESSARILY THE SDCCH. */
-    static int ti = -1, direct = -1;
+    static int ti = -1;
     static bool attente_ul; static uint32_t attente_fn;
-    if (ti < 0) { ti = calypso_getenv("MS_MAGNETITE") != NULL;
-                  const char *e = calypso_getenv("MONTANT_TI_ALLC_DIRECT"); direct = (e && *e == '1'); }
+    if (ti < 0) ti = calypso_getenv("MS_MAGNETITE") != NULL;
     if (tache_bloc && g.sur_tch) {
-        if (!ti || direct) {
+        if (!ti) {
             revenir_sdcch("the firmware went back to the SDCCH (ALLC task)", fn);
         } else {
             g.sur_tch = false;
@@ -1289,9 +1246,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     sonde_add(api_ram, fn);
 
     {
-        static int sonde = -1;
-        if (sonde < 0) { const char *e = calypso_getenv("MONTANT_ACD"); sonde = (e && *e == '0') ? 0 : 1; }
-        if (sonde && (g.dedie_arme || g_ti_dedie)) {
+        if ((g.dedie_arme || g_ti_dedie)) {
             static uint16_t prec;
             static unsigned long ok, ko;
             uint16_t etat = api_ram[(API_NDB + NDB_A_CD) / 2];
@@ -1370,11 +1325,6 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     }
 
     /* RACH: the task, not the value. */
-    static int sur_drach = -1;
-    if (sur_drach < 0) {
-        const char *e = calypso_getenv("MONTANT_RACH_SUR_DRACH");
-        sur_drach = (e && *e == '1') ? 1 : 0;
-    }
     bool tache_rach = ((task_ra & 0x7fffu) == RACH_DSP_TASK);
     bool front_valeur = false;
     if (!g.base_rach) {
@@ -1388,11 +1338,9 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     static bool tache_avant;
     if (front_seul < 0) {
         const char *ea = calypso_getenv("MONTANT_EFFACE_TASK_RA");
-        const char *ed = calypso_getenv("MONTANT_RACH_DEDUP");
-        front_seul = (ea && *ea == '0') && !(ed && *ed == '0');
+        front_seul = (ea && *ea == '0');
         if (front_seul)
-            printf("  [montant] RACH published on the d_task_ra edge (MONTANT_RACH_DEDUP=0: every %d frames)\n",
-                   RACH_GARDE_TRAMES);
+            printf("  [montant] RACH published on the d_task_ra edge\n");
     }
     bool nouveau_rach = !front_seul || !tache_avant || front_valeur;
     tache_avant = tache_rach;
@@ -1411,7 +1359,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
             publier_rach((uint8_t)(d_rach >> 8), (uint8_t)((d_rach & 0xff) >> 2), fn_attente);
         g.prev_rach = d_rach;
     }
-    if (d_rach != 0 && (tache_rach || (sur_drach && front_valeur)) && nouveau_rach &&
+    if (d_rach != 0 && tache_rach && nouveau_rach &&
         (!g.rach_vu || (uint32_t)(fn - g.fn_rach) >= RACH_GARDE_TRAMES)) {
         if (differe > 0) { rach_attente = true; fn_attente = fn; }
         else publier_rach((uint8_t)(d_rach >> 8), (uint8_t)((d_rach & 0xff) >> 2), fn);
