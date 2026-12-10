@@ -134,6 +134,27 @@ V_NB_BURST      .set    2088h
 V_NB_TSC        .set    2089h
 V_NB_TACHE      .set    208Ah
 V_NB_DST        .set    208Bh
+NDB_A_FD        .set    NDB + 269       ; FACCH descendant : en-tete + 23 octets
+NDB_A_FU        .set    NDB + 321       ; FACCH montant
+DB_FN           .set    8               ; d_fn : bits 0..7 fn_report, bits 8..15 fn % 104
+TCHT_DSP_TASK   .set    13
+TCHA_DSP_TASK   .set    14
+TCH_RX          .set    4400h           ; TCH/F descendant : 12 bursts de 114 bits, rang fn % 13
+TX_IB_A         .set    4A00h           ; TCH/F montant : 8 x 114 bits entrelaces, bloc courant
+TX_IB_B         .set    4E00h           ;   et bloc precedent (echange a chaque bloc)
+V_TBASE         .set    20C0h           ; 8 adresses : burst B (0..7) du bloc a desentrelacer
+V_TX_CUR        .set    20C8h
+V_TX_PREV       .set    20C9h
+V_H_CUR         .set    20CAh           ; bit de vol des blocs courant et precedent
+V_H_PREV        .set    20CBh
+V_HL            .set    20CCh           ; hl, hu du burst final (tsp_nb)
+V_HU            .set    20CDh
+V_SRC           .set    20CEh           ; source du bloc a coder (dcch_coder) : a_cu + 3 ou a_fu + 3
+V_T             .set    20CFh
+V_CDST          .set    20D0h           ; destination des 456 bits codes (dcch_coder) : V_C ou TCH_C
+TCH_C           .set    5200h           ; FACCH/F montant : 456 bits codes (le SACCH/T garde V_C
+                                        ; entre ses bursts, 26 trames d'ecart)
+UL_CNT          .set    3D91h           ; compte des bursts montants (le banc voit chaque burst)
 TSP_BUF         .set    2500h           ; 160 bits du burst final, un par mot (tsp_nb)
 
         .sect   ".text"                 ; PROM0, 7000h : point d'entree DSP_START
@@ -144,6 +165,10 @@ debut:
         ST      #0, *(NDB_ERROR)
         STM     #0FFFFh, IFR            ; rien en attente
         ST      #0, *(V_FB)
+        ST      #TX_IB_A, *(V_TX_CUR)
+        ST      #TX_IB_B, *(V_TX_PREV)
+        ST      #0, *(V_H_CUR)
+        ST      #0, *(V_H_PREV)
         STM     #IMR_TRAME | IMR_DMA, IMR   ; IT trame et fin de DMA2
         RSBX    INTM
 boucle:
@@ -212,11 +237,28 @@ fb_pas_actif:
         LD      *AR2, A
         AND     #7FFFh, A
         STL     A, *(V_NB_TACHE)
+        SUB     #TCHT_DSP_TASK, A
+        BC      dl_tch, AEQ
+        SUB     #1, A
+        BC      dl_tch, AEQ
+        LD      *(V_NB_TACHE), A
         SUB     #17, A
         BC      pas_nb, ALT
         SUB     #11, A
         BC      pas_nb, AGEQ
         CALL    nb_armer
+        B       pas_nb
+        ; TCH/F : TCHT (13) a chaque trame TCH, rang t = fn % 13 ; TCHA (14), burst b du SACCH/T
+dl_tch:
+        CALL    nb_armer
+        CALL    tch_t
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      dl_tcht, AEQ
+        CALL    tcha_b
+dl_tcht:
+        LD      *(V_T), A
+        STL     A, *(V_NB_BURST)
 pas_nb:
         ; checksum : d_task_md == 33
         LD      *(V_PAGE), A
@@ -251,7 +293,20 @@ pas_rach:
         SUB     #AUL_DSP_TASK, A
         BC      dcch_oui, AEQ
         SUB     #1, A
+        BC      dcch_oui, AEQ
+        SUB     #1, A
+        BC      ul_tcht, AEQ
+        SUB     #1, A
         BC      pas_dcch, ANEQ
+        ; SACCH/T montant : le bloc de a_cu, burst b = (fn_report - 12) / 26
+        CALL    tcha_b
+        LD      *(V_T), A
+        STL     A, *(V_BURST)
+        CALL    dcch_ul
+        B       pas_dcch
+ul_tcht:
+        CALL    tch_ul
+        B       pas_dcch
 dcch_oui:
         LD      *AR2, A
         AND     #3, A
@@ -371,6 +426,10 @@ conv_q:
 dcch_ul:
         LD      *(NDB_A5MODE), A
         RC      ANEQ
+        ST      #NDB_A_CU + 3, *(V_SRC)
+        ST      #V_C, *(V_CDST)
+        ST      #1, *(V_HL)
+        ST      #1, *(V_HU)
         LD      *(V_BURST), A
         CC      dcch_coder, AEQ
         ; entrelacement du burst b
@@ -427,9 +486,12 @@ dcch_ent:
         RET
 
 ; tsp_nb : burst normal final dans le script TSP (comme tsp_rach pour l'acces). 160 bits en TSP_BUF,
-; un par mot : 8 uns, 3 queue, e(0..56), hl = 1, TSC (26, d_ctrl_system bits 0..2), hu = 1,
+; un par mot : 8 uns, 3 queue, e(0..56), hl (V_HL), TSC (26, d_ctrl_system bits 0..2), hu (V_HU),
 ; e(57..113), 3 queue, 4 uns. Le pont (PONT_UL_RAW=1) n'envoie a l'air que ce script.
 tsp_nb:
+        LD      *(UL_CNT), A
+        ADD     #1, A
+        STL     A, *(UL_CNT)
         STM     #TSP_BUF, AR4
         STM     #7, AR3
 tn_g1:
@@ -444,7 +506,8 @@ tn_e1:
         LD      *AR2+, A
         STL     A, *AR4+
         BANZ    tn_e1, *AR3-
-        ST      #1, *AR4+               ; hl
+        LD      *(V_HL), A
+        STL     A, *AR4+                ; hl
         LD      *(V_PAGE), A
         ADD     #DB_CTRL_SYSTEM, A
         STLM    A, AR2
@@ -462,7 +525,8 @@ tn_tsc:
         READA   *AR4+
         ADD     #1, A
         BANZ    tn_tsc, *AR3-
-        ST      #1, *AR4+               ; hu
+        LD      *(V_HU), A
+        STL     A, *AR4+                ; hu
         STM     #V_E + 57, AR2
         STM     #56, AR3
 tn_e2:
@@ -499,6 +563,206 @@ tn_bit:
         BANZ    tn_mot, *AR3-
         RET
 
+; ---------------------------------------------------------------------------------------------
+; TCH/F (GSM 05.02 7 table 1, 05.03 4.2 et 4.3 ; firmware prim_tch.c). Le firmware pose TCHT (13)
+; a chaque trame TCH (fn % 13 = 0..11) et TCHA (14) aux trames SACCH ; d_fn porte fn % 104 (bits
+; 8..15) et fn_report = (fn - 13 tn) mod 104 (bits 0..7). Blocs FACCH/F : 8 bursts en diagonale,
+; un nouveau bloc tous les 4 bursts (t mod 4 = 0), le precedent fini au burst t mod 4 = 3.
+; tch_t : V_T = t = (fn % 104) % 13
+tch_t:
+        LD      *(V_PAGE), A
+        ADD     #DB_FN, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #0FFFFh, A
+        SFTL    A, -8
+tt_mod:
+        SUB     #13, A
+        BC      tt_mod, AGEQ
+        ADD     #13, A
+        STL     A, *(V_T)
+        RET
+
+; tcha_b : V_T = burst du SACCH/T = (fn_report - 12) / 26
+tcha_b:
+        LD      *(V_PAGE), A
+        ADD     #DB_FN, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #0FFh, A
+        SUB     #12, A
+        ST      #0, *(V_T)
+tb_div:
+        SUB     #26, A
+        BC      tb_fin, ALT
+        LD      *(V_T), B
+        ADD     #1, B
+        STL     B, *(V_T)
+        B       tb_div
+tb_fin:
+        LD      *(V_T), A
+        AND     #3, A
+        STL     A, *(V_T)
+        RET
+
+; nb_bases : V_TBASE[B], B = 0..7, adresse du burst B du bloc a desentrelacer. xCCH et SACCH/T :
+; NB_BITS + 114 (B mod 4). FACCH/F, bloc fini au rang t : TCH_RX + 114 ((t - 7 + B) mod 12).
+nb_bases:
+        STM     #V_TBASE, AR4
+        STM     #7, AR3
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      nbb_tch, AEQ
+        ST      #0, *(V_NS)
+nbb_x:
+        LD      *(V_NS), A
+        AND     #3, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        ADD     #NB_BITS, A
+        STL     A, *AR4+
+        LD      *(V_NS), A
+        ADD     #1, A
+        STL     A, *(V_NS)
+        BANZ    nbb_x, *AR3-
+        RET
+nbb_tch:
+        LD      *(V_NB_BURST), A
+        ADD     #5, A                   ; t - 7 + 12
+        STL     A, *(V_NS)
+nbb_t:
+        LD      *(V_NS), A
+nbb_m:
+        SUB     #12, A
+        BC      nbb_m, AGEQ
+        ADD     #12, A
+        STL     A, *(V_NS)
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        ADD     #TCH_RX, A
+        STL     A, *AR4+
+        LD      *(V_NS), A
+        ADD     #1, A
+        STL     A, *(V_NS)
+        BANZ    nbb_t, *AR3-
+        RET
+
+; tch_ul : TCH/F montant, signalisation. Au rang t mod 4 = 0, nouveau bloc : le courant devient le
+; precedent ; si a_fu porte B_BLUD, il est code (FIRE, convolutif : dcch_coder) et entrelace sur
+; 8 bursts, c(k) -> iB[(k mod 8) 114 + 2 ((49 k) mod 57) + ((k mod 8) div 4)], bit de vol 1, et
+; B_BLUD est efface ; sinon bloc nul, bit de vol 0 (la parole n'est pas encore ecrite). Burst
+; b = t mod 4 : rangs pairs du bloc courant (son burst b), impairs du precedent (son burst b + 4) ;
+; hl = bit de vol du precedent, hu = celui du courant (05.03 4.2.5, gsm0503_tch_burst_map).
+tch_ul:
+        LD      *(NDB_A5MODE), A
+        RC      ANEQ
+        CALL    tch_t
+        LD      *(V_T), A
+        AND     #3, A
+        BC      tu_burst, ANEQ
+        LD      *(V_TX_CUR), A
+        LD      *(V_TX_PREV), B
+        STL     A, *(V_TX_PREV)
+        STL     B, *(V_TX_CUR)
+        LD      *(V_H_CUR), A
+        STL     A, *(V_H_PREV)
+        ST      #0, *(V_H_CUR)
+        LD      *(NDB_A_FU), A
+        AND     #8000h, A
+        BC      tu_vide, AEQ
+        ST      #NDB_A_FU + 3, *(V_SRC)
+        ST      #TCH_C, *(V_CDST)
+        CALL    dcch_coder
+        ST      #0, *(NDB_A_FU)         ; bloc pris
+        ST      #1, *(V_H_CUR)
+        ST      #0, *(V_NS)             ; k
+        ST      #0, *(V_S)              ; 49 k mod 57
+        STM     #TCH_C, AR3
+        STM     #455, AR4
+tu_ent:
+        LD      *(V_NS), A
+        AND     #7, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        LD      *(V_S), B
+        SFTL    B, 1
+        ADD     B, A
+        LD      *(V_NS), B
+        AND     #4, B
+        SFTL    B, -2
+        ADD     B, A
+        ADD     *(V_TX_CUR), A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR3+, B
+        STL     B, *AR2
+        LD      *(V_NS), A
+        ADD     #1, A
+        STL     A, *(V_NS)
+        LD      *(V_S), A
+        ADD     #49, A
+        SUB     #57, A
+        BC      tu_ent_p, AGEQ
+        ADD     #57, A
+tu_ent_p:
+        STL     A, *(V_S)
+        BANZ    tu_ent, *AR4-
+        B       tu_burst
+tu_vide:
+        LD      *(V_TX_CUR), A
+        STLM    A, AR2
+        NOP
+        NOP
+        RPTZ    A, #911
+        STL     A, *AR2+
+tu_burst:
+        LD      *(V_T), A
+        AND     #3, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        ADD     *(V_TX_CUR), A
+        STLM    A, AR2                  ; courant, burst b, rang 0
+        LD      *(V_TMP), T
+        MPY     #114, A
+        ADD     #456 + 1, A
+        ADD     *(V_TX_PREV), A
+        STLM    A, AR3                  ; precedent, burst b + 4, rang 1
+        STM     #V_E, AR4
+        STM     #56, AR0
+        NOP
+tu_b:
+        LD      *AR2, A
+        STL     A, *AR4+
+        MAR     *+AR2(2)
+        LD      *AR3, A
+        STL     A, *AR4+
+        MAR     *+AR3(2)
+        BANZ    tu_b, *AR0-
+        STM     #V_E, AR2
+        STM     #UL_CODE, AR4
+        LD      #114, A
+        CALL    paquets16
+        LD      *(V_H_PREV), A
+        SFTL    A, 1
+        OR      *(V_H_CUR), A
+        OR      *(UL_CODE + 7), A
+        STL     A, *(UL_CODE + 7)       ; hl (bit 1), hu (bit 0), comme dcch_ul
+        LD      *(V_H_PREV), A
+        STL     A, *(V_HL)
+        LD      *(V_H_CUR), A
+        STL     A, *(V_HU)
+        CALL    tsp_nb
+        RET
+
 ; mod57 : A = A mod 57 pour 0 <= A < 57 x 64
 mod57:
         SUB     #57, A
@@ -507,8 +771,11 @@ mod57:
         RET
 
 dcch_coder:
-        ; u(0..183) : octet k/8 de a_cu, bit k mod 8 (poids faible d'abord)
-        STM     #NDB_A_CU + 3, AR2
+        ; u(0..183) : octet k/8 du bloc (V_SRC : a_cu ou a_fu), bit k mod 8 (poids faible d'abord)
+        LD      *(V_SRC), A
+        STLM    A, AR2
+        NOP
+        NOP
         STM     #V_U, AR4
         STM     #11, AR3                ; 12 mots, 24 octets dont 23 utiles
 dc_mot:
@@ -551,7 +818,10 @@ dc_inv:
         XORM    #1, *AR2+
         BANZ    dc_inv, *AR3-
         ; on sauve la parite (deja en place) et on recopie les donnees
-        STM     #NDB_A_CU + 3, AR2
+        LD      *(V_SRC), A
+        STLM    A, AR2
+        NOP
+        NOP
         STM     #V_U, AR4
         STM     #11, AR3
 dc_mot2:
@@ -582,7 +852,8 @@ dc_fin2:
         ; convolutif : 228 entrees -> 456 en V_C
         ST      #0, *(V_H)
         STM     #V_U, AR2
-        STM     #V_C, AR4
+        LD      *(V_CDST), A
+        STLM    A, AR4
         STM     #227, AR3
 dc_conv:
         LD      *AR2+, A
@@ -1158,6 +1429,11 @@ nb_p:
         LD      *(V_NB_BURST), T
         MPY     #114, A
         ADD     #NB_BITS, A
+        LD      *(V_NB_TACHE), B
+        SUB     #TCHT_DSP_TASK, B
+        BC      nb_dst_ok, BNEQ
+        ADD     #TCH_RX - NB_BITS, A    ; TCH/F : burst t dans l'anneau de 12
+nb_dst_ok:
         STL     A, *(V_NB_DST)
         LD      *(V_M0), A
         SFTL    A, 1
@@ -1210,19 +1486,24 @@ nb_c2:
         ST      #0, *AR4+               ; ANGLE (non mesure)
         ST      #4000h, *AR4+           ; SNR (non mesure)
         LD      *(V_NB_BURST), A
+        AND     #3, A                   ; xCCH, SACCH/T : burst 3 ; TCH/F : t mod 4 = 3
         SUB     #3, A
         BC      dma_fin, ANEQ
-        ; 5. desentrelacement
+        CALL    nb_bases
+        ; 5. desentrelacement : c(k) = burst B(k) en 2 ((49 k) mod 57) + ((k mod 8) div 4), B(k)
+        ;    = k mod 4 (xCCH, 4 bursts) ou k mod 8 (FACCH/F, 8 bursts en diagonale), via V_TBASE
         ST      #0, *(V_NS)             ; k
         ST      #0, *(V_S)              ; 49 k mod 57
         STM     #NB_C, AR3
         STM     #455, AR4
 nb_des:
         LD      *(V_NS), A
-        AND     #3, A
-        STL     A, *(V_TMP)
-        LD      *(V_TMP), T
-        MPY     #114, A
+        AND     #7, A
+        ADD     #V_TBASE, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
         LD      *(V_S), B
         SFTL    B, 1
         ADD     B, A
@@ -1230,7 +1511,6 @@ nb_des:
         AND     #4, B
         SFTL    B, -2
         ADD     B, A
-        ADD     #NB_BITS, A
         STLM    A, AR2
         NOP
         NOP
@@ -1651,11 +1931,19 @@ nb_fs:
         ST      #8000h, *(V_CRC)        ; B_BLUD
         BC      nb_fire_ok, AEQ
         ST      #8040h, *(V_CRC)        ; B_FIRE1 : erreur
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      dma_fin, AEQ            ; TCH/F : pas un FACCH (parole, ou rien) : a_fd intact
 nb_fire_ok:
         STM     #SB_SEG + 184, AR2      ; le 24e octet n'existe pas
         RPTZ    A, #7
         STL     A, *AR2+
         STM     #NDB_A_CD, AR4
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      nb_a_cd, ANEQ
+        STM     #NDB_A_FD, AR4          ; FACCH/F
+nb_a_cd:
         LD      *(V_CRC), A
         STL     A, *AR4+
         ST      #0, *AR4+

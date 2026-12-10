@@ -1,7 +1,7 @@
 dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ; l'ARM et la BTS sont simules, rien n'est envoye au dehors
 [PASS    ] boot       -              chargeur : BL_STATUS=1 apres 256 insn ; demarrage 0x7000 -> IDLE en 5044 insn ; version API 3606 0000
 [PASS    ] idle       0 (aucune)     100 trames, 99 IT trame ; 663 insn/trame en moyenne, max 748 ; trames finies hors IDLE : 0 ; d_error_status : 0
-[PASS    ] checksum   33 CHECKSUM    R0 a_pm=0980 0980 0980 d_task_md=33 | R1 a_pm=0000 0000 0000 d_task_md=0 | patch (API 0x08DB)=0000
+[PASS    ] checksum   33 CHECKSUM    R0 a_pm=3606 a1ca 0000 d_task_md=33 | R1 a_pm=0000 0000 0000 d_task_md=0 | patch (API 0x08DB)=0000
 [PASS    ] fb0        5 FB, mode 0   essai 0 : recherche des fn=4 -> FB0 att=7 TOA=7536 (residu +13 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 10
                                       essai 1 : recherche des fn=23 -> FB0 att=8 TOA=8784 (residu +11 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 30
                                       essai 2 : recherche des fn=50 -> FB0 att=2 TOA=1296 (residu +23 symb.) PM=690 angle=-1 (-1 Hz) SNR=16384 ; FCCH deduite 51
@@ -30,8 +30,10 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
 [PASS    ] fbsb       5,5,6          FB0 : TOA=2544 -1 Hz -> FCCH 10
                                       FB1 : TOA=8755 -1 Hz -> FCCH 20
                                       SB essai 1 : CRC ok BSIC=7 fn=31 (vise 30, SCH de la cellule 31) TOA=23
-                                      acquisition complete FB0/FB1/SB : BSIC 7, horloge 31
+                                      acquisition complete FB0/FB1/SB : BSIC 7, horloge 31, qbits 0
 [PASS    ] nb         24 ALLC        BCCH norm. (ALLC, comme osmocom-bb) (tache 24) : 8/8 blocs decodes justes, 0 FIRE KO, 0 contenu faux, 0 erreurs canal au total ; R vide 0, d_burst_d faux 0 ; TOA dernier bloc 5/5/5/5
+[FAIL    ] nb-it      24 ALLC        BCCH, IT DMA parasite avant chaque burst (tache 24) : 0/8 blocs decodes justes, 8 FIRE KO, 0 contenu faux, 636 erreurs canal au total ; R vide 0, d_burst_d faux 0 ; TOA dernier bloc 2/2/2/2
+                                      1er echec : bloc fn0=2 : a_cd0=8040 FIRE=2 err=78 L2 0c 68 25 80 ce a4 f5 70.. attendu 00 02 fe 34 fd 47 e4 eb..
 [PASS    ] rach       10 RACH        essai 0 : ra=d4 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
                                                 flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000000110111100001010110011110101100110001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
                                       essai 1 : ra=41 bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
@@ -43,22 +45,22 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       essai 4 : ra=5e bsic=7 : 36 bits codes dans 0x3f8a : 0 faux ; burst final (TSP, 1 capture) : [queue 00111010][sync][36][000] trouve
                                                 flux de 160 bits : 1111111100111010010010110111111110011001101010100011110000011101001011101001000010110000011000001111111111111111111111111111111111111111111111111111111111111111 (burst a l'offset 8)
                                       RACH : 5/5 codages (36 bits) = gsm0503_rach_ext_encode ; 5/5 access-bursts complets dans le script TSP de la ROM
-[PASS    ] tx-sdcch   12 DUL         SDCCH/4 n0 montant (DUL, comme osmocom-bb) : 6/6 blocs identiques a gsm0503_xcch_encode (24/24 bursts, 0 non emis)
-[PASS    ] tx-sdcch-a5 12 DUL + A5    SDCCH/4 n0 montant chiffre A5/1 (DUL) : 6/6 blocs identiques a gsm0503_xcch_encode + A5 (24/24 bursts, 0 non emis)
+[PASS    ] tx-sdcch   12 DUL         SDCCH/4 n0 montant (DUL, comme osmocom-bb) : 6/6 blocs identiques a gsm0503_xcch_encode (24/24 bursts, 0 non emis) ; burst final dans le script TSP : 24/24
+[PASS    ] tx-sdcch-a5 12 DUL + A5    SDCCH/4 n0 montant chiffre A5/1 (DUL) : 6/6 blocs identiques a gsm0503_xcch_encode + A5 (24/24 bursts, 0 non emis) ; burst final dans le script TSP : 24/24
 [PASS    ] rach-v     10 RACH        RACH : 320/320 vecteurs (64 BSIC x RA 00/ff/55/aa + 64 aleatoires) = gsm0503_rach_ext_encode
-[PASS    ] tx-sdcch-v 12 DUL         SDCCH/4 montant, 208 vecteurs, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 3 (fn 2442) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 4 (fn 3258) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 5 (fn 4074) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 6 (fn 4890) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 7 (fn 5706) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 8 (fn 6522) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 9 (fn 7338) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 10 (fn 8154) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant, 208 vecteurs, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis)
+[PASS    ] tx-sdcch-v 12 DUL         SDCCH/4 montant, 208 vecteurs, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 3 (fn 2442) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 4 (fn 3258) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 5 (fn 4074) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 6 (fn 4890) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 7 (fn 5706) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 8 (fn 6522) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 9 (fn 7338) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 10 (fn 8154) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant, 208 vecteurs, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
                                       SDCCH/4 montant, 208 vecteurs : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
 [PASS    ] rx-xcch    24 ALLC        BCCH sans bruit, 200 vecteurs (zero, un, damiers, aleatoires) : ROM 200/200 blocs justes (0 erreurs canal) ; hote (recepteur ideal + gsm0503_xcch_decode) 200/200
 [PASS    ] rx-bruit   24 ALLC        sigma     0 (Es/N0  99.0 dB) : ROM 100/100 blocs justes,     0 erreurs canal | hote 100/100,     0 erreurs canal sur 45600 bits
@@ -74,24 +76,26 @@ dsp_tester : ROM /root/.cache/dspcon/rom (API 3606), 300000 insn/trame, BSIC 7 ;
                                       sigma 30000 (Es/N0  -3.0 dB) : ROM   0/100 blocs justes,  8045 erreurs canal | hote   0/100,  7552 erreurs canal sur 45600 bits
                                       sigma 36000 (Es/N0  -4.6 dB) : ROM   0/100 blocs justes,  8033 erreurs canal | hote   0/100,  7458 erreurs canal sur 45600 bits
                                       courbe : /home/nirvana/c54x_exe/tests/vecteurs/rx-bruit.csv (pas de seuil de reussite)
-[PASS    ] tx-facch   13+14 TCHT/A   TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF : 209 blocs charges ; bursts FACCH identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis)
-[PASS    ] tx-tch-fr  13+14 TCHT/A   TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis)
-[FAIL    ] tx-tch-efr 13+14 TCHT/A   TCH/F parole EFR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 5/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis)
+[PASS    ] rx-facch   13+14 TCHT/A   TCH/F signalisation descendante : FACCH/F 211/211 blocs justes dans a_fd (0 FIRE KO ou sans B_BLUD, 0 contenu faux) ; SACCH/TF 8/8 blocs justes dans a_cd (0 FIRE KO ou sans B_BLUD, 0 contenu faux)
+[PASS    ] tx-facch   13+14 TCHT/A   TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF : 209 blocs charges ; bursts FACCH identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis) ; burst final dans le script TSP : 871/871 (FACCH et SACCH)
+[PASS    ] tx-tch-fr  13+14 TCHT/A   TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 832/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis) ; burst final dans le script TSP : 39/39 (FACCH et SACCH)
+[FAIL    ] tx-tch-efr 13+14 TCHT/A   TCH/F parole EFR, 208 trames (ordre TI) + SACCH/TF : 209 blocs charges ; bursts parole identiques : 5/832 (0 non emis) ; SACCH/TF : 39/39 bursts identiques a gsm0503_xcch_encode (0 non emis) ; burst final dans le script TSP : 39/39 (FACCH et SACCH)
                                       1er ecart : parole bloc 1, fn 8 (fn%13=8) : 3 bits faux sur 116 (dont 0 bits de vol)
-[PASS    ] tx-sacch-tch 14 TCHA        SACCH/TF 200 blocs (TCH/F en parole FR) : 4803 blocs charges ; bursts parole identiques : 19208/19208 (0 non emis) ; SACCH/TF : 805/805 bursts identiques a gsm0503_xcch_encode (0 non emis)
+[PASS    ] tx-sacch-tch 14 TCHA        SACCH/TF 200 blocs (TCH/F en parole FR) : 4803 blocs charges ; bursts parole identiques : 19208/19208 (0 non emis) ; SACCH/TF : 805/805 bursts identiques a gsm0503_xcch_encode (0 non emis) ; burst final dans le script TSP : 805/805 (FACCH et SACCH)
 [PASS    ] rach-c     10 RACH        l1rom RACH contre la ROM : 320 vecteurs ; 36 bits = 0x3f8a : 320 ; burst de 88 bits dans le script TSP : 320 ; tache non vue : 0
-[PASS    ] tx-a5-v    12 DUL + A5    SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 3 (fn 2442) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 4 (fn 3258) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 5 (fn 4074) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 6 (fn 4890) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 7 (fn 5706) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 8 (fn 6522) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 9 (fn 7338) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 10 (fn 8154) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
-                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis)
+[PASS    ] dcch-c     12 DUL         l1rom SDCCH montant contre la ROM : 832 bursts (208 blocs) ; = ROM : 832 ; = gsm0503_xcch_encode : 832 ; non emis par l1rom : 0
+[PASS    ] tx-a5-v    12 DUL + A5    SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 0 (fn 0) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 1 (fn 810) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 2 (fn 1626) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 3 (fn 2442) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 4 (fn 3258) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 5 (fn 4074) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 6 (fn 4890) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 7 (fn 5706) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 8 (fn 6522) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 9 (fn 7338) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 10 (fn 8154) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 11 (fn 8970) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
+                                      SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc, serie 12 (fn 2715240) : 16/16 blocs identiques a gsm0503_xcch_encode + A5 (64/64 bursts, 0 non emis) ; burst final dans le script TSP : 64/64
                                       SDCCH/4 montant A5/1, 208 vecteurs, 13 Kc : 13/13 series entierement justes, 208 blocs dans les series justes sur 208
-bilan : 22 PASS, 1 FAIL, 0 NON-IMPL
+bilan : 24 PASS, 2 FAIL, 0 NON-IMPL
