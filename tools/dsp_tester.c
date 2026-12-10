@@ -416,6 +416,17 @@ static int t_fbsb(void)
                 det("acquisition : TOA du SB %d -> qbits %d, le firmware decale son horloge de %+d trame", g_sb[a].toa, q, saut);
                 return V_FAIL;
             }
+            /* THE FRAME THE RESULT IS READ IN. On the first successful attempt the firmware sets
+             * current_time = SCH fn + SB2_LATENCY (2), whatever the attempt: the result must
+             * become readable exactly 2 frames after the SCH. One frame early and the ARM clock
+             * runs one frame ahead of the cell (measured on the bench 2026-12-10 with the free ROM:
+             * the window of burst 0 of every BCCH block got the SCH). */
+            int ecart = (int)g_sb[a].fn_resp - (int)(fn_dec + 2);
+            if (ecart) {
+                det("acquisition : SB lu a la trame %u, le firmware se cale sur %u (SCH %u + 2) : horloge %+d trame",
+                    g_sb[a].fn_resp, fn_dec + 2, fn_dec, -ecart);
+                return V_FAIL;
+            }
             det("acquisition complete FB0/FB1/SB : BSIC %u, horloge %u, qbits %d", bsic, fn_dec, q);
             return V_PASS;
         }
