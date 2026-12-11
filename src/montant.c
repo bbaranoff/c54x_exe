@@ -670,9 +670,8 @@ static void suivre_tache_tch(uint16_t *api_ram, unsigned pg, bool taches, uint32
         return;
     }
     /* TI FIRMWARE: ALLC AFTER THE TCH IS NOT NECESSARILY THE SDCCH. */
-    static int ti = -1;
+    const int ti = calypso_bsp_firmware_ti();
     static bool attente_ul; static uint32_t attente_fn;
-    if (ti < 0) ti = calypso_getenv("MS_MAGNETITE") != NULL;
     if (tache_bloc && g.sur_tch) {
         if (!ti) {
             revenir_sdcch("the firmware went back to the SDCCH (ALLC task)", fn);
@@ -1221,9 +1220,9 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
         uint16_t md1 = api_ram[(API_W_PAGE(1) + WP_D_TASK_MD) / 2] & 0xff;
         bool cherche_synchro = (md0 == FB_DSP_TASK || md0 == SB_DSP_TASK ||
                                 md1 == FB_DSP_TASK || md1 == SB_DSP_TASK);
-        static int ti_fb = -1;
-        if (ti_fb < 0) { const char *e = calypso_getenv("MONTANT_TI_FB_LIBERE");
-                         ti_fb = calypso_getenv("MS_MAGNETITE") != NULL && !(e && *e == '1'); }
+        static int fb_libere = -1;
+        if (fb_libere < 0) { const char *e = calypso_getenv("MONTANT_TI_FB_LIBERE"); fb_libere = (e && *e == '1'); }
+        const int ti_fb = calypso_bsp_firmware_ti() && !fb_libere;
         if (g.dedie_arme && cherche_synchro && ti_fb && g_ti_dedie) {
             static unsigned n_v;
             if (n_v++ < 5 || n_v % 200 == 0)
@@ -1237,7 +1236,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
             g.dedie_arme = false;
             g.sur_tch = false;
             g.sd_valide = false;
-            if (calypso_getenv("MS_MAGNETITE")) g.tch_tn = 0;   /* announcement read in a_cd: one channel only */
+            if (calypso_bsp_firmware_ti()) g.tch_tn = 0;   /* announcement read in a_cd: one channel only */
             calypso_bsp_set_dedie(0, 0xFF, 0);
             montant_canal_libere();
         }
@@ -1259,9 +1258,9 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
                 bool fire = (etat & 0x0040) != 0;
                 /* TI FIRMWARE: THE ASSIGNMENT COMMAND READ WHERE THE DSP DELIVERS IT. */
                 {
-                    static int ti_ass = -1;
-                    if (ti_ass < 0) { const char *e = calypso_getenv("MONTANT_TI_ASS");
-                                      ti_ass = calypso_getenv("MS_MAGNETITE") != NULL && !(e && *e == '0'); }
+                    static int ass_off = -1;
+                    if (ass_off < 0) { const char *e = calypso_getenv("MONTANT_TI_ASS"); ass_off = (e && *e == '0'); }
+                    const int ti_ass = calypso_bsp_firmware_ti() && !ass_off;
                     if (ti_ass && !fire && d[0] == 0x03 && (d[1] & 1) == 0 && (d[2] >> 2) >= 5 && d[3] == 0x06 && d[4] == 0x2e) {
                         int tn = d[5] & 7, tsc = d[6] >> 5, saut = (d[6] >> 4) & 1;
                         bool tch = (d[5] >> 3) == 1 || (d[5] >> 4) == 1;

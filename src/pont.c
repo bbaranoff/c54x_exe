@@ -516,9 +516,10 @@ static void apm_jamais_nul(uint16_t *api_ram)
 }
 static void apm_jamais_nul_corps(uint16_t *api_ram)
 {
-    static int on = -1;
-    if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_BRUIT_FOND"); on = (e && *e == '1'); }
-    if (!on) return;
+    /* TI firmware: noise instead of zeros, a PM = 0 makes its L1 reset the DSP (L1 recovery). */
+    static int env = -2;
+    if (env == -2) { const char *e = calypso_getenv("CALYPSO_BSP_BRUIT_FOND"); env = (e && *e) ? (*e == '1') : -1; }
+    if (!(env == 1 || (env < 0 && calypso_bsp_firmware_ti()))) return;
     for (int pg = 0; pg < 2; pg++) {
         uint16_t *a = &api_ram[(API_R_PAGE(pg) + RP_A_PM) / 2];
         uint16_t avant[3] = { a[0], a[1], a[2] };
@@ -604,9 +605,9 @@ static void rach_pend_echeance(uint32_t tick)
 }
 void tx_rach_vers_air(uint8_t ra, uint8_t bsic, uint32_t tick)
 {
-    static int actif = -1;
-    if (actif < 0) { const char *e = calypso_getenv("CALYPSO_RACH_VERS_AIR"); actif = (e && *e == '1'); }
-    if (!actif) return;
+    static int env = -2;
+    if (env == -2) { const char *e = calypso_getenv("CALYPSO_RACH_VERS_AIR"); env = (e && *e) ? (*e == '1') : -1; }
+    if (!(env == 1 || (env < 0 && calypso_bsp_firmware_ti()))) return;
     /* the WHOLE ACCESS BURST (05.02 5.2.7), like the ROM path (tsp_tx.c, offset 8): 8 extended tail
      * bits, 41 of sync, the 36 coded ones, 3 of tail. */
     static const char queue[] = "00111010", sync[] = "01001011011111111001100110101010001111000";
@@ -1152,7 +1153,7 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
     fflush(stdout);
 
     unsigned reset_differe = 0;
-    uint32_t reset_differe_dl = 0;
+    uint32_t reset_differe_dl = 0, reset_differe_b = 0;
     /* hot plug: QEMU leaving ends THIS session only; c54x_exe waits for the next QEMU (accept
      * loop), whose firmware reboots the DSP (PONT_RESET). */
     bool arm_perdu = false;
@@ -1163,6 +1164,7 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             memset(&m, 0, sizeof m);
             m.type = PONT_RESET;
             m.a = reset_differe_dl;
+            m.b = reset_differe_b;
             printf("pont : reset held while waiting for GO, applied now\n");
         } else {
             struct pollfd pfd = { .fd = fd, .events = POLLIN };
@@ -1195,8 +1197,9 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             init_done = false;
             api_ram[(API_NDB + NDB_D_DSP_PAGE) / 2] = 0;
             resets++;
-            printf("pont : RESET #%lu (DL_STATUS=0x%04x) fn=%u pc=0x%04x\n",
-                   resets, m.a, g_c54x_exe_fn, dsp->pc);
+            calypso_bsp_set_firmware_ti((m.b & PONT_RESET_FW_TI) != 0);
+            printf("pont : RESET #%lu (DL_STATUS=0x%04x) fn=%u pc=0x%04x%s\n",
+                   resets, m.a, g_c54x_exe_fn, dsp->pc, calypso_bsp_firmware_ti() ? " (TI firmware)" : "");
             break;
         }
         case PONT_TICK: {
@@ -1250,7 +1253,7 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                     ssize_t ng = recv(fd, &g, sizeof(g), 0);
                     if (ng != (ssize_t)sizeof(g)) { printf("pont : ARM disconnected while waiting for GO (%zd)\n", ng); arm_perdu = true; break; }
                     if (g.type == PONT_GO) go = true;
-                    else if (g.type == PONT_RESET) { reset_differe = 1; reset_differe_dl = g.a; }
+                    else if (g.type == PONT_RESET) { reset_differe = 1; reset_differe_dl = g.a; reset_differe_b = g.b; }
                     else { static unsigned nx; if (nx++ < 3) printf("pont : message %u received while waiting for GO, ignored\n", g.type); }
                 }
                 if (!go) break;
