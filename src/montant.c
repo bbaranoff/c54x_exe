@@ -1179,7 +1179,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
         static bool fait_tch;   /* once per TCH */
         uint16_t *ctrl = &api_ram[(API_W_PAGE(pg) + 0x12u) / 2];   /* d_ctrl_tch, word 9 of the W page */
         uint16_t td = api_ram[(API_W_PAGE(pg) + WP_D_TASK_D) / 2] & 0x7fffu;
-        if (!g.sur_tch) fait_tch = false;
+        if (!g.sur_tch) { fait_tch = false; attente = -1; }   /* a countdown does not outlive its TCH */
         /* Only on a traffic channel (the firmware's TCH task seen, suivre_tache_tch above): elsewhere
          * the shared RAM is not the TI L1's, e.g. the OsmocomBB DSP dump uses it as its buffer, and
          * a word of the ROM with bit 8 got bit 9 (0x2cf7d: 11cc -> 13cc). */
@@ -1201,7 +1201,10 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     {
         static int defaut = -1;
         if (defaut < 0) { const char *e = calypso_getenv("PONT_VOIX_HOTE"); defaut = (e && *e == '1'); }
-        if (taches && calypso_reglage("CALYPSO_TI_VOCODEUR_OFF", defaut)) {
+        /* Magnetite only (the TI firmware, PONT_RESET_FW_TI), and only on its traffic channel: the other
+         * modes, VSP included, keep their vocoder; and off the TCH the shared RAM is not the TI L1's
+         * (the OsmocomBB DSP dump uses it as its buffer: a word with bit 7 would lose it). */
+        if (taches && g.sur_tch && calypso_bsp_firmware_ti() && calypso_reglage("CALYPSO_TI_VOCODEUR_OFF", defaut)) {
             uint16_t *ctrl = &api_ram[(API_W_PAGE(pg) + 0x12u) / 2];   /* d_ctrl_tch, word 9 of the W page */
             if (*ctrl & 0x0080) {
                 static unsigned n_voc;
