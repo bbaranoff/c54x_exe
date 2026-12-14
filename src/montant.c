@@ -1170,6 +1170,21 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     sonde_dfn(api_ram, pg, taches, fn);
     if (taches) calypso_bsp_dfn_observe(fn, api_ram[(API_W_PAGE(pg) + WP_D_FN) / 2], api_ram[(API_W_PAGE(pg) + WP_D_TASK_D) / 2]);
 
+    /* d_ctrl_tch of BOTH W pages around a TCH start (the 14 first ticks of each TCH, and any tick
+     * where one of them carries a sync bit): which page the firmware synchronises on, against
+     * the one the two corrections below patch. */
+    {
+        static unsigned n_tch; static bool prec;
+        uint16_t c0 = api_ram[(API_W_PAGE(0) + 0x12u) / 2], c1 = api_ram[(API_W_PAGE(1) + 0x12u) / 2];
+        if (g.sur_tch && !prec) n_tch = 0;
+        prec = g.sur_tch;
+        if ((g.sur_tch && n_tch < 14) || (taches && ((c0 | c1) & 0x0300) && n_tch < 40)) {
+            n_tch++;
+            printf("  [ctrl-tch] tick=%u pg=%u taches=%d tch=%d W0: task_d=%04x ctrl=%04x | W1: task_d=%04x ctrl=%04x\n", fn, pg, taches, g.sur_tch,
+                   api_ram[(API_W_PAGE(0) + WP_D_TASK_D) / 2], c0, api_ram[(API_W_PAGE(1) + WP_D_TASK_D) / 2], c1);
+            fflush(stdout);
+        }
+    }
     /* B_SYNC_TCH_DL FOR THE TI L1. */
     {
         /* n = 1: on the page carrying bit 8; n > 1: on the (n-1)-th following task page (shifts the
