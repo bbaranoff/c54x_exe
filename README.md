@@ -45,6 +45,30 @@ differ here:
 - SACCH/8 downlink often fails its FIRE check.
 - The SB window is armed rarely enough that synchronisation takes a few tries.
 - Real-time margin in TCH is thin (about 4.2 to 4.6 ms of DSP work per 4.62 ms frame).
+- **Magnetite (TI firmware): the DSP derails on some calls, at the start of the TCH** (roughly one call in three or
+  four on 14 Dec 2026; the phone freezes, the DSP log says `[deraille]`). Not fixed. What is established:
+  - The ROM's FR speech encoder (`1:bef9`) runs without its initialisation (`1:c052`): its tables at `0x4a80` are
+    zero, it writes zeros over ST0, ST1 and IMR, loads a block-repeat count of `0xf407` at `1:e20a` (the Schur
+    recursion `1:e1b0`) and overwrites the stack.
+  - The flag that asks for that initialisation (bit 0 of `[3fbf]`, set at `0:af78` and `0:bcd3`) is consumed by
+    another encoder, `0:e67a` (entry 55 of the function table in RAM at `0x4387`, called from `0:a809`), before
+    the FR encoder runs from the scheduler list (`0:bce6`).
+  - The DSP gets two synchronisations one frame apart: the firmware's own first TCH page (`d_ctrl_tch=0x01d1`,
+    which the bridge does not see: it recognises the TCH one frame later, so that page keeps its vocoder bit),
+    then the page where `montant.c` adds `B_SYNC_TCH_DL` (`0x0291`). Each resets `[3fb9]` (`0:acce`, `0:b84b`).
+    When the DSP has gone through `0:bccf` between the two (it sets the encoder's control word `[4a9a]` to
+    `0xff`), the call derails; otherwise `[4a9a]` stays 0, the FR encoder does nothing and the call goes
+    through. It depends on the multiframe position (`[4359]`) at which the TCH starts.
+  - Not understood: why the real phone does not derail on the same ROM. By the reading of the ROM a single
+    synchronisation could still let `0:e67a` consume the flag first, so not injecting the second one is an
+    untested candidate, not a fix. Either the DSP patch the firmware loads changes the function table, or the
+    vocoder bit changes the path.
+  - To look at the next one: `[deraille]` (registers at `1:e20a`, last 256 control transfers) and `[ctrl-tch]`
+    (`d_ctrl_tch` of both W pages around the TCH start) in the DSP log; `CALYPSO_C54X_ESPION`,
+    `CALYPSO_C54X_ESPION_MEM` and `CALYPSO_C54X_GUET` (qosmo, `c54x_exec.c`) print registers, data words and who
+    changes a data word.
+- Magnetite: a short noise in the speaker at the very start of a call, at the same moment as the above; not
+  diagnosed.
 
 ## Architecture
 
