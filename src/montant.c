@@ -485,6 +485,15 @@ static void scruter_dcch(uint32_t fn)
         if (!g.tch_tn && tn >= 1 && tn <= 7) {
             g.tch_tn = tn;
             printf("  [montant] TCH: slot TS%d taken from the side-band (no calypso_tch_cfg announcement)\n", tn);
+        } else if (tn >= 1 && tn <= 7 && g.tch_tn != tn) {
+            /* [2026-12-16] The firmware posts its TCH task BEFORE the side-band speaks, and the TPU
+             * window then still reads the SDCCH's slot (TS1): the BSP stayed on TS1 for the whole call
+             * (no FACCH, no speech: "Assignment Failure" on every annex call). The side-band (the
+             * L1CTL tap) knows the slot: it wins, and the BSP follows if it is already on the TCH. */
+            printf("  [montant] TCH: side-band says TS%d, not TS%d: slot corrected%s\n", tn, g.tch_tn,
+                   g.sur_tch ? ", BSP moved" : "");
+            g.tch_tn = tn;
+            if (g.sur_tch) calypso_bsp_set_dedie(tn, 2 /* BSP_DEDIE_TCH */, 0);
         }
         printf("  [montant] dedicated channel (side-band seq=%u): TCH/%c TS%d SS=%d, firmware on the TCH "
                "(%s%s)\n", seq, genre == 2 ? 'F' : 'H', tn, ss,
@@ -939,6 +948,43 @@ static void prothese_parole_dl(uint16_t *api_ram, const uint8_t fr[FR_BYTES], in
         printf("  [parole-dl] fn=%u: BTS FR frame placed in a_dd (%d err) [%u]\n", e, ne, n_ok);
 }
 
+/* [2026-12-16] THE KEY OF A CIPHERED TCH/F (an instance on the TI ROM, A5/1 network): the bursts
+ * calypso_bsp_tch_burst hands over are the ones of the air, still ciphered; the prosthesis below
+ * decoded them as clear, and under A5/1 neither the FACCH (the UA of the assignment: "Assignment
+ * Failure") nor the speech ever passed. d_a5mode and a_kc as the firmware sets them for its dedicated
+ * channel (same layout as suivre_cle_tchh); d_a5mode 0 = a clear call: no keystream. */
+static uint8_t g_cle_tchf[8];
+static int g_cle_tchf_algo;
+
+static void suivre_cle_tchf(const uint16_t *api_ram)
+{
+    if (!g_ti_dedie) {
+        g_cle_tchf_algo = 0;   /* new connection: a new Kc will come */
+        return;
+    }
+    uint16_t mode = api_ram[(API_NDB + NDB_D_A5MODE) / 2];
+    /* d_a5mode drops to 0 for a few frames around a channel change (seen on the TS1 -> TS2
+     * assignment): keep the key for as long as the dedicated connection holds. */
+    if (mode < 1 || mode > 3) return;
+    const uint16_t *kw = &api_ram[(API_NDB + NDB_A_KC) / 2];
+    uint8_t k8[8];
+    bool nul = true;
+    for (int i = 0; i < 4; i++) {
+        k8[6 - 2 * i] = (uint8_t)(kw[i] >> 8);
+        k8[7 - 2 * i] = (uint8_t)(kw[i] & 0xFF);
+    }
+    for (int i = 0; i < 8; i++) {
+        if (k8[i]) nul = false;
+    }
+    if (!nul) {
+        if (g_cle_tchf_algo != mode || memcmp(g_cle_tchf, k8, sizeof k8))
+            printf("  [cle-tchf] A5/%u key %02x%02x%02x%02x%02x%02x%02x%02x\n", mode,
+                   k8[0], k8[1], k8[2], k8[3], k8[4], k8[5], k8[6], k8[7]);
+        memcpy(g_cle_tchf, k8, sizeof g_cle_tchf);
+        g_cle_tchf_algo = mode;
+    }
+}
+
 static void prothese_facch_dl(uint16_t *api_ram)
 {
     static uint32_t deja = 0xffffffffu;
@@ -957,6 +1003,14 @@ static void prothese_facch_dl(uint16_t *api_ram)
     for (int k = 0; k < 8; k++) {
         uint8_t b[148];
         if (!calypso_bsp_tch_burst(seq[k], b)) return;
+        if (g_cle_tchf_algo) {
+            ubit_t ks[114];
+            if (osmo_a5(g_cle_tchf_algo, g_cle_tchf, seq[k], ks, NULL) < 0) return;
+            for (int j = 0; j < 57; j++) {      /* pont/gsm.py a5_xor */
+                b[3 + j]  ^= ks[j];
+                b[88 + j] ^= ks[57 + j];
+            }
+        }
         for (int j = 0; j < 58; j++) {
             soft[k * 116 + j]      = b[3 + j]  ? -127 : 127;
             soft[k * 116 + 58 + j] = b[87 + j] ? -127 : 127;
@@ -964,6 +1018,12 @@ static void prothese_facch_dl(uint16_t *api_ram)
     }
     uint8_t l2[33]; int ne = 0, nb = 0;
     int rc = gsm0503_tch_fr_decode(l2, soft, 1, 0, &ne, &nb);
+    {
+        static unsigned n_bloc, n_23, n_33;
+        n_bloc++; n_23 += rc == 23; n_33 += rc == FR_BYTES;
+        if (n_bloc % 200 == 0)
+            printf("  [tchf-dl] %u blocks: %u FACCH, %u speech (A5/%d)\n", n_bloc, n_23, n_33, g_cle_tchf_algo);
+    }
     if (rc == FR_BYTES) { prothese_parole_dl(api_ram, l2, ne, e); return; }
     if (rc != 23) return;
     uint16_t *fd = &api_ram[(API_NDB + NDB_A_FD) / 2];
@@ -1231,6 +1291,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
             }
         }
     }
+    suivre_cle_tchf(api_ram);
     prothese_facch_dl(api_ram);
     suivre_cle_tchh(api_ram);
     prothese_facchh_dl(api_ram);  /* TCH/H, osmocom firmware */
