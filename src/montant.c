@@ -1353,6 +1353,17 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
                     }
                 }
                 if (fire) ko++; else ok++;
+                {   /* [2026-12-16] every block of the first seconds of a connection, with the BTS
+                     * frame: to see whether the UA of the SABM reaches the firmware */
+                    static unsigned debut; static bool etait_dedie;
+                    bool dedie = g.dedie_arme || g_ti_dedie;
+                    if (dedie && !etait_dedie) debut = 0;
+                    etait_dedie = dedie;
+                    uint32_t fb = 0;
+                    if (debut++ < 40 && calypso_bsp_fn_bts_du_tick(fn, &fb))
+                        printf("  [a_cd+] tick=%u fn_bts=%u p51=%u %s L2=%02x %02x %02x %02x %02x %02x\n",
+                               fn, fb, fb % 51u, fire ? "FIRE KO" : "ok", d[0], d[1], d[2], d[3], d[4], d[5]);
+                }
                 if ((ok + ko) <= 60 || ((ok + ko) % 50) == 0) {
                     printf("  [a_cd] fn=%u p51=%u p102=%u state=%04x %s "
                            "L2=%02x %02x %02x %02x | ok=%lu ko=%lu\n",

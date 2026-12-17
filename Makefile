@@ -15,7 +15,7 @@ C54X_LTO ?= -flto
 CPPFLAGS := -D_GNU_SOURCE -I$(HORS)/doublures -I$(L1DSP) -I$(CAL) -I$(QOSMO)/include -I$(QOSMO)
 # calypso_bsp.c encodes the RACH/NB bursts: gsm0503_rach_ext_encode
 OSMO    := $(shell pkg-config --cflags --libs libosmocoding libosmocore 2>/dev/null)
-LDLIBS  := -lpthread -lm $(OSMO)
+LDLIBS  := -lpthread -lm $(OSMO) -lgsm
 
 SRC := src/main.c src/rejouer.c src/pcb-minimal.c src/verbosite.c src/pont.c src/cellule.c src/montant.c src/tsp_tx.c src/multi.c $(HORS)/cales-qemu.c \
        $(L1DSP)/calypso_gmsk.c \

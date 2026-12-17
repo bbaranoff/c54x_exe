@@ -885,8 +885,14 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
             /* Deliver only once the receive window is armed. */
             int tch_idle = calypso_reglage("PONT_TCH_DEPOT_IDLE", 1);   /* read live */
             bool jusqua_idle = tch_idle && montant_sur_tch();
-            while (!dsp->idle && (jusqua_idle || !calypso_rhea_dma_rx_armed()) && fait < (int)budget / 2)
-                fait += c54x_run_plafond(dsp, 256);
+            while (!dsp->idle && (jusqua_idle || !calypso_rhea_dma_rx_armed()) && fait < (int)budget / 2) {
+                /* 0: the cycle cap of the frame is reached, nothing more will run in this frame.
+                 * Without this exit the loop never ended (a DSP that does not reach IDLE on the
+                 * TCH): c54x_exe span at 100 %, the phone froze, keypad and screen with it. */
+                int f = c54x_run_plafond(dsp, 256);
+                if (f <= 0) break;
+                fait += f;
+            }
             fait_a = fait;
             if (phase == 1) {
                 if (dsp->idle)    drapeaux |= PONT_DONE_IDLE;
@@ -1348,6 +1354,31 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
                         if (nlog < 8) { printf("  [can-sb] fn=%u -> sb=0x%08x BSIC=%d (T1=%u T2=%u T3=%u)\n",
                                                 bfn, sb, can_sb_bsic, bfn/1326, bfn%26, bfn%51); nlog++; }
                     }
+                }
+            }
+            /* [2026-12-17] CONTROLE SCH : la trame que le SCH décodé annonce contre celle que le flux de
+             * cette instance croit déposer (calypso_bsp_fn_bts_du_tick). Un écart montre un flux mal
+             * étiqueté : en clair rien ne se voit, chiffré tout est perdu et le RACH est mal daté. */
+            {
+                static uint16_t vu[2][2];
+                for (int pg = 0; pg < 2; pg++) {
+                    const uint16_t *a = &api_ram[(API_R_PAGE(pg) + RP_A_SCH) / 2];
+                    if (!(a[0] & 0x8000) || (a[0] & 0x0100) || (a[3] == vu[pg][0] && a[4] == vu[pg][1])) continue;
+                    vu[pg][0] = a[3]; vu[pg][1] = a[4];
+                    uint32_t sch = a[3] | ((uint32_t)a[4] << 16);
+                    uint32_t t1 = ((sch >> 23) & 1) | ((sch >> 7) & 0x1fe) | ((sch & 3) << 9);
+                    uint32_t t2 = (sch >> 18) & 0x1f, t3 = (((sch >> 24) & 1) | (((sch >> 16) & 3) << 1)) * 10 + 1;
+                    if (t2 > 25 || t3 > 50) continue;
+                    uint32_t fnsb = 51 * 26 * t1 + 51 * ((t3 + 26 - t2) % 26) + t3, lab;
+                    if (!calypso_bsp_fn_bts_du_tick(m.a, &lab)) continue;
+                    int32_t d = (int32_t)((fnsb + GSM_HYPERFRAME - lab % GSM_HYPERFRAME) % GSM_HYPERFRAME);
+                    if (d > (int32_t)GSM_HYPERFRAME / 2) d -= (int32_t)GSM_HYPERFRAME;
+                    static int32_t d_prec = 0x7fffffff; static unsigned n, n_meme;
+                    n++;
+                    if (d != d_prec || n_meme % 200 == 0)
+                        printf("  [sch-ctl] SCH fn=%u (T1=%u T2=%u T3=%u) flux fn=%u ecart=%d (#%u)\n", fnsb, t1, t2, t3, lab, (int)d, n);
+                    n_meme = (d == d_prec) ? n_meme + 1 : 0; d_prec = d;
+                    fflush(stdout);
                 }
             }
             if (*d_fb_det) calypso_bsp_toa_feedback((int)(int16_t)a_sync[0]);  /* native TOA tracking loop */

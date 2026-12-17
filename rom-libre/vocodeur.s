@@ -204,6 +204,7 @@ vi_n:
         SUB     #1, A
         BANZ    vi_n, *AR7-
         ST      #0C8h, *(VSP_SPC)       ; port armed (the ROM unmasks IT 20)
+        PORTW   *(VX_TMP), 2832h        ; the native vocoder starts from zero too (gsm_create)
         RET
 
 ; sat16 : A <- A saturated to [-32768, 32767] (GSM_ADD / GSM_SUB, gsm_mult_r's special case).
@@ -247,6 +248,11 @@ av_1:
 
 ; fr_dec : Gsm_Decoder.
 fr_dec:
+        ; [2026-12-17] the native vocoder of c54x_exe (libgsm, bit-exact): reading 2830h decodes
+        ; D_PAR into D_S and gives 1; 0 (old c54x_exe, CALYPSO_VOC_NATIF=0): the code below
+        PORTR   2830h, *(VX_TMP)
+        LD      *(VX_TMP), A
+        RC      ANEQ
         PSHM    ST1
         PSHM    AR5
         PSHM    AR6
@@ -682,6 +688,10 @@ pp_fin:
 
 ; fr_enc : Gsm_Coder.
 fr_enc:
+        ; native vocoder: reading 2831h encodes E_SIN into E_PAR and gives 1
+        PORTR   2831h, *(VX_TMP)
+        LD      *(VX_TMP), A
+        RC      ANEQ
         PSHM    ST1
         PSHM    AR5
         PSHM    AR6
