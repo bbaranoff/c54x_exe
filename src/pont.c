@@ -475,6 +475,18 @@ static void tx_tsp_publier(const C54xState *dsp, uint32_t fn)
         if (b.type == TSP_TX_NB && calypso_a5_dernier(&fa)) {
             int32_t d = (int32_t)((fn_gsm + GSM_HYPERFRAME - fa) % GSM_HYPERFRAME);
             if (d <= 1 || d >= (int32_t)GSM_HYPERFRAME - 1) octet_src |= 0x80;
+            /* [2026-12-17] CONTROLE A5 MONTANT : trame annoncee a la BTS (fn_gsm) contre le COUNT du
+             * dernier calcul A5 (fa). La BTS dechiffre avec fn_gsm : un ecart et elle ne voit jamais de
+             * trame chiffree valide, ne passe pas le descendant en chiffre, le mobile perd tout. */
+            {
+                static unsigned long h[9], n; int32_t e = d > (int32_t)GSM_HYPERFRAME / 2 ? d - (int32_t)GSM_HYPERFRAME : d;
+                h[e >= -3 && e <= 3 ? e + 3 : 7]++; if (src != 1) h[8]++;
+                if (++n == 1 || n % 400 == 0) {
+                    printf("  [a5-ul] %lu NB : fn-COUNT -3:%lu -2:%lu -1:%lu 0:%lu +1:%lu +2:%lu +3:%lu hors:%lu | datation hors a_a5fn:%lu (derniere src=%d e=%d)\n",
+                           n, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], src, (int)e);
+                    fflush(stdout);
+                }
+            }
         }
     }
     /* bits 4-6: the timeslot the firmware transmits on (TCH TS1..7; 0 = TS0): the air carries the
