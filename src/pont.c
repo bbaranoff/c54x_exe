@@ -889,6 +889,7 @@ static uint32_t jouer_trame(C54xState *dsp, long budget, bool *init_done, uint32
                 }
             }
             tx_tsp_dater(dsp, g_c54x_exe_fn);     /* the GSM fn of the page the ROM is about to read */
+            if (dsp->api_ram) montant_avant_trame(dsp->api_ram, g_c54x_exe_fn);
             c54x_interrupt_ex(dsp, C54X_IT_TPU_FRAME_VEC, C54X_IT_TPU_FRAME_BIT);
         }
         if (g_inj.actif || phase == 1) {

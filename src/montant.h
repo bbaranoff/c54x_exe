@@ -19,6 +19,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page);
 
 /* Uplink FACCH read at the GO, before the ROM clears B_BLUD from a_fu. */
 void montant_capter_fu(uint16_t *api_ram, uint32_t fn);
+void montant_avant_trame(uint16_t *api_ram, uint32_t fn);   /* before the frame interrupt */
 
 /* The dedicated channel is released: forget the last published SDCCH block. */
 void montant_canal_libere(void);

@@ -48,29 +48,21 @@ differ here:
 - SACCH/8 downlink often fails its FIRE check.
 - The SB window is armed rarely enough that synchronisation takes a few tries.
 - Real-time margin in TCH is thin (about 4.2 to 4.6 ms of DSP work per 4.62 ms frame).
-- **Magnetite (TI firmware): the DSP derails on some calls, at the start of the TCH** (roughly one call in three or
-  four on 14 Dec 2026; the phone freezes, the DSP log says `[deraille]`). Not fixed. What is established:
-  - The ROM's FR speech encoder (`1:bef9`) runs without its initialisation (`1:c052`): its tables at `0x4a80` are
-    zero, it writes zeros over ST0, ST1 and IMR, loads a block-repeat count of `0xf407` at `1:e20a` (the Schur
-    recursion `1:e1b0`) and overwrites the stack.
-  - The flag that asks for that initialisation (bit 0 of `[3fbf]`, set at `0:af78` and `0:bcd3`) is consumed by
-    another encoder, `0:e67a` (entry 55 of the function table in RAM at `0x4387`, called from `0:a809`), before
-    the FR encoder runs from the scheduler list (`0:bce6`).
-  - The DSP gets two synchronisations one frame apart: the firmware's own first TCH page (`d_ctrl_tch=0x01d1`,
-    which the bridge does not see: it recognises the TCH one frame later, so that page keeps its vocoder bit),
-    then the page where `montant.c` adds `B_SYNC_TCH_DL` (`0x0291`). Each resets `[3fb9]` (`0:acce`, `0:b84b`).
-    When the DSP has gone through `0:bccf` between the two (it sets the encoder's control word `[4a9a]` to
-    `0xff`), the call derails; otherwise `[4a9a]` stays 0, the FR encoder does nothing and the call goes
-    through. It depends on the multiframe position (`[4359]`) at which the TCH starts.
-  - Not understood: why the real phone does not derail on the same ROM. By the reading of the ROM a single
-    synchronisation could still let `0:e67a` consume the flag first, so not injecting the second one is an
-    untested candidate, not a fix. Either the DSP patch the firmware loads changes the function table, or the
-    vocoder bit changes the path.
-  - To look at the next one: `[deraille]` (registers at `1:e20a`, last 256 control transfers) and `[ctrl-tch]`
-    (`d_ctrl_tch` of both W pages around the TCH start) in the DSP log; `CALYPSO_C54X_ESPION`,
-    `CALYPSO_C54X_ESPION_MEM` and `CALYPSO_C54X_GUET` (qosmo, `c54x_exec.c`) print registers, data words and who
-    changes a data word.
-- Magnetite: a short noise in the speaker at the very start of a call, at the same moment as the above; not
+- Magnetite (TI firmware): the DSP used to derail on some calls at the start of the TCH (the phone froze, the DSP
+  log said `[deraille]`). Fixed on 20 Dec 2026 (`montant.c`, `vocodeur_off`). The ROM initialises its FR speech
+  encoder (`1:c052`) once per TCH, on a request raised at the first frame (bit 0 of `[3fbf]`, `0:bcd3`). A frame
+  with `B_VOCODER_ON` clear consumes the request without initialising anything (`0:e68d`); a later frame with the
+  bit set then runs the encoder (`1:e10f`) on pointers left at 0, which writes over ST0, ST1 and IMR, loads a
+  block-repeat count of `0xf407` at `1:e20a` and overwrites the stack. The bridge clears the bit (voice by the
+  host) but did it on one API page and after the DSP had read it, so the ROM saw the bit come and go. It is now
+  cleared on both pages and again just before the frame interrupt. The real phone never flips the bit, hence no
+  derail there. `dsp_tester tx-voc` with `DSP_TESTER_VOC=2` (the bit one frame in two) reproduces it on TI's ROM.
+  - Still open: `tx-voc` with `DSP_TESTER_VOC_MIC=1` (vocoder on all the time, samples on the voice port) derails
+    early (around instruction 4.7 M) on TI's ROM (`DSP executing 0x0000 at pc=237f`); not diagnosed, and not a path the bench
+    uses (the Magnetite runs with the vocoder off and no voice port).
+  - Tools: `[deraille]` and `[ctrl-tch]` in the DSP log; `CALYPSO_C54X_ESPION`, `CALYPSO_C54X_ESPION_MEM` and
+    `CALYPSO_C54X_GUET` (qosmo, `c54x_exec.c`) print registers, data words and who changes a data word.
+- Magnetite: a short noise in the speaker at the very start of a call; not
   diagnosed.
 
 ## Architecture

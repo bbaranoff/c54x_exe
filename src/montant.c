@@ -58,6 +58,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <time.h>
 #include "hw/arm/calypso/calypso_api.h"
 #include "hw/arm/calypso/calypso_debug.h"
 #include "calypso_bsp.h"
@@ -73,6 +74,7 @@
 #define SHM_SACCH_UL    "/dev/shm/calypso_tch_sacch_ul"
 #define SHM_TCH_UL      "/dev/shm/calypso_tch_ul"
 #define SHM_KC          "/dev/shm/calypso_kc_l1"
+#define SHM_TCH_FW      "/dev/shm/calypso_tch_firmware"   /* the TCH the TI firmware is on: seq(4) tn(1) tsc(1) */
 
 /* Sizes and layouts: pont/uplink.py. */
 #define REC_RACH        16      /* 12 read: seq(4) ra(1) bsic(1) ..(2) fn(4) */
@@ -1197,6 +1199,65 @@ static void prothese_sacchth_dl(uint16_t *api_ram)
     fflush(stdout);
 }
 
+/* THE TCH OF THE TI FIRMWARE, TOLD TO THE BRIDGE. The bridge codes the uplink TCH of a Magnetite
+ * that is not the bench mobile (pont/annexes.py) and arms it on the ASSIGNMENT COMMAND it reads on
+ * the SDCCH; under A5 that message is ciphered, the bridge does not read it, nobody coded the SABM
+ * and the call ended in "Assignment Failure". This DSP reads it deciphered (a_cd): the timeslot and
+ * the training sequence go to SHM_TCH_FW when the firmware posts its first TCH task, tn = 0 when
+ * it leaves the TCH. */
+static void annoncer_tch_firmware(void)
+{
+    static int fd = -1; static uint32_t seq; static bool prec;
+    if (g.sur_tch == prec) return;
+    prec = g.sur_tch;
+    if (!calypso_bsp_firmware_ti()) return;
+    if (fd < 0 && (fd = open(SHM_TCH_FW, O_WRONLY | O_CREAT, 0644)) < 0) return;
+    uint8_t rec[16] = { 0 };
+    if (!seq) seq = (uint32_t)time(NULL) & 0x3fffffffu;   /* a restart never repeats the last one */
+    seq++;
+    memcpy(rec, &seq, 4);
+    rec[4] = g.sur_tch ? (uint8_t)g.tch_tn : 0;
+    rec[5] = (uint8_t)g.tch_tsc;
+    if (pwrite(fd, rec, sizeof rec, 0) != (ssize_t)sizeof rec) { close(fd); fd = -1; }
+}
+
+/* VOICE BY THE HOST: NO ROM CODEC (CALYPSO_TI_VOCODEUR_OFF, PONT_VOIX_HOTE=1 by default).
+ * Magnetite only (the TI firmware, PONT_RESET_FW_TI), and only on its traffic channel: the other
+ * modes, VSP included, keep their vocoder; and off the TCH the shared RAM is not the TI L1's
+ * (the OsmocomBB DSP dump uses it as its buffer: a word with bit 7 would lose it).
+ * B_VOCODER_ON is cleared from d_ctrl_tch on BOTH W pages, and montant_avant_trame() does it again
+ * just before the frame interrupt: the ROM must never see the bit come and go. It initialises its
+ * speech encoder once per TCH, at the first frame (0:bcd3 raises the request, bit 0 of 0x3fbf);
+ * a frame with the vocoder off consumes the request without initialising anything (0:e68d), and a
+ * later frame with the vocoder on then runs the encoder on pointers left at 0 (1:e10f: ar4, ar5
+ * from 0x4a73, 0x4a74): it writes over the memory-mapped registers, ST0 and ST1 included, and the
+ * DSP ends up executing zeros. Clearing the bit on the page of the tick only, after the DSP had
+ * run, let the ROM see 0x0091 on one frame and 0x0011 on the next. */
+static void vocodeur_off(uint16_t *api_ram, uint32_t fn)
+{
+    static int defaut = -1;
+    if (defaut < 0) { const char *e = calypso_getenv("PONT_VOIX_HOTE"); defaut = (e && *e == '1'); }
+    if (!g.sur_tch || !calypso_bsp_firmware_ti() || !calypso_reglage("CALYPSO_TI_VOCODEUR_OFF", defaut)) return;
+    for (unsigned p = 0; p < 2; p++) {
+        uint16_t *ctrl = &api_ram[(API_W_PAGE(p) + 0x12u) / 2];   /* d_ctrl_tch, word 9 of the W page */
+        if (*ctrl & 0x0080) {
+            static unsigned n_voc;
+            *ctrl &= (uint16_t)~0x0080u;
+            if (n_voc++ == 0) {
+                printf("  [vocodeur-off] tick=%u: B_VOCODER_ON cleared from d_ctrl_tch (voice by the host) -> %04x\n", fn, *ctrl);
+                fflush(stdout);
+            }
+        }
+    }
+}
+
+/* Just before the frame interrupt reaches the DSP: what the ROM must not read in the page it is
+ * about to take (the firmware fills the other one meanwhile). */
+void montant_avant_trame(uint16_t *api_ram, uint32_t fn)
+{
+    vocodeur_off(api_ram, fn);
+}
+
 void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
 {
     static int coupe = -1;
@@ -1272,25 +1333,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
             }
         }
     }
-    /* VOICE BY THE HOST: NO ROM CODEC. */
-    {
-        static int defaut = -1;
-        if (defaut < 0) { const char *e = calypso_getenv("PONT_VOIX_HOTE"); defaut = (e && *e == '1'); }
-        /* Magnetite only (the TI firmware, PONT_RESET_FW_TI), and only on its traffic channel: the other
-         * modes, VSP included, keep their vocoder; and off the TCH the shared RAM is not the TI L1's
-         * (the OsmocomBB DSP dump uses it as its buffer: a word with bit 7 would lose it). */
-        if (taches && g.sur_tch && calypso_bsp_firmware_ti() && calypso_reglage("CALYPSO_TI_VOCODEUR_OFF", defaut)) {
-            uint16_t *ctrl = &api_ram[(API_W_PAGE(pg) + 0x12u) / 2];   /* d_ctrl_tch, word 9 of the W page */
-            if (*ctrl & 0x0080) {
-                static unsigned n_voc;
-                *ctrl &= (uint16_t)~0x0080u;
-                if (n_voc++ == 0) {
-                    printf("  [vocodeur-off] tick=%u: B_VOCODER_ON cleared from d_ctrl_tch (voice by the host) -> %04x\n", fn, *ctrl);
-                    fflush(stdout);
-                }
-            }
-        }
-    }
+    vocodeur_off(api_ram, fn);   /* voice by the host: no ROM codec */
     suivre_cle_tchf(api_ram);
     prothese_facch_dl(api_ram);
     suivre_cle_tchh(api_ram);
@@ -1489,6 +1532,7 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     }
 
     publier_kc(api_ram);
+    annoncer_tch_firmware();
 }
 
 void montant_canal_libere(void)
