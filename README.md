@@ -111,15 +111,16 @@ differ here:
 
 ## Packages (.deb, Ubuntu 24.04)
 
-    https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/c54x-exe-norom_0.git.3fbd49b.q085a761.noble_amd64.deb
-
-`c54x_exe` and `dspcon` WITHOUT the TI mask ROM: it is never in a package. Fetch FreeCalypso's dump
-and give it to dspcon, which converts it (`dspcon -h` prints this too):
+`c54x-exe` in the apt repository of c54x.org (see [osmo-ppa](https://github.com/bbaranoff/osmo-ppa) for the
+key and the source line): `c54x_exe`, `dspcon` and the images of the free ROM
+(`/opt/GSM/c54x_exe/rom-libre/images`). TI's mask ROM is never in a package: `dspcon --dl-rom-web`
+fetches FreeCalypso's dump and converts it into `~/.cache/dspcon/rom`, or by hand:
 
     curl -fLO https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt
     dspcon --rom dsp-rom-3606-dump.txt        # calypso_dsp.*.bin into ~/.cache/dspcon/rom (or -r DIR)
- Sums: `SHA256SUMS` in the same release.
-No Osmocom equivalent (Osmocom has no C54x DSP emulator).
+
+No Osmocom equivalent (Osmocom has no C54x DSP emulator). The `c54x-exe-norom` package of the
+osmo-operator release of April 2026 is obsolete.
 
 ## Building
 
@@ -176,8 +177,8 @@ PONT=1 ./run.sh       # + the TRX bridge, against a running osmo-bts-trx / core 
 ```
 
 Process-by-process launch, expected log lines and checks:
-[`LAUNCH.md`](LAUNCH.md). The bridge and the air are in the `no_rf` repository
-(`no_rf`, `norf`), the network in the `operator` repository (`operator`);
+[`LAUNCH.md`](LAUNCH.md). The bridge and the air are in the `interface` repository
+(`interface`), the network in the `operator` repository (`operator`);
 osmo-operator orchestrates the whole bench.
 
 ## Benches and tools
@@ -240,19 +241,17 @@ computed at PROM0 `0x9013`; at each transmit frame `0x890e-0x891b` copies the cu
 to `data[0x3f8a..0x3f91]` (114 bits + hl/hu, MSB first), advances the pointer
 `data[0x3d9b]` and clears word 7 of that burst in `0x4280`; in ciphered mode the A5
 keystream (`0x3f9b..`, `calypso_a5.c`) is XORed onto `0x3f8a` itself. The output matches GSM 05.03 on
-all 456 bits. Core options that restore earlier behaviour for comparison:
-`CALYPSO_LOGIC40`, `CALYPSO_LD16_SEXT`, `CALYPSO_F0BX_SBIT`.
+all 456 bits.
 
 `C54X_BIN=/path/to/c54x_exe ./run.sh` runs another build of the executable.
 
 ## Noise injection (downlink)
 
-Off by default. Two independent ways to degrade what the DSP receives, both driven from the
+Off by default. Two ways to degrade what the DSP receives, both driven from the
 environment of `run.sh` (and therefore of `osmo-operator/start-native.sh --dsp`):
 
-- `BRUIT_SNR_DB=<dB>` alone: AWGN added by the C54x core itself to every downlink I/Q sample
-  (`c54x_bsp_load()` in qosmo `calypso_c54x.c`); `run.sh` passes it to `c54x_exe` as
-  `CALYPSO_BSP_SNR_DB` (and `BRUIT_GRAINE` as `CALYPSO_BSP_BRUIT_GRAINE`).
+- `BRUIT_SNR_DB=<dB>` alone: `run.sh` still exports `CALYPSO_BSP_SNR_DB` (and `CALYPSO_BSP_BRUIT_GRAINE`), but
+  the C54x core no longer reads them (its AWGN was removed): no effect today. Use `BRUIT_MODE=souple`.
 - `BRUIT_MODE=ber|souple|iq|relais`: `run.sh` inserts the UDP proxy
   `/opt/GSM/osmo-operator/operateur/tools/injecteur_bruit.py` (`OPERATEUR_TREE` to point elsewhere; fallback: the `osmo-operator` clone next to this one)
   as step **b**: `c54x_exe` listens on `BRUIT_PORT_DSP` (16702, via `CALYPSO_BSP_PORT`), the proxy
@@ -267,7 +266,6 @@ environment of `run.sh` (and therefore of `osmo-operator/start-native.sh --dsp`)
 
 ```sh
 BRUIT_MODE=ber BRUIT_BER=0.01 PONT=1 ./run.sh       # 1 % bit errors on every downlink burst
-BRUIT_SNR_DB=12 PONT=1 ./run.sh                     # core AWGN at 12 dB, no proxy
 ./run.sh --step b                                   # the proxy alone; --status shows its last STATS line
 ```
 
