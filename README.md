@@ -25,6 +25,9 @@ its outputs.
 
 - **Written from the specs:** the signal processing follows GSM 05.02 / 05.03 / 06.10, and the
   FR vocoder (`rom-libre/vocodeur.s`) is a bit-exact port of libgsm 1.0.22.
+- **Data calls (CSD):** TCH/F9.6 (GSM 05.03 3.3), both ways, with the FACCH/F stealing its bits:
+  the 240-bit blocks of a_du_1 / a_dd_0. `dsp_tester` checks it against `gsm0503_tch_fr96_encode`
+  (`tx-tch-f96`, `tx-f96-facch`, `rx-tch-f96`, `rx-f96-a5`). 4.8 and 2.4 are not there.
 - **The interface contract:** port values, output layout and timing conventions, which the ARM
   firmware depends on. It was observed by tracing the inputs and outputs of the TI ROM in the
   emulator (`rom-libre/CONTRAT-RX.md`), and the API layout comes from OsmocomBB's `dsp_api.h`.

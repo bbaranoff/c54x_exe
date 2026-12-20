@@ -908,7 +908,9 @@ static int t_tx_a5_vecteurs(void)    { return ul_vecteurs(1, "SDCCH/4 montant A5
 #include <osmocom/codec/codec.h>
 #define TCH_ATT_MAX 512
 static struct {
-    int mode, facch, parole, efr, trou, l1phy;
+    int mode, facch, parole, efr, trou, l1phy, data;
+    ubit_t dbuf[24 * 116], fbuf[8 * 116];   /* TCH/F9.6: 22 bursts per block; the FACCH/F over it */
+    bool f_prec;
     uint32_t n_sacch;
     uint32_t k, base, n_blocs, sacch_k;
     bool sync;
@@ -952,6 +954,15 @@ static void ti_vers_efr(const uint8_t ti[33], uint8_t efr[31])
     efr[0] = (uint8_t)(0xc0 | (canon[0] >> 4));
     for (int i = 1; i < 31; i++) efr[i] = (uint8_t)((canon[i - 1] << 4) | (canon[i] >> 4));
 }
+/* TCH/F9.6: the 240 bits of a block in the mobile's "ti" layout, bit i in bit i % 16 of word i / 16
+ * (dsp_memcpy_to_api be=1: word w = v[2w] << 8 | v[2w + 1]) */
+static void f96_bits(const uint8_t v[30], ubit_t d[240])
+{
+    for (int i = 0; i < 240; i++) {
+        unsigned w = (unsigned)(v[2 * (i / 16)] << 8) | v[2 * (i / 16) + 1];
+        d[i] = (w >> (i % 16)) & 1;
+    }
+}
 static void tch_attendre(uint32_t fn, const uint8_t *bits, uint32_t bloc, char quoi)
 {
     unsigned i = g_tch.n_att++ % TCH_ATT_MAX;
@@ -965,6 +976,44 @@ static int tch_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
     if ((fn % 13) % 4 == 3 && (g_tch.k < g_tch.n_blocs || g_tch.sacch_k < g_tch.n_sacch)) {
         uint8_t data[33]; int len;
         uint8_t v[33]; vecteur(g_tch.base + g_tch.k, v, 33);
+        if (g_tch.data) {
+            /* tx-tch-f96: a data block at every block; with facch, a FACCH/F over one block in 4 */
+            volatile uint16_t *tb = dsp_api.ndb->a_du_1;
+            dsp_memcpy_to_api(&tb[3], v, 30, 1);
+            tb[0] = (1 << B_BLUD); tb[1] = 0; tb[2] = 0;
+            ubit_t d[240]; f96_bits(v, d);
+            memmove(g_tch.dbuf, g_tch.dbuf + 4 * 116, 20 * 116);
+            memset(g_tch.dbuf + 20 * 116, 0, 4 * 116);
+            gsm0503_tch_fr96_encode(g_tch.dbuf, d);
+            bool f = g_tch.facch && g_tch.k % 4 == 2;
+            memmove(g_tch.fbuf, g_tch.fbuf + 464, 464);
+            memset(g_tch.fbuf + 464, 0, 464);
+            if (f) {
+                uint8_t l2[23]; vecteur(3000u + g_tch.k, l2, 23);
+                uint16_t *info = dsp_api.ndb->a_fu;
+                info[0] = (1 << B_BLUD); info[1] = 0; info[2] = 0;
+                dsp_memcpy_to_api(&info[3], l2, 23, 0);
+                gsm0503_tch_fr_encode(g_tch.fbuf, l2, 23, 1);
+            }
+            uint32_t f2 = fn + 1;
+            for (int b = 0; b < 4; f2++) {
+                if (f2 % 13 == 12) continue;
+                ubit_t e[116]; memcpy(e, g_tch.dbuf + 116 * b, 116);
+                /* the FACCH takes the even positions of its first 4 bursts (and hu), the odd ones of its last 4 (and hl) */
+                for (int p2 = 0; p2 < 116; p2++)
+                    if ((f && !(p2 & 1)) || (g_tch.f_prec && (p2 & 1))) e[p2] = g_tch.fbuf[116 * b + p2];
+                tch_attendre(f2, e, g_tch.k, (f || g_tch.f_prec) ? 'F' : 'P');
+                b++;
+            }
+            g_tch.f_prec = f;
+            if (g_tch.vf) {
+                fprintf(g_tch.vf, "data %u %u ", g_tch.k, fn);
+                for (int i = 0; i < 30; i++) fprintf(g_tch.vf, "%02x", v[i]);
+                fputc('\n', g_tch.vf);
+            }
+            g_tch.k++;
+            goto suite;
+        }
         if (g_tch.facch) {
             uint16_t *info = dsp_api.ndb->a_fu;
             info[0] = (1 << B_BLUD); info[1] = 0; info[2] = 0;
@@ -1061,7 +1110,7 @@ static void tch_fin(uint32_t fn)
     for (unsigned i = 0; i < TCH_ATT_MAX && i < g_tch.n_att; i++) {
         if (g_tch.att[i].fn != fn % 2715648u) continue;
         char q = g_tch.att[i].quoi;
-        if (q != 'S' && g_tch.att[i].bloc == 0) continue;     /* first block: not counted */
+        if (q != 'S' && g_tch.att[i].bloc < (g_tch.data ? 6u : 1u)) continue;   /* first block(s): not counted */
         unsigned d = u ? popdiff(u->bits, g_tch.att[i].bits, 116) : 116;
         /* the final normal burst of the TSP script (what the bridge sends to air, PONT_UL_RAW=1) */
         {
@@ -1116,6 +1165,7 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
     else dsp_api.ndb->d_tch_mode |= B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL;
     g_tch.mode = mode; g_tch.facch = facch; g_tch.parole = !facch; g_tch.n_blocs = n_blocs;
     g_tch.efr = mode == TCH_EFR_MODE; g_tch.n_sacch = n_sacch;
+    g_tch.data = mode == TCH_96_MODE;
     g_tch.base = facch ? 3000u : 0u; g_tch.sync = true;
     g_tch.vf = vec_fichier(nom);
     if (g_tch.vf) fprintf(g_tch.vf, "# entrees : <facch|parole> bloc fn_commande donnees (parole : ordre TI) ; sacch : vecteur(9000+k)\n"
@@ -1144,7 +1194,7 @@ static int tch_vecteurs(int mode, int facch, uint32_t n_blocs, uint32_t n_sacch,
     return (g_tch.n && g_tch.ok == g_tch.n && g_tch.n_s && g_tch.ok_s == g_tch.n_s && g_tch.tsp_ok == g_tch.tsp_n) ? V_PASS : V_FAIL;
 }
 /* downlink TCH/F in signalling: FACCH/F and SACCH/TF (layer1/prim_tch.c) */
-static struct { uint32_t q0, s0; bool parti; int parole, a5, l1phy; uint8_t kc[8]; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s, n_p, ok_p, ko_p;
+static struct { uint32_t q0, s0; bool parti; int parole, a5, l1phy, data; uint8_t kc[8]; unsigned n, ok, fire, faux, n_s, ok_s, fire_s, faux_s, n_p, ok_p, ko_p;
                 char premier[400]; FILE *vf; } g_rxt;
 static void ti_vers_fr(const uint8_t ti[33], uint8_t fr[33]);
 /* rx-tch-fr: block q is a FACCH/F if q % 5 == 0, else FR speech, canonical TS 101 318 (0xd + 260
@@ -1170,6 +1220,32 @@ static char tch_cellule(uint32_t fn, uint8_t bits[148], int *amp)
 {
     (void)amp;
     uint32_t t = fn % 13, r = fn % 104;
+    if (t < 12 && g_rxt.data) {
+        /* rx-tch-f96: block q (vecteur(34000 + q)) starts in quad q and spreads over 22 bursts;
+         * a FACCH/F (rxt_facch) steals its halves of the bursts */
+        uint32_t q = (fn / 13) * 3 + t / 4, b = t % 4;
+        ubit_t e[116]; memset(e, 0, sizeof e);
+        for (uint32_t dq = 0; dq < 6 && dq <= q; dq++) {
+            if (dq * 4 + b >= 22) continue;
+            static ubit_t a[22 * 116];
+            uint8_t v[30]; ubit_t d[240];
+            memset(a, 0, sizeof a);
+            vecteur(34000u + q - dq, v, 30); f96_bits(v, d);
+            gsm0503_tch_fr96_encode(a, d);
+            for (int i = 0; i < 116; i++) e[i] |= a[116 * (dq * 4 + b) + i];
+        }
+        for (int h = 0; h < 2; h++) {       /* h = 0: FACCH starting in this quad; 1: in the previous one */
+            if (q < (uint32_t)h || !rxt_facch(q - (uint32_t)h)) continue;
+            static ubit_t f[8 * 116];
+            uint8_t l2[23];
+            memset(f, 0, sizeof f);
+            vecteur(30000u + q - (uint32_t)h, l2, 23); gsm0503_tch_fr_encode(f, l2, 23, 1);
+            for (int p2 = h; p2 < 116; p2 += 2) e[p2] = f[116 * (b + 4 * (uint32_t)h) + p2];
+        }
+        rxt_chiffrer(fn, e);
+        banc_burst_nb(e, banc_bsic & 7, bits);
+        return 'N';
+    }
     if (t < 12) {
         uint32_t q = (fn / 13) * 3 + t / 4, b = t % 4;
         static ubit_t a[8 * 116], o[8 * 116];
@@ -1224,8 +1300,8 @@ static int rxt_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
 {
     (void)p1; (void)p2; (void)p3;
     bool sync = !g_rxt.parti;     /* l1s.tch_sync: first TCH command after the assignment */
-    if (!g_rxt.parti) { g_rxt.parti = true; g_rxt.q0 = (banc_suivant.fn / 13) * 3 + (banc_suivant.fn % 13) / 4 + 2; g_rxt.s0 = banc_suivant.fn / 104 + 1; }
-    dsp_load_tch_param(&banc_suivant, g_rxt.parole ? TCH_FS_MODE : SIG_ONLY_MODE, TCH_F, 0, 0, sync, 0);
+    if (!g_rxt.parti) { g_rxt.parti = true; g_rxt.q0 = (banc_suivant.fn / 13) * 3 + (banc_suivant.fn % 13) / 4 + (g_rxt.data ? 8 : 2); g_rxt.s0 = banc_suivant.fn / 104 + 1; }
+    dsp_load_tch_param(&banc_suivant, g_rxt.data ? TCH_96_MODE : g_rxt.parole ? TCH_FS_MODE : SIG_ONLY_MODE, TCH_F, 0, 0, sync, 0);
     dsp_load_rx_task(TCHT_DSP_TASK, 0, banc_bsic & 7);
     dsp_load_tx_task(TCHD_DSP_TASK, 0, banc_bsic & 7);
     return 0;
@@ -1236,6 +1312,34 @@ static int rxt_resp(uint8_t p1, uint8_t p2, uint16_t p3)
     uint32_t fn = banc_courant.fn - 1, q = (fn / 13) * 3 + (fn % 13) / 4;
     vlog("rxt fn=%u fn%%13=%u a_fd0=%04x a_fd3=%04x\n", fn, fn % 13, dsp_api.ndb->a_fd[0], dsp_api.ndb->a_fd[3]);
     if ((fn % 13) % 4 == 3 && q >= g_rxt.q0) {
+        if (g_rxt.data) {
+            /* the data block that ended 2 bursts ago started 23 bursts back: block q - 5 */
+            if (rxt_facch(q - 1)) rxt_verifier(dsp_api.ndb->a_fd, 30000u + q - 1, false, fn);
+            volatile uint16_t *tb = dsp_api.ndb->a_dd_0;
+            uint8_t v[30], lu[30];
+            vecteur(34000u + q - 5, v, 30);
+            for (int i = 0; i < 15; i++) { lu[2 * i] = (uint8_t)(tb[3 + i] >> 8); lu[2 * i + 1] = (uint8_t)tb[3 + i]; }
+            bool blud = tb[0] & (1 << B_BLUD), egal = !memcmp(lu, v, 30);
+            bool vole = false;
+            for (uint32_t x = q - 6; x <= q - 1; x++) vole |= rxt_facch(x);
+            g_rxt.n_p++;
+            if (blud && egal) g_rxt.ok_p++;
+            else {
+                g_rxt.ko_p++;
+                if (!g_rxt.premier[0]) {
+                    char h1[80], h2[80]; hex23(h1, lu, 8); hex23(h2, v, 8);
+                    snprintf(g_rxt.premier, sizeof g_rxt.premier, "data bloc %u%s, burst final fn %u : a_dd_0[0]=%04x [2]=%u lu %s.. attendu %s..",
+                             q - 5, vole ? " (vole par un FACCH)" : "", fn, tb[0], tb[2], h1, h2);
+                }
+            }
+            if (g_rxt.vf) {
+                fprintf(g_rxt.vf, "data %u %u %04x %u ", q - 5, fn, tb[0], tb[2]);
+                for (int i = 0; i < 30; i++) fprintf(g_rxt.vf, "%02x", lu[i]);
+                fputc(' ', g_rxt.vf);
+                for (int i = 0; i < 30; i++) fprintf(g_rxt.vf, "%02x", v[i]);
+                fputc('\n', g_rxt.vf);
+            }
+        } else
         if (rxt_facch(q - 1)) rxt_verifier(dsp_api.ndb->a_fd, 30000u + q - 1, false, fn);   /* block q - 1 ends in quad q */
         else {
             /* speech: a_dd_0 in TI order (dsp_memcpy_from_api be=1, as l1s_tch_resp), back to
@@ -1273,7 +1377,7 @@ static int rxt_resp(uint8_t p1, uint8_t p2, uint16_t p3)
 static int rxt_a_cmd(uint8_t p1, uint8_t p2, uint16_t p3)
 {
     (void)p1; (void)p2; (void)p3;
-    dsp_load_tch_param(&banc_suivant, SIG_ONLY_MODE, TCH_F, 0, 0, 0, 0);
+    dsp_load_tch_param(&banc_suivant, g_rxt.data ? TCH_96_MODE : SIG_ONLY_MODE, TCH_F, 0, 0, 0, 0);
     dsp_load_rx_task(TCHA_DSP_TASK, 0, banc_bsic & 7);
     return 0;
 }
@@ -1299,14 +1403,14 @@ static const struct tdma_sched_item rxt_a_set[] = {
 static void vsp_trame(uint32_t fn);
 static int rx_tch(int parole, int a5)
 {
-    int l1phy = g_rxt.l1phy;
+    int l1phy = g_rxt.l1phy, data = g_rxt.data;
     memset(&g_rxt, 0, sizeof g_rxt);
-    g_rxt.parole = parole; g_rxt.a5 = a5; g_rxt.l1phy = l1phy;
+    g_rxt.parole = parole; g_rxt.a5 = a5; g_rxt.l1phy = l1phy; g_rxt.data = data;
     if (l1phy) dsp_api.ndb->d_tch_mode &= ~(B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL);   /* as tch_vecteurs */
     else dsp_api.ndb->d_tch_mode |= B_MUTE_VOCODEC_UL | B_MUTE_VOCODEC_DL;
     if (l1phy) banc_crochet_fin = vsp_trame;
     if (a5) { static const uint8_t kc[8] = { 0x1f, 0x2e, 0x3d, 0x4c, 0x5b, 0x6a, 0x79, 0x88 }; memcpy(g_rxt.kc, kc, 8); dsp_load_ciph_param(1, g_rxt.kc); }
-    g_rxt.vf = vec_fichier(l1phy ? "rx-l1phy-trames" : a5 ? "rx-a5" : parole ? "rx-tch-fr" : "rx-facch");
+    g_rxt.vf = vec_fichier(data ? (a5 ? "rx-f96-a5" : "rx-tch-f96") : l1phy ? "rx-l1phy-trames" : a5 ? "rx-a5" : parole ? "rx-tch-fr" : "rx-facch");
     if (g_rxt.vf) fprintf(g_rxt.vf, "# <facch|sacch> vecteur(k) fn_burst_final mot0 l2_rom(a_fd|a_cd) l2_attendu\n");
     banc_source = tch_cellule;
     banc_sur_tch = true;
@@ -1325,6 +1429,8 @@ static int rx_tch(int parole, int a5)
     banc_courir(8);
     if (g_rxt.vf) fclose(g_rxt.vf);
     if (a5) det("A5/1 descendant (Kc 1f2e3d4c5b6a7988) : ");
+    if (data) det("TCH/F9.6 descendant, 1 bloc sur 5 vole par un FACCH/F : data %u/%u blocs justes dans a_dd_0 (%u faux ou sans B_BLUD) ; ", g_rxt.ok_p, g_rxt.n_p, g_rxt.ko_p);
+    else
     if (parole) det("TCH/F parole FR descendante : parole %u/%u trames justes dans a_dd_0 (%u fausses ou sans B_BLUD) ; ", g_rxt.ok_p, g_rxt.n_p, g_rxt.ko_p);
     det("%sFACCH/F %u/%u blocs justes dans a_fd (%u FIRE KO ou sans B_BLUD, %u contenu faux) ; "
         "SACCH/TF %u/%u blocs justes dans a_cd (%u FIRE KO ou sans B_BLUD, %u contenu faux)",
@@ -1565,6 +1671,10 @@ static int t_rx_l1phy(void)
 static int t_rx_facch(void) { return rx_tch(0, 0); }
 static int t_rx_tch_fr(void) { return rx_tch(1, 0); }
 static int t_rx_a5(void) { return rx_tch(1, 1); }
+static int t_rx_tch_f96(void) { g_rxt.data = 1; int r = rx_tch(1, 0); g_rxt.data = 0; return r; }
+static int t_rx_f96_a5(void) { g_rxt.data = 1; int r = rx_tch(1, 1); g_rxt.data = 0; return r; }
+static int t_tx_tch_f96(void) { return tch_vecteurs(TCH_96_MODE, 0, 209, 0, "tx-tch-f96", "TCH/F9.6 montant, 208 blocs de 240 bits + SACCH/TF"); }
+static int t_tx_f96_facch(void) { return tch_vecteurs(TCH_96_MODE, 1, 209, 0, "tx-f96-facch", "TCH/F9.6 montant, 208 blocs, un FACCH/F par-dessus un bloc sur 4 + SACCH/TF"); }
 static int t_tx_facch(void) { return tch_vecteurs(SIG_ONLY_MODE, 1, 209, 0, "tx-facch", "TCH/F signalisation, FACCH/F 208 blocs + SACCH/TF"); }
 static int t_tx_tch_fr(void) { return tch_vecteurs(TCH_FS_MODE, 0, 209, 0, "tx-tch-fr", "TCH/F parole FR, 208 trames (ordre TI) + SACCH/TF"); }
 static int t_tx_tch_trou(void)
@@ -1754,6 +1864,10 @@ static const Test TESTS[] = {
     { "rx-bruit",  "24 ALLC",      "BCCH sous bruit croissant : taux d'erreur ROM et hote, courbe CSV, sans seuil (mesure)", t_rx_bruit },
     { "rx-tch-fr",  "13+14 TCHT/A", "TCH/F parole FR descendante, 1 bloc sur 5 en FACCH/F : a_dd_0 (ordre TI) == trame FR, a_fd == FACCH", t_rx_tch_fr },
     { "rx-a5",      "13+14 TCHT/A + A5", "TCH/F descendant chiffre A5/1 (parole FR, FACCH/F, SACCH/TF) : dechiffre par la ROM == vecteurs", t_rx_a5 },
+    { "tx-tch-f96", "13+14 TCHT/A", "TCH/F9.6 montant : a_du_1 (240 bits, format ti) -> bursts == gsm0503_tch_fr96_encode", t_tx_tch_f96 },
+    { "tx-f96-facch", "13+14 TCHT/A", "TCH/F9.6 montant et FACCH/F qui vole ses bits : bursts == tch_fr96_encode puis FACCH (positions paires / impaires)", t_tx_f96_facch },
+    { "rx-tch-f96", "13+14 TCHT/A", "TCH/F9.6 descendant, 1 bloc sur 5 vole par un FACCH/F : a_dd_0 == bloc emis, a_fd == FACCH", t_rx_tch_f96 },
+    { "rx-f96-a5", "13+14 TCHT/A + A5", "TCH/F9.6 descendant chiffre A5/1 : a_dd_0 == bloc emis", t_rx_f96_a5 },
     { "rx-facch",  "13+14 TCHT/A", "FACCH/F et SACCH/TF descendants (TCH/F en signalisation), 208 + 8 blocs : a_fd / a_cd == vecteurs", t_rx_facch },
     { "tx-facch",  "13+14 TCHT/A", "FACCH/F montant (TCH en signalisation), 208 blocs == gsm0503_tch_fr_encode ; SACCH/TF == xcch_encode", t_tx_facch },
     { "tx-tch-trou", "13+14 TCHT/A", "parole FR montante, un bloc sur 3 sans trame (B_PLAY_UL nul) : trame de silence 06.10 codee", t_tx_tch_trou },

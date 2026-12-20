@@ -186,6 +186,30 @@ A5_FLUX         .set    3F93h           ; A5 stream: 8 downlink words, 8 uplink 
                                         ; the bridge reads the uplink back at 3F9Bh)
 UL_CNT          .set    3D91h
 TSP_BUF         .set    2500h           ; 160 bits of the final burst, one per word (tsp_nb)
+; TCH/F9.6 data (GSM 05.03 3.3): d_ctrl_tch (word 9 of the W page) bits 0..3 = 3 (TCH_96_MODE).
+; The speech buffers 5400h-5FFFh are free on a data channel: they hold the rings.
+DB_CTRL_TCH     .set    9
+TCH_96_MODE     .set    3
+RXD             .set    5400h           ; downlink: ring of 24 bursts of 114 decided bits
+TXD             .set    5EB0h           ; uplink: ring of 24 bursts, 114 bits packed in 8 words (bit j
+                                        ; of the burst = bit j mod 16 of word j / 16)
+TXM             .set    5F70h           ; 16 masks 1 << n, then their 16 complements (tab_masque)
+V_DATA          .set    20D8h           ; 1: the TCH of this frame is a TCH/F9.6
+V_DDEC          .set    20D9h           ; 1: the block being decoded is a data block
+V_K1            .set    20DAh           ; Viterbi: value of a sure bit 1 (1; 2 with erasures)
+V_K2            .set    20DBh           ; and twice that
+V_QB            .set    20DCh           ; uplink ring: first burst of the current block (0, 4 .. 20)
+V_RB            .set    20DDh           ; downlink ring: same
+V_DF            .set    20DEh           ; first burst of the block to (de)interleave
+V_M19           .set    20DFh           ; k mod 19
+V_M6J           .set    20E0h           ; 19 (k mod 6)
+V_C114          .set    20E1h           ; k mod 114
+V_DD            .set    20E2h           ; k div 114
+V_PP            .set    20E3h           ; next punctured index, 11 + 15 j
+V_CI            .set    20E4h           ; index in the 488 bits of the encoder
+V_DT            .set    20E5h           ; burst of bit k
+V_DJ            .set    20E6h           ; position of bit k in its burst
+V_DV            .set    20E7h           ; value of bit k
 
         .sect   ".text"                 ; PROM0, 7000h: DSP_START entry point
 debut:
@@ -284,6 +308,7 @@ fb_pas_actif:
 dl_tch:
         CALL    nb_armer
         CALL    tch_t
+        CALL    tch_dmode
         LD      *(V_NB_TACHE), A
         SUB     #TCHT_DSP_TASK, A
         BC      dl_tcht, AEQ
@@ -703,6 +728,7 @@ nbb_hu:
 ; hl = stealing flag of the previous block, hu = that of the current one (05.03 4.2.5, gsm0503_tch_burst_map).
 tch_ul:
         CALL    tch_t
+        CALL    tch_dmode
         LD      *(V_T), A
         AND     #3, A
         BC      tu_burst, ANEQ
@@ -713,6 +739,8 @@ tch_ul:
         LD      *(V_H_CUR), A
         STL     A, *(V_H_PREV)
         ST      #0, *(V_H_CUR)
+        LD      *(V_DATA), A            ; TCH/F9.6: the data block first (TCH_C is its scratch), a FACCH
+        CC      data_ul, ANEQ           ; then steals its bits as it does those of speech
         LD      *(NDB_A_FU), A
         AND     #8000h, A
         BC      tu_parole, AEQ
@@ -723,6 +751,8 @@ tch_ul:
         ST      #1, *(V_H_CUR)
         B       tu_ilv
 tu_parole:
+        LD      *(V_DATA), A
+        BC      tu_burst, ANEQ          ; data channel: no speech block
         LD      *(NDB_A_DU1), A
         AND     #8000h, A
         BC      tu_vide, AEQ
@@ -782,6 +812,8 @@ tu_sil:
         CALL    parole_ul
         B       tu_ilv
 tu_burst:
+        LD      *(V_DATA), A
+        BC      tu_b_data, ANEQ
         LD      *(V_T), A
         AND     #3, A
         STL     A, *(V_TMP)
@@ -805,6 +837,7 @@ tu_b:
         STL     A, *AR4+
         MAR     *+AR3(2)
         BANZ    tu_b, *AR0-
+tu_chiffre:
         CALL    a5_ul
         STM     #V_E, AR2
         STM     #UL_CODE, AR4
@@ -821,6 +854,388 @@ tu_b:
         STL     A, *(V_HU)
         CALL    tsp_nb
         RET
+
+; TCH/F9.6 uplink burst: the 114 bits of the data ring; a FACCH/F takes the even positions (its
+; block is the current one) or the odd ones (the previous one), as it does over speech.
+tu_b_data:
+        CALL    data_burst
+        LD      *(V_H_CUR), A
+        BC      tbd_prev, AEQ
+        LD      *(V_T), A
+        AND     #3, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        ADD     *(V_TX_CUR), A
+        STLM    A, AR2
+        STM     #V_E, AR4
+        STM     #56, AR0
+        NOP
+        NOP
+tbd_c:
+        LD      *AR2, A
+        STL     A, *AR4
+        MAR     *+AR2(2)
+        MAR     *+AR4(2)
+        BANZ    tbd_c, *AR0-
+tbd_prev:
+        LD      *(V_H_PREV), A
+        BC      tu_chiffre, AEQ
+        LD      *(V_T), A
+        AND     #3, A
+        STL     A, *(V_TMP)
+        LD      *(V_TMP), T
+        MPY     #114, A
+        ADD     #456 + 1, A
+        ADD     *(V_TX_PREV), A
+        STLM    A, AR3
+        STM     #V_E + 1, AR4
+        STM     #56, AR0
+        NOP
+        NOP
+tbd_p:
+        LD      *AR3, A
+        STL     A, *AR4
+        MAR     *+AR3(2)
+        MAR     *+AR4(2)
+        BANZ    tbd_p, *AR0-
+        B       tu_chiffre
+
+; tch_dmode: V_DATA = 1 if d_ctrl_tch asks for TCH/F9.6
+tch_dmode:
+        LD      *(V_PAGE), A
+        ADD     #DB_CTRL_TCH, A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        AND     #0Fh, A
+        SUB     #TCH_96_MODE, A
+        ST      #0, *(V_DATA)
+        RC      ANEQ
+        ST      #1, *(V_DATA)
+        RET
+
+; TCH/F9.6 (GSM 05.03 3.3). A block is 240 bits, four 60-bit frames of the rate adaptation (the
+; mobile's "ti" format: bit i in bit i mod 16 of word 3 + i / 16 of a_du_1 / a_dd_0), 4 tail bits,
+; the rate 1/2 code of the xCCH, 488 bits of which the 32 of index 11 + 15 j are not sent, and the
+; 456 others go diagonally over 22 bursts: bit k to burst B0 + (k mod 19) + (k div 114), position
+; (k mod 19) + 19 (k mod 6). A new block every 4 bursts.
+; data_ul: a new block (t mod 4 = 0). a_du_1 if it has B_BLUD, else 240 ones (the idle of V.110).
+data_ul:
+        STM     #TXM, AR2
+        RPT     #31
+        MVPD    tab_masque, *AR2+
+        LD      *(V_QB), A
+        ADD     #4, A
+        SUB     #24, A
+        BC      du_qb, AGEQ
+        ADD     #24, A
+du_qb:
+        STL     A, *(V_QB)
+        STL     A, *(V_DF)
+        STM     #V_U, AR4
+        LD      *(NDB_A_DU1), A
+        AND     #8000h, A
+        BC      du_uns, AEQ
+        STM     #NDB_A_DU1 + 3, AR2
+        STM     #14, AR3
+du_mot:
+        LD      *AR2+, A
+        AND     #0FFFFh, A
+        STL     A, *(V_MOT)
+        STM     #15, AR0
+du_bit:
+        LD      *(V_MOT), A
+        AND     #1, A
+        STL     A, *AR4+
+        LD      *(V_MOT), A
+        AND     #0FFFFh, A
+        SFTL    A, -1
+        STL     A, *(V_MOT)
+        BANZ    du_bit, *AR0-
+        BANZ    du_mot, *AR3-
+        ST      #0, *(NDB_A_DU1)        ; block taken
+        B       du_queue
+du_uns:
+        STM     #239, AR0
+du_un:
+        ST      #1, *AR4+
+        BANZ    du_un, *AR0-
+du_queue:
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *AR4+
+        ST      #0, *(V_H)
+        STM     #V_U, AR2
+        STM     #TCH_C, AR4
+        STM     #243, AR3
+du_conv:
+        LD      *AR2+, A
+        CALL    conv
+        BANZ    du_conv, *AR3-
+        STM     #TCH_C, AR3
+        CALL    di_init
+        STM     #487, AR0
+du_ent:
+        LD      *(V_CI), A
+        SUB     *(V_PP), A
+        BC      du_garde, ANEQ
+        LD      *(V_PP), A              ; punctured: not sent
+        ADD     #15, A
+        STL     A, *(V_PP)
+        MAR     *AR3+
+        B       du_suiv
+du_garde:
+        LD      *AR3+, A
+        STL     A, *(V_DV)
+        CALL    di_pos
+        LD      *(V_DT), A
+        SFTL    A, 3
+        ADD     #TXD, A
+        LD      *(V_DJ), B
+        SFTL    B, -4
+        ADD     B, A
+        STLM    A, AR2
+        LD      *(V_DJ), A
+        AND     #15, A
+        ADD     #TXM, A
+        LD      *(V_DV), B
+        BC      du_m, BNEQ
+        ADD     #16, A                  ; bit 0: the complement mask
+du_m:
+        STLM    A, AR4
+        NOP
+        NOP
+        LD      *AR2, A
+        LD      *(V_DV), B
+        BC      du_et, BEQ
+        OR      *AR4, A
+        B       du_st
+du_et:
+        AND     *AR4, A
+du_st:
+        STL     A, *AR2
+du_suiv:
+        LD      *(V_CI), A
+        ADD     #1, A
+        STL     A, *(V_CI)
+        BANZ    du_ent, *AR0-
+        RET
+
+; di_init: k = 0
+di_init:
+        ST      #0, *(V_M19)
+        ST      #0, *(V_M6J)
+        ST      #0, *(V_C114)
+        ST      #0, *(V_DD)
+        ST      #11, *(V_PP)
+        ST      #0, *(V_CI)
+        RET
+
+; di_pos: V_DT = burst of bit k in the ring of 24 (first burst of the block: V_DF), V_DJ = its
+; position; then k = k + 1.
+di_pos:
+        LD      *(V_DF), A
+        ADD     *(V_M19), A
+        ADD     *(V_DD), A
+        SUB     #24, A
+        BC      dp_ok, AGEQ
+        ADD     #24, A
+dp_ok:
+        STL     A, *(V_DT)
+        LD      *(V_M19), A
+        ADD     *(V_M6J), A
+        STL     A, *(V_DJ)
+        LD      *(V_M19), A
+        ADD     #1, A
+        SUB     #19, A
+        BC      dp_19, AGEQ
+        ADD     #19, A
+dp_19:
+        STL     A, *(V_M19)
+        LD      *(V_M6J), A
+        ADD     #19, A
+        SUB     #114, A
+        BC      dp_6, AGEQ
+        ADD     #114, A
+dp_6:
+        STL     A, *(V_M6J)
+        LD      *(V_C114), A
+        ADD     #1, A
+        STL     A, *(V_C114)
+        SUB     #114, A
+        RC      ANEQ
+        ST      #0, *(V_C114)
+        LD      *(V_DD), A
+        ADD     #1, A
+        STL     A, *(V_DD)
+        RET
+
+; data_burst: V_E(0..113) = burst V_QB + (t mod 4) of the uplink ring
+data_burst:
+        LD      *(V_T), A
+        AND     #3, A
+        ADD     *(V_QB), A
+        SFTL    A, 3
+        ADD     #TXD, A
+        STLM    A, AR2
+        STM     #V_E, AR4
+        STM     #7, AR3
+        NOP
+        NOP
+db_mot:
+        LD      *AR2+, A
+        AND     #0FFFFh, A
+        STL     A, *(V_MOT)
+        STM     #15, AR0
+db_bit:
+        LD      *(V_MOT), A
+        AND     #1, A
+        STL     A, *AR4+
+        LD      *(V_MOT), A
+        AND     #0FFFFh, A
+        SFTL    A, -1
+        STL     A, *(V_MOT)
+        BANZ    db_bit, *AR0-
+        BANZ    db_mot, *AR3-
+        RET
+
+; rx_copie: the burst just received (V_NB_DST, deciphered) to the downlink ring
+rx_copie:
+        LD      *(V_NB_BURST), A
+        AND     #3, A
+        STL     A, *(V_DT)
+        BC      rc_idx, ANEQ
+        LD      *(V_RB), A
+        ADD     #4, A
+        SUB     #24, A
+        BC      rc_rb, AGEQ
+        ADD     #24, A
+rc_rb:
+        STL     A, *(V_RB)
+rc_idx:
+        LD      *(V_RB), A
+        ADD     *(V_DT), A
+        STL     A, *(V_DT)
+        LD      *(V_DT), T
+        MPY     #114, A
+        ADD     #RXD, A
+        STLM    A, AR3
+        LD      *(V_NB_DST), A
+        STLM    A, AR2
+        STM     #113, AR0
+        NOP
+        NOP
+rc_b:
+        LD      *AR2+, A
+        SFTL    A, 1                    ; 0 or 2: 1 is "not received" (data_des)
+        STL     A, *AR3+
+        BANZ    rc_b, *AR0-
+        ; the bits a FACCH/F has stolen are not data: hu = 1, the even positions of the burst (first
+        ; half of the FACCH block); hl = 1, the odd ones. Marked burst by burst, the data blocks
+        ; that end before the FACCH does need them too.
+        MAR     *+AR3(-114)
+        LD      *(V_HUB), A
+        BC      rc_hl, AEQ
+        LDM     AR3, A
+        STLM    A, AR2
+        CALL    rc_vol
+rc_hl:
+        LD      *(V_HLB), A
+        RC      AEQ
+        LDM     AR3, A
+        ADD     #1, A
+        STLM    A, AR2
+rc_vol:
+        STM     #56, AR0
+        NOP
+        NOP
+rc_v:
+        ST      #1, *AR2
+        MAR     *+AR2(2)
+        BANZ    rc_v, *AR0-
+        RET
+
+; nb_fin_fac: end of the FACCH/F reading of a TCH/F block. On a TCH/F9.6 the data block that ends
+; in the same burst is still to be decoded.
+nb_fin_fac:
+        LD      *(V_DATA), A
+        BC      dma_fin, AEQ
+        LD      *(V_NB_TACHE), A
+        SUB     #TCHT_DSP_TASK, A
+        BC      dma_fin, ANEQ
+        B       data_des
+
+; data_des: at t mod 4 = 3, the block that ended 2 bursts ago (its first burst is 23 bursts back:
+; V_RB + 4 in the ring) to NB_C(0..487): 0 or 2 for a received bit (the ring holds them so), 1 for
+; the 32 that were not sent (the Viterbi then counts 4 for a pair, V_K1 = 2, V_K2 = 4).
+data_des:
+        LD      *(V_RB), A
+        ADD     #4, A
+        SUB     #24, A
+        BC      dd_df, AGEQ
+        ADD     #24, A
+dd_df:
+        STL     A, *(V_DF)
+        CALL    di_init
+        STM     #NB_C, AR3
+        STM     #487, AR4
+dd_ent:
+        LD      *(V_CI), A
+        SUB     *(V_PP), A
+        BC      dd_garde, ANEQ
+        LD      *(V_PP), A
+        ADD     #15, A
+        STL     A, *(V_PP)
+        ST      #1, *AR3+
+        B       dd_suiv
+dd_garde:
+        CALL    di_pos
+        LD      *(V_DT), T
+        MPY     #114, A
+        ADD     #RXD, A
+        ADD     *(V_DJ), A
+        STLM    A, AR2
+        NOP
+        NOP
+        LD      *AR2, A
+        STL     A, *AR3+
+dd_suiv:
+        LD      *(V_CI), A
+        ADD     #1, A
+        STL     A, *(V_CI)
+        BANZ    dd_ent, *AR4-
+        ST      #121, *(V_VN)
+        ST      #244, *(V_VSTEP)
+        ST      #1, *(V_DDEC)
+        ST      #2, *(V_K1)
+        ST      #4, *(V_K2)
+        B       nb_vit2
+
+; data_dl: u(0..239) in SB_SEG (Viterbi) to a_dd_0: B_BLUD, the corrected coded bits, 15 words.
+data_dl:
+        STM     #NDB_A_DD0, AR4
+        ST      #8000h, *AR4+
+        ST      #0, *AR4+
+        LD      *(SB_PM), A
+        SUB     #32, A                  ; the 32 erasures count 1 each
+        SFTL    A, -1
+        STL     A, *AR4+
+        STM     #SB_SEG + 15, AR2       ; u(16 w + b) in bit b of word w
+        STM     #14, AR3
+dl_w:
+        LD      #0, B
+        STM     #15, AR0
+dl_wb:
+        SFTL    B, 1
+        OR      *AR2-, B
+        BANZ    dl_wb, *AR0-
+        STL     B, *AR4+
+        MAR     *+AR2(32)
+        BANZ    dl_w, *AR3-
+        B       dma_fin
 
 ; TCH/FS speech (GSM 05.03 3.1).
 ; byte in the high half of the word) carries d(0..181), 4 zero bits, d(182..259): the importance order
@@ -1769,6 +2184,8 @@ nb_c2:
         MAR     *+AR2(16)               ; TCH_HU
         LD      *(V_HUB), A
         STL     A, *AR2
+        LD      *(V_DATA), A
+        CC      rx_copie, ANEQ          ; TCH/F9.6: 22 bursts per block, its own ring
 nb_pas_vol:
         LD      *(V_SB_RPAGE), A
         STLM    A, AR4
@@ -1833,12 +2250,15 @@ nb_des_p:
         ST      #113, *(V_VN)
         ST      #228, *(V_VSTEP)
         ST      #0, *(V_PAROLE)
+        ST      #0, *(V_DDEC)
         LD      *(V_NB_TACHE), A
         SUB     #TCHT_DSP_TASK, A
         BC      nb_vit, ANEQ
         LD      *(V_VOL), A
         SUB     #4, A
         BC      nb_vit, AGEQ
+        LD      *(V_DATA), A
+        BC      data_des, ANEQ          ; TCH/F9.6 and no FACCH: the data block
         ST      #1, *(V_PAROLE)
         ST      #94, *(V_VN)
         ST      #190, *(V_VSTEP)
@@ -1856,6 +2276,9 @@ nb_vit:
         ; 2i and 2i+1 (predecessors i and i+8), with d = distance of the received pair to the output
         ; c(2i) of the encoder: m(2i) = min(m(i) + d, m(i+8) + 2 - d), m(2i+1) = min(m(i) + 2 - d,
         ; m(i+8) + d).
+        ST      #1, *(V_K1)
+        ST      #2, *(V_K2)
+nb_vit2:
         STM     #SB_PM, AR2
         ST      #0, *AR2+
         STM     #14, AR0
@@ -1873,14 +2296,14 @@ nb_vpas:
         ADD     B, A
         STL     A, *(NB_D)
         NEG     A
-        ADD     #2, A
+        ADD     *(V_K2), A
         STL     A, *(NB_D + 3)
-        LD      #1, A
+        LD      *(V_K1), A
         SUB     B, A
         ADD     *(V_XR), A
         STL     A, *(NB_D + 1)
         NEG     A
-        ADD     #2, A
+        ADD     *(V_K2), A
         STL     A, *(NB_D + 2)
         ST      #0, *AR5
         LD      *(SB_PM + 0), A
@@ -2050,14 +2473,14 @@ nbv0_15:
         ADD     B, A
         STL     A, *(NB_D)
         NEG     A
-        ADD     #2, A
+        ADD     *(V_K2), A
         STL     A, *(NB_D + 3)
-        LD      #1, A
+        LD      *(V_K1), A
         SUB     B, A
         ADD     *(V_XR), A
         STL     A, *(NB_D + 1)
         NEG     A
-        ADD     #2, A
+        ADD     *(V_K2), A
         STL     A, *(NB_D + 2)
         ST      #0, *AR5
         LD      *(SB_NPM + 0), A
@@ -2227,6 +2650,8 @@ nbv1_15:
         ST      #1, *(V_MODE)
         ST      #16, *(V_NST)
         CALL    sbv_remontee
+        LD      *(V_DDEC), A
+        BC      data_dl, ANEQ
         LD      *(V_PAROLE), A
         BC      parole_dl, ANEQ
         LD      *(V_NB_TACHE), A        ; TCH/F stolen by the FACCH: bad frame to the loudspeaker
@@ -2267,7 +2692,7 @@ nb_fs:
         ST      #8040h, *(V_CRC)        ; B_FIRE1: error
         LD      *(V_NB_TACHE), A
         SUB     #TCHT_DSP_TASK, A
-        BC      dma_fin, AEQ            ; TCH/F: not a FACCH (speech, or nothing): a_fd untouched
+        BC      nb_fin_fac, AEQ         ; TCH/F: not a FACCH (speech, or nothing): a_fd untouched
 nb_fire_ok:
         STM     #SB_SEG + 184, AR2      ; the 24th byte does not exist
         RPTZ    A, #7
@@ -2295,7 +2720,7 @@ nb_wb:
         STL     B, *AR4+
         MAR     *+AR2(32)
         BANZ    nb_w, *AR3-
-        B       dma_fin
+        B       nb_fin_fac
 
 ; derot: AR2 window (I, Q), AR3 output, AR4 number of samples - 1.
 derot:
@@ -3197,6 +3622,11 @@ tab_tsc:
         .word   0FFFFh,0FFFFh,1,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,1,1,0FFFFh,1,1,0FFFFh
         .word   0FFFFh,0FFFFh,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,0FFFFh,1,1
         .word   0FFFFh,0FFFFh,0FFFFh,1,1,1,0FFFFh,1,1,0FFFFh,1,0FFFFh,0FFFFh,0FFFFh,1,0FFFFh
+; masks of the packed uplink data ring: 1 << n, then the complements
+tab_masque:
+        .word   1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384,32768
+        .word   0FFFEh,0FFFDh,0FFFBh,0FFF7h,0FFEFh,0FFDFh,0FFBFh,0FF7Fh
+        .word   0FEFFh,0FDFFh,0FBFFh,0F7FFh,0EFFFh,0DFFFh,0BFFFh,07FFFh
 ; convolutional encoder outputs for v = (state << 1) | bit: c(2k), then c(2k+1)
 tab_conv:
         .word   0,1,0,1,0,1,0,1,1,0,1,0,1,0,1,0
