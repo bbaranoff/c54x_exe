@@ -58,6 +58,7 @@ V_BURST         .set    2007h
 R_PAGE0         .set    0828h           ; DSP -> MCU pages
 R_PAGE1         .set    083Ch
 DB_TASK_MD      .set    4
+DB_DEBUG        .set    6               ; d_debug, in the W page and in the R page
 R_A_PM          .set    12
 CHECKSUM_DSP_TASK .set  33
 V_RPAGE         .set    2009h
@@ -257,6 +258,25 @@ it_trame:
         ST      #W_PAGE1, *(V_PAGE)
         ST      #R_PAGE1, *(V_RPAGE)
 page0:
+        ; Given back in the R page of the same index, as TI's ROM does:
+        ; - d_task_md (word 4): the measurements asked for. TI's L1 asks 8 per frame when it scans
+        ;   the band; the emulator fills the powers beyond a_pm[2] only if this word says so.
+        ; - d_debug (word 6): the ARM's frame stamp, compared with its own count
+        ;   (l1_check_com_mismatch).
+        ; 100 powers at zero or 100 stamps that differ, and TI's L1 declares the DSP lost and
+        ; resets it (L1 recovery).
+        LD      *(V_PAGE), A
+        ADD     #DB_TASK_MD, A
+        STLM    A, AR2
+        LD      *(V_RPAGE), A
+        ADD     #DB_TASK_MD, A
+        STLM    A, AR3
+        NOP
+        NOP
+        MVDD    *AR2, *AR3
+        MAR     *+AR2(DB_DEBUG - DB_TASK_MD)
+        MAR     *+AR3(DB_DEBUG - DB_TASK_MD)
+        MVDD    *AR2, *AR3
         CALL    a5_prog
         ; FB search in progress: stop after FB_TRAMES frames
         LD      *(V_FB), A

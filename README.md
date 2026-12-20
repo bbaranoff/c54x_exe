@@ -28,12 +28,19 @@ its outputs.
 - **Data calls (CSD):** TCH/F9.6 (GSM 05.03 3.3), both ways, with the FACCH/F stealing its bits:
   the 240-bit blocks of a_du_1 / a_dd_0. `dsp_tester` checks it against `gsm0503_tch_fr96_encode`
   (`tx-tch-f96`, `tx-f96-facch`, `rx-tch-f96`, `rx-f96-a5`). 4.8 and 2.4 are not there.
-- **TI's firmware (Magnetite) on the free ROM: not yet.** The loader takes its start sequence (the
-  patch blocks it downloads for TI's ROM are acknowledged and not copied, the start is always the
-  ROM's own), and `c54x_exe` no longer jumps to TI's loader (`0xb410`) when the ROM is not TI's: the
-  DSP starts and idles instead of derailing at its first frame. But the firmware then resets the
-  DSP about every 174 frames, for ever (« Searching »): it waits for something this ROM does not
-  give. Not diagnosed. A Magnetite runs on TI's ROM.
+- **TI's firmware (Magnetite) on the free ROM: registers and calls (20 Dec 2026).** Three things
+  were missing. The loader takes TI's start sequence (the patch blocks the firmware downloads for
+  TI's ROM are acknowledged and not copied, the start is always the ROM's own), and `c54x_exe` no
+  longer jumps to TI's loader (`0xb410`) when the ROM is not TI's. And at each frame the ROM gives
+  back, in the R page, two words of the W page as TI's does: `d_debug`, the frame stamp TI's L1
+  compares with its own count, and `d_task_md`, without which the emulator did not fill the
+  powers beyond `a_pm[2]` while the L1 asks 8 per frame to scan the band. 100 stamps that differ
+  or 100 powers at zero and the L1 declares the DSP lost and resets it (« L1 recovery »): that was
+  the reset every 174 frames, for ever, on « Searching ». Checked on the bench in A5/1: location
+  update, a call to an Asterisk echo (52 s), released by the phone, back to idle on the cell. One
+  recovery round (two resets) still follows the end of a call; the phone finds the cell again.
+  The bench keeps TI's ROM for a Magnetite by default (`DSPCON_ROM_TI`): to try this one,
+  `DSPCON_ROM_TI=/opt/GSM/c54x_exe/rom-libre/images`.
 - **The interface contract:** port values, output layout and timing conventions, which the ARM
   firmware depends on. It was observed by tracing the inputs and outputs of the TI ROM in the
   emulator (`rom-libre/CONTRAT-RX.md`), and the API layout comes from OsmocomBB's `dsp_api.h`.
@@ -72,6 +79,8 @@ differ here:
     uses (the Magnetite runs with the vocoder off and no voice port).
   - Tools: `[deraille]` and `[ctrl-tch]` in the DSP log; `CALYPSO_C54X_ESPION`, `CALYPSO_C54X_ESPION_MEM` and
     `CALYPSO_C54X_GUET` (qosmo, `c54x_exec.c`) print registers, data words and who changes a data word.
+    `CALYPSO_PONT_PAGES=<n>` (`montant.c`) prints, for the n first frames where the ARM posts a page, what it
+    asks (tasks, `d_debug`, AFC) and what the two R pages hold (`d_task_md`, `d_debug`, `a_serv_demod`, `a_pm`).
 - Magnetite: a short noise in the speaker at the very start of a call; not
   diagnosed.
 

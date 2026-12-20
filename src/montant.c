@@ -1253,9 +1253,30 @@ static void vocodeur_off(uint16_t *api_ram, uint32_t fn)
 
 /* Just before the frame interrupt reaches the DSP: what the ROM must not read in the page it is
  * about to take (the firmware fills the other one meanwhile). */
+/* CALYPSO_PONT_PAGES=<n>: the pages as the DSP finds them, for the first n frames (and again after
+ * a frame number that goes back): what the ARM posted (W page named by d_dsp_page) and what the R
+ * pages hold. Words: 0800h W0, 0814h W1, 0828h R0, 083Ch R1, 08D4h d_dsp_page. */
+static void pages_dire(const uint16_t *a, uint32_t fn)
+{
+    static long n = -1; static long dits; static uint32_t fn_av;
+    if (n < 0) { const char *e = calypso_getenv("CALYPSO_PONT_PAGES"); n = (e && *e) ? atol(e) : 0; }
+    if (!n) return;
+    if (fn < fn_av) dits = 0;
+    fn_av = fn;
+    unsigned pg = a[0xd4], p = pg & 1;
+    if (dits >= n || !(pg & 2)) return;      /* only the frames where the ARM posted a page (B_GSM_TASK) */
+    dits++;
+    const uint16_t *w = &a[p ? 0x14 : 0], *r0 = &a[0x28], *r1 = &a[0x3c];
+    printf("  [pages] fn=%u pg=%04x W%u d=%x bd=%x u=%x md=%x dbg=%04x ra=%x afc=%04x | R0 d=%x md=%x dbg=%04x demod=%04x,%04x,%04x,%04x pm=%x,%x | R1 d=%x md=%x dbg=%04x demod=%04x,%04x,%04x,%04x pm=%x,%x\n",
+           fn, pg, p, w[0], w[1], w[2], w[4], w[6], w[7], w[15],
+           r0[0], r0[4], r0[6], r0[8], r0[9], r0[10], r0[11], r0[12], r0[13],
+           r1[0], r1[4], r1[6], r1[8], r1[9], r1[10], r1[11], r1[12], r1[13]);
+}
+
 void montant_avant_trame(uint16_t *api_ram, uint32_t fn)
 {
     vocodeur_off(api_ram, fn);
+    pages_dire(api_ram, fn);
 }
 
 void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
