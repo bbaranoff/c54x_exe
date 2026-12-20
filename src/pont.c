@@ -1203,7 +1203,15 @@ static void servir(int fd, C54xState *dsp, uint16_t *api_ram, long insns, bool v
             const bool boot_ti = api_ram[0xff80 - 0xe000] == 0xF073 && api_ram[0xff81 - 0xe000] == 0xFE00;
             if (boot_ti) memcpy(api_avant, api_ram, sizeof api_avant);
             c54x_reset(dsp);
-            if (boot_ti) {
+            /* TI's loader is at 0xb410 of TI's ROM only (orm #0x28,*(0x1d)). Another ROM (the free
+             * one) starts by its own reset vector and has its own loader, which takes the download
+             * sequence of TI's firmware: the API is given back, nothing else. */
+            const bool chargeur_ti = dsp->prog[0xb410] == 0x69f8 && dsp->prog[0xb411] == 0x001d && dsp->prog[0xb412] == 0x0028;
+            if (boot_ti && !chargeur_ti) {
+                memcpy(api_ram, api_avant, sizeof api_avant);
+                for (int i = 0; i < 0x2000; i++) dsp->data[0x0800 + i] = api_avant[i];
+                printf("pont : TI bootCode in the API, but no TI loader at 0xb410 (another ROM): reset vector of this ROM\n");
+            } else if (boot_ti) {
                 /* Executing the bootCode itself (program window 0xE000) crashes the DSP (SP-CORRUPT
                  * at PC 0: C035 memory modes not emulated). */
                 memcpy(api_ram, api_avant, sizeof api_avant);

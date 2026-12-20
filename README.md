@@ -28,6 +28,12 @@ its outputs.
 - **Data calls (CSD):** TCH/F9.6 (GSM 05.03 3.3), both ways, with the FACCH/F stealing its bits:
   the 240-bit blocks of a_du_1 / a_dd_0. `dsp_tester` checks it against `gsm0503_tch_fr96_encode`
   (`tx-tch-f96`, `tx-f96-facch`, `rx-tch-f96`, `rx-f96-a5`). 4.8 and 2.4 are not there.
+- **TI's firmware (Magnetite) on the free ROM: not yet.** The loader takes its start sequence (the
+  patch blocks it downloads for TI's ROM are acknowledged and not copied, the start is always the
+  ROM's own), and `c54x_exe` no longer jumps to TI's loader (`0xb410`) when the ROM is not TI's: the
+  DSP starts and idles instead of derailing at its first frame. But the firmware then resets the
+  DSP about every 174 frames, for ever (« Searching »): it waits for something this ROM does not
+  give. Not diagnosed. A Magnetite runs on TI's ROM.
 - **The interface contract:** port values, output layout and timing conventions, which the ARM
   firmware depends on. It was observed by tracing the inputs and outputs of the TI ROM in the
   emulator (`rom-libre/CONTRAT-RX.md`), and the API layout comes from OsmocomBB's `dsp_api.h`.
@@ -57,6 +63,10 @@ differ here:
   host) but did it on one API page and after the DSP had read it, so the ROM saw the bit come and go. It is now
   cleared on both pages and again just before the frame interrupt. The real phone never flips the bit, hence no
   derail there. `dsp_tester tx-voc` with `DSP_TESTER_VOC=2` (the bit one frame in two) reproduces it on TI's ROM.
+- Magnetite as another phone of the bench (`interface instance N`), under A5: its ASSIGNMENT COMMAND is
+  ciphered for the bridge, which codes its TCH. `montant.c` reads it deciphered (`a_cd`) and writes the
+  timeslot to `/dev/shm/calypso_tch_firmware` when the firmware posts its first TCH task (seq, tn, tsc;
+  tn 0 when it leaves the TCH). Checked on 20 Dec 2026: a call to an Asterisk echo, 84 s, released by the phone.
   - Still open: `tx-voc` with `DSP_TESTER_VOC_MIC=1` (vocoder on all the time, samples on the voice port) derails
     early (around instruction 4.7 M) on TI's ROM (`DSP executing 0x0000 at pc=237f`); not diagnosed, and not a path the bench
     uses (the Magnetite runs with the vocoder off and no voice port).

@@ -9,14 +9,16 @@
 ;
 ; Contract, from osmocom-bb calypso/dsp.c and dsp_api.h (API RAM seen by the DSP at 0800h):
 ;   loader: BL_STATUS = API 07FFh (0FFFh), BL_ADDR_LO = API 07FEh (0FFEh);
-;              the DSP sets BL_STATUS_IDLE (1), the ARM writes BL_CMD_COPY_BLOCK (2) with
-;              the start address (DSP_START = 7000h, size 0): we jump there.
+;              BL_SIZE = API 07FDh (0FFDh); the DSP sets BL_STATUS_IDLE (1), the ARM writes
+;              BL_CMD_COPY_BLOCK (2) with size 0 to start the DSP: we jump to debut (7000h).
+;              BL_CMD_COPY_MODE (4) and the blocks with a size are acknowledged and ignored.
 ;   NDB at API 00D4h (08D4h): d_dsp_page +0, d_error_status +1, d_version_number1/2 +6/+7.
 ;   TPU frame IT: INT8, vector 28 (IPTR*80h + 70h), bit 12 of IMR/IFR.
 
         .mmregs
 API_BL_STATUS   .set    0FFFh
 API_BL_ADDR_LO  .set    0FFEh
+API_BL_SIZE     .set    0FFDh
 NDB             .set    08D4h
 NDB_DSP_PAGE    .set    NDB + 0
 NDB_ERROR       .set    NDB + 1
@@ -3639,14 +3641,18 @@ fin_code:
 chargeur:
         SSBX    INTM
         STM     #1100h, SP
+pret:
         ST      #1, *(API_BL_STATUS)    ; BL_STATUS_IDLE
 attente:
         LD      *(API_BL_STATUS), A
-        SUB     #2, A                   ; BL_CMD_COPY_BLOCK ?
+        SUB     #4, A                   ; BL_CMD_COPY_MODE: no mode to keep, acknowledged
+        BC      pret, AEQ
+        ADD     #2, A                   ; BL_CMD_COPY_BLOCK ?
         BC      attente, ANEQ
-        LD      *(API_BL_ADDR_LO), A
-        AND     #0FFFFh, A
-        BACC    A
+        LD      *(API_BL_SIZE), A       ; a block to copy: TI's firmware downloads a patch of TI's ROM
+        BC      pret, ANEQ              ; before it starts the DSP. Not code for this ROM: acknowledged, not copied
+        B       debut                   ; size 0: the start. Always ours, whatever address is given (TI's
+                                        ; firmware names the entry of its patch, OsmocomBB names 7000h)
 
         .sect   ".vect"                 ; FF80h: 32 vectors of 4 words (IPTR = 1FFh at reset)
         B       chargeur                ; 0: RESET
