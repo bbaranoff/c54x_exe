@@ -11,16 +11,22 @@ from .outils import assembler
 from .vif import Erreur
 
 CODE, DRAPEAU, TAMPON, A_CD = 0xd800, 0x6fa0, 0x6fa1, 0x09d2
-CCCH, BCCH = 1, 2
+CCCH, BCCH, SACCH = 1, 2, 3
 MOTS = 15           # status, -, corrected bits, then 23 bytes (low byte first)
+TCHT, TCHA = 13, 14 # DSP tasks: TCH/F bursts (speech, FACCH), SACCH of a TCH
 
 
-def programme(retour):
-    """[(label, instruction)]; the L3 type (low byte of a_cd[4]) tells the BCCH: 18..1f, system information."""
+def programme(retour, tache):
+    """[(label, instruction)]. SACCH: the block of the TCHA task. BCCH or CCCH: outside a TCH, told apart by
+    the L3 type, low byte of a_cd[4] (18..1f: system information)."""
     return [("", "LD *(%#x), A" % DRAPEAU), ("", "BC {fin}, AEQ"),
+            ("", "SUB #%d, A" % SACCH), ("", "BC {sacch}, AEQ"),
+            ("", "LD *(%#x), A" % tache), ("", "SUB #%d, A" % TCHT), ("", "BC {fin}, AEQ"),
+            ("", "SUB #%d, A" % (TCHA - TCHT)), ("", "BC {fin}, AEQ"),
             ("", "LD *(%#x), A" % (A_CD + 4)), ("", "AND #0xf8, A"), ("", "SUB #0x18, A"), ("", "BC {bcch}, AEQ"),
             ("", "LD *(%#x), A" % DRAPEAU), ("", "SUB #%d, A" % CCCH), ("", "BC {fin}, ANEQ"), ("", "B {copie}"),
-            ("bcch", "LD *(%#x), A" % DRAPEAU), ("", "SUB #%d, A" % BCCH), ("", "BC {fin}, ANEQ"),
+            ("bcch", "LD *(%#x), A" % DRAPEAU), ("", "SUB #%d, A" % BCCH), ("", "BC {fin}, ANEQ"), ("", "B {copie}"),
+            ("sacch", "LD *(%#x), A" % tache), ("", "SUB #%d, A" % TCHA), ("", "BC {fin}, ANEQ"),
             ("copie", "STM #%#x, AR2" % TAMPON), ("", "STM #%#x, AR4" % A_CD), ("", "STM #%d, AR3" % (MOTS - 1)),
             ("mot", "LD *AR2+, A"), ("", "STL A, *AR4+"), ("", "BANZ {mot}, *AR3-"),
             ("", "ST #0, *(%#x)" % DRAPEAU),
@@ -42,10 +48,15 @@ class Greffe:
         self.dsp = dsp
         try:
             debut, self.retour = sym.par_nom["nb_a_cd"], sym.par_nom["nb_fin_fac"]
+            sym.par_nom["nb_fire_ok"]
         except KeyError:
             raise Erreur("this needs the free ROM and its symbols (osmo-all --rom-free)")
         m = dsp.prog(debut, 64)
-        code = assembler_a(programme(self.retour), CODE)
+        # the variable of the task: LD *(V_NB_TACHE), A; SUB #TCHT, A, just before nb_fire_ok
+        t = dsp.prog(sym.par_nom["nb_fire_ok"] - 6, 4)
+        if t[0] != 0x10f8 or t[2:] != [0xf010, TCHT]:
+            raise Erreur("nb_fire_ok is not as expected: another version of the free ROM")
+        code = assembler_a(programme(self.retour, t[1]), CODE)
         k = [i for i in range(63) if m[i] == 0xf073 and m[i + 1] in (self.retour, CODE)]
         if not k:
             raise Erreur("the branch to nb_fin_fac is not where it is expected: another version of the free ROM")
@@ -71,7 +82,7 @@ class Greffe:
         while self.dsp.data(DRAPEAU)[0]:
             if time.time() > fin:
                 self.dsp.ecrire_mots("D", DRAPEAU, [0])
-                raise Erreur("no %s block went by in %g s: is the mobile camped and idle?" % ({1: "CCCH", 2: "BCCH"}[canal], attente))
+                raise Erreur("no %s block went by in %g s: has the state of the mobile changed?" % ({CCCH: "CCCH", BCCH: "BCCH", SACCH: "SACCH"}[canal], attente))
             time.sleep(0.002)
 
     def recopier(self, type3, attente=6.0):
@@ -83,6 +94,17 @@ class Greffe:
                 return [b for x in m[3:] for b in (x & 0xff, x >> 8)][:23]
             time.sleep(0.003)
         raise Erreur("no block of type %02x in %g s: is the mobile camped and idle?" % (type3, attente))
+
+    def sacch(self, attente=4.0):
+        """The two bytes in front of a SACCH block of the network: power and timing advance, to be kept."""
+        fin = time.time() + attente
+        while time.time() < fin:
+            m = self.dsp.data(A_CD, MOTS)
+            o = [b for x in m[3:] for b in (x & 0xff, x >> 8)]
+            if o[3] == 0x03 and o[5] == 0x06 and o[6] in (0x05, 0x06, 0x1d, 0x1e) and m == self.dsp.data(A_CD, MOTS):
+                return bytes(o[:2])
+            time.sleep(0.003)
+        raise Erreur("no SI5/SI6 on the SACCH in %g s: is there a call on a TCH/F?" % attente)
 
     def retirer(self):
         if not self.dsp.vivant():

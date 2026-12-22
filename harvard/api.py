@@ -67,3 +67,8 @@ def decoder(nom, v):
     if nom in ("d_afc", "a_serv_demod[TOA]", "a_serv_demod[ANGLE]"):
         return "%d" % signe(v)
     return ""
+
+
+def adresse(nom):
+    """The first address of a word of the API RAM."""
+    return min(a for a, n in table().items() if n == nom)

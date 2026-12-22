@@ -165,6 +165,9 @@ bench runs as root, so the shell restarts itself under `sudo`.
 ./demo.sh --lecture                  # the demo that only reads
 ./harvard.sh rainbow 5               # the DSP forces the steps of the mobile: a rainbow in its log
 ./harvard.sh rainbow 5 c0ffee40c3   # the same, the absurd blocks filled with another signature
+./harvard.sh rainbow random 40       # 40 orders drawn at random, idle or during a call
+./harvard.sh rainbow call random 40  # calls 600 first if there is no call: fake SMS, calls, USSD from 1337...
+./harvard.sh rainbow list            # all the orders
 ./demo.sh --asciinema demo.cast      # everything (call, pause, forged LAC), recorded
 ```
 

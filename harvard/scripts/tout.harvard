@@ -42,4 +42,6 @@ sleep 3
 mobile
 echo 11. The DSP forces the steps of the phone, in the order of the rainbow
 try rainbow 3
+echo 12. The same during a call, at random: fake SMS, fake calls, fake USSD
+try rainbow call random 12
 echo The end. help: all the commands

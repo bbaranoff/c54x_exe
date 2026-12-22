@@ -1,0 +1,4 @@
+# CHANGES THE LIVE BENCH: during a call to 600, orders of the DSP at random: fake SMS, calls, USSD... (default 30)
+rainbow call random ${1:-30} ${2:-40c3deadbeef}
+verify
+mobile

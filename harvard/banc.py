@@ -57,14 +57,18 @@ class Vty:
 
     def __init__(self, qui):
         self.s = socket.create_connection(("127.0.0.1", VTY[qui]), timeout=2)
+        self.avis = []
         _lire(self.s, INVITE, 2)
         self("enable")
 
     def __call__(self, commande):
         self.s.sendall(commande.encode() + b"\r\n")
         t = _net(_lire(self.s, INVITE, 3))
-        if "% " in t:
-            raise Erreur("VTY: %s: %s" % (commande, t.split("% ", 1)[1].split("\n")[0]))
+        m = re.search(r"% (Unknown command|Ambiguous command|Command incomplete|Invalid|There is no matched).*", t)
+        if m:
+            raise Erreur("VTY: %s: %s" % (commande, m.group(0)[2:].strip()))
+        # what the mobile says to its user, whenever it wants: % Service response: ...
+        self.avis += [x[2:].strip() for x in t.split("\n") if x.startswith("% ") and not x.startswith("% (MS")]
         return t
 
     def fermer(self):
@@ -77,6 +81,13 @@ def demarrage(nom):
     if not p:
         raise Erreur("%s does not run" % nom)
     return p + " " + open("/proc/%s/stat" % p).read().rsplit(")", 1)[1].split()[19]
+
+
+def ecran(nom):
+    """The terminal of a window of osmo-all (dspcon, qosmocon, mobile...), None without it."""
+    p = subprocess.run(["tmux", "list-panes", "-t", SESSION + ":" + nom, "-F", "#{pane_tty}"],
+                       capture_output=True, text=True).stdout.split()
+    return p[0] if p else None
 
 
 def lacs():
