@@ -35,3 +35,4 @@ tests/vecteurs/cycles.csv
 rom-libre/images/
 /qemu.log
 /rx-bruit.csv
+*.cast

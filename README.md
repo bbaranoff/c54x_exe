@@ -149,18 +149,30 @@ make                      # QOSMO=/path/to/qosmo make
 uses `curl`, `xz` and the host C toolchain to fetch, verify and build the
 pinned binutils release. Run `make tic54x-tools` to build just those tools.
 
+### harvard.sh: a shell on the running DSP
+
+With the bench of `osmo-all` running, `./harvard.sh` opens a shell on its live
+`c54x_exe --arm`, organised like pySim-shell. It reads the registers and both
+memories in the process itself (`/proc/<pid>/mem`), without stopping it. The
+bench runs as root, so the shell restarts itself under `sudo`.
+
 ```bash
-./harvard.sh asm 'LD #0x1234, A'
-./harvard.sh dis f020 1234
+./harvard.sh                         # interactive: help, TAB, history, colours
+./harvard.sh dsp                     # one command
+./harvard.sh -e 'select P it_trame' -e 'disasm'
+./harvard.sh --script trame          # a script of harvard/scripts/
+./harvard.sh asm 'LD #0x1234, A'     # the offline side needs no DSP
+./demo.sh --lecture                  # the demo that only reads
+./demo.sh --asciinema demo.cast      # everything (call, pause, forged LAC), recorded
 ```
 
-On an existing DSP run, `./harvard.sh lac 777` temporarily sets the emulator's
-SI3 LAC through its existing host debugger setting. It waits up to
-`DEMO_LAC_TIMEOUT` seconds (20 by default) for a new SI3 decode in `mobile.log`
-and restores the previous setting. `./harvard.sh demo` keeps the ARM, LAC and
-DSP stop/go stages. Use Harvard under the bench account, with `gdb` installed
-and `RUNDIR_OMBRE` pointing at the run directory (default `/tmp/c54x-pont`).
-This uses the running `c54x_exe` with debug symbols and the original Layer1.
+`help` lists the commands by category; those of *Live DSP: control*, `update`,
+`patch`, `api_write` and `ombre` change the running bench. The code: `harvard/vif.py`
+(the live process), `harvard/shell.py` (registry, help, scripts),
+`harvard/commandes/` (one module per command set: a function with
+`@commande(name, category, usage)`), `harvard/scripts/*.harvard` (one command per
+line, `$1`, `${1:-default}`) and `harvard/coquille.sh` (the offline steps).
+It needs `gdb`, python3 and a `c54x_exe` built with debug symbols.
 
 The ROM images (`rom/calypso_dsp.*.bin`) are dumps of the TI mask ROM at their
 silicon addresses (`src/main.c`, `ROMS[]`).

@@ -1,0 +1,11 @@
+# The tour: map, registers, code, tasks, profile (reads only)
+echo The two memories of the C54x
+tree
+echo The DSP now
+dsp
+echo Its rhythm
+stats
+echo Where it spends its instructions
+prof 2
+echo What the ARM asks for
+hist 2

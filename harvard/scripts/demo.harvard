@@ -1,0 +1,6 @@
+# CHANGES THE LIVE BENCH: forged LAC (default 777), then a pause of the DSP
+echo The DSP lies about the location area
+lac ${1:-777}
+echo The DSP stops, the phone with it
+pause
+stats

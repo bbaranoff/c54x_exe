@@ -1,0 +1,43 @@
+# THE WHOLE DEMO, CHANGES THE LIVE BENCH: tour, call to 600, writes, pause, forged LAC, gdb of the ARM
+echo 1. A running DSP: which one, its memory map
+source
+tree
+echo 2. Its registers, its code, its interrupts
+dsp
+disasm it_trame 24
+stack 6
+echo 3. The code it runs is the one of the image, in real time
+verify
+stats
+echo 4. The mailbox shared with the ARM
+api W0 17
+hist 2
+echo 5. What moves in one second
+snap demo
+sleep 1
+diff demo
+echo 6. The phone calls 600: the DSP changes work
+mobile
+prof 2
+call 600
+sleep 7
+tasks
+hist 2
+prof 3
+stats
+echo 7. The DSP stops in the middle of the call, and goes on
+pause 1.5
+stats
+hangup
+sleep 2
+echo 8. One instruction at a time, offline, from the live registers
+copie
+pas "LD #0x1234, A"
+pas "ADD #1, A"
+echo 9. The ARM on the other side, in its gdb
+try gdb fn
+echo 10. The DSP lies about the location area
+try lac 777
+sleep 3
+mobile
+echo The end. help: all the commands

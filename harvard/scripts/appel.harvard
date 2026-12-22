@@ -1,0 +1,7 @@
+# The phone calls (default 600), the DSP is watched during the call, then it hangs up
+call ${1:-600}
+sleep 6
+tasks
+hist 2
+prof 2
+hangup

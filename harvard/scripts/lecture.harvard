@@ -1,0 +1,6 @@
+# The same demo without anything that touches the bench (reads only)
+run_script visite
+run_script sante
+run_script trame
+run_script pages
+run_script bouge

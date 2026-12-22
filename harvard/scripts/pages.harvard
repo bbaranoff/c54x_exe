@@ -1,0 +1,5 @@
+# The mailbox: the four pages between the ARM and the DSP (reads only)
+api W0
+api W1
+api R0
+api R1

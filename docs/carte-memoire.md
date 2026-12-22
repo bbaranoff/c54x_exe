@@ -2,7 +2,7 @@
 
 Section 2 is generated (DWARF of the layer1 ELF + replay measurement); the
 other sections are written from measurement and the cited sources.
-`harvard.sh` reads the section 2 table (`CARTE=`).
+`harvard.sh` (harvard/api.py) reads the section 2 table (`CARTE=`).
 
 ## How this file is produced
 

@@ -1,0 +1,4 @@
+# Is the bench healthy? ROM intact, real-time rhythm, phone in service (reads only)
+verify
+stats 2
+mobile

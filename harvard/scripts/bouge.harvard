@@ -1,0 +1,4 @@
+# What moves in the memories during N seconds (default 1; reads only)
+snap bouge
+sleep ${1:-1}
+diff bouge
