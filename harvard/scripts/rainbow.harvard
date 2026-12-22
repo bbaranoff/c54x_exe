@@ -1,0 +1,4 @@
+# CHANGES THE LIVE BENCH: a rainbow in the log of the mobile, its steps forced by the DSP (default 5 times)
+rainbow ${1:-5} ${2:-40c3deadbeef}
+verify
+mobile

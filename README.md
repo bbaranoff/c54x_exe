@@ -163,6 +163,8 @@ bench runs as root, so the shell restarts itself under `sudo`.
 ./harvard.sh --script trame          # a script of harvard/scripts/
 ./harvard.sh asm 'LD #0x1234, A'     # the offline side needs no DSP
 ./demo.sh --lecture                  # the demo that only reads
+./harvard.sh rainbow 5               # the DSP forces the steps of the mobile: a rainbow in its log
+./harvard.sh rainbow 5 c0ffee40c3   # the same, the absurd blocks filled with another signature
 ./demo.sh --asciinema demo.cast      # everything (call, pause, forged LAC), recorded
 ```
 

@@ -40,4 +40,6 @@ echo 10. The DSP lies about the location area
 try lac 777
 sleep 3
 mobile
+echo 11. The DSP forces the steps of the phone, in the order of the rainbow
+try rainbow 3
 echo The end. help: all the commands

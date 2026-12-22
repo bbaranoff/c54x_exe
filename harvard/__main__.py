@@ -1,5 +1,6 @@
 import argparse
 import os
+import signal
 import sys
 
 from .shell import Shell
@@ -27,6 +28,9 @@ def main():
             os.execvp("sudo", ["sudo", "env"] + env + [sys.executable, "-m", "harvard"] + sys.argv[1:])
         except FileNotFoundError:
             sys.exit("harvard: root is needed, and sudo is missing (--no-root: without)")
+    # killed or terminal closed: the same way out as Ctrl-C, so that what a command changed is put back
+    for x in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(x, signal.default_int_handler)
     sh = Shell(a.pid)
     ok = True
     for l in a.execute_command:
@@ -48,3 +52,5 @@ try:
     main()
 except BrokenPipeError:
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+except KeyboardInterrupt:
+    sys.exit(130)

@@ -11,6 +11,7 @@ from .vif import Erreur
 LOGS = os.environ.get("OSMO_ALL_LOGS", "/tmp/osmo-all")
 SESSION = os.environ.get("OSMO_ALL_SESSION", "osmo-all")
 VTY = {"mobile": 4247, "bsc": 4242, "bts": 4241, "msc": 4254, "hlr": 4258, "mgw": 4243, "stp": 4239}
+INVITE = rb"[\w()-]+[>#] ?$"
 GDB = int(os.environ.get("GDB_TELNET", "44444"))
 
 
@@ -41,15 +42,41 @@ def vty(qui, commande):
     except OSError as e:
         raise Erreur("VTY of %s (port %d): %s" % (qui, port, e.strerror or e))
     with s:
-        inv = rb"[\w()-]+[>#] ?$"
-        _lire(s, inv, 2)
+        _lire(s, INVITE, 2)
         s.sendall(b"enable\r\n")
-        _lire(s, inv, 2)
+        _lire(s, INVITE, 2)
         s.sendall(commande.encode() + b"\r\n")
-        t = _net(_lire(s, inv, 3))
+        t = _net(_lire(s, INVITE, 3))
     # the echo of the command first, the prompt last
     l = [x for x in t.split("\n")[1:] if not re.fullmatch(r"[\w()-]+[>#] ?", x)]
     return "\n".join(l).rstrip()
+
+
+class Vty:
+    """A VTY that stays open: v("command") waits for the prompt."""
+
+    def __init__(self, qui):
+        self.s = socket.create_connection(("127.0.0.1", VTY[qui]), timeout=2)
+        _lire(self.s, INVITE, 2)
+        self("enable")
+
+    def __call__(self, commande):
+        self.s.sendall(commande.encode() + b"\r\n")
+        t = _net(_lire(self.s, INVITE, 3))
+        if "% " in t:
+            raise Erreur("VTY: %s: %s" % (commande, t.split("% ", 1)[1].split("\n")[0]))
+        return t
+
+    def fermer(self):
+        self.s.close()
+
+
+def demarrage(nom):
+    """"<pid> <start time>" of a program of the bench: the same run, even if a pid is reused."""
+    p = subprocess.run(["pgrep", "-o", "-x", nom], capture_output=True, text=True).stdout.strip()
+    if not p:
+        raise Erreur("%s does not run" % nom)
+    return p + " " + open("/proc/%s/stat" % p).read().rsplit(")", 1)[1].split()[19]
 
 
 def lacs():
