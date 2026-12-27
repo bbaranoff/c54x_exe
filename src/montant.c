@@ -1311,6 +1311,10 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
     suivre_tache_tch(api_ram, pg, taches, fn);   /* the switch, by the firmware */
     sonde_dfn(api_ram, pg, taches, fn);
     if (taches) calypso_bsp_dfn_observe(fn, api_ram[(API_W_PAGE(pg) + WP_D_FN) / 2], api_ram[(API_W_PAGE(pg) + WP_D_TASK_D) / 2]);
+    if (taches) {   /* a_a5fn = words 12 and 13 of the W page (dsp_api.h) */
+        const uint16_t *w5 = &api_ram[API_W_PAGE(pg) / 2];
+        calypso_bsp_a5fn_observe(fn, w5[12], w5[13], w5[WP_D_TASK_D / 2]);
+    }
 
     /* d_ctrl_tch of BOTH W pages around a TCH start (the 14 first ticks of each TCH, and any tick
      * where one of them carries a sync bit): which page the firmware synchronises on, against
@@ -1436,6 +1440,24 @@ void montant_scruter(uint16_t *api_ram, uint32_t fn, unsigned page)
                 }
             }
             prec = etat;
+        } else {
+            /* IN IDLE (BCCH/CCCH): count the blocks, show the KO. An unchanged block (empty paging)
+             * is not counted twice. */
+            static uint8_t d_prec[4]; static uint16_t e_prec;
+            static unsigned long ok, ko;
+            uint16_t etat = api_ram[(API_NDB + NDB_A_CD) / 2];
+            const uint8_t *d = (const uint8_t *)api_ram + API_NDB + NDB_A_CD + 6;
+            if ((etat & B_BLUD) && (etat != e_prec || memcmp(d, d_prec, 4) != 0)) {
+                memcpy(d_prec, d, 4);
+                bool fire = (etat & 0x0040) != 0;
+                if (fire) ko++; else ok++;
+                uint32_t fb = 0;
+                calypso_bsp_fn_bts_du_tick(fn, &fb);
+                if ((fire && (ko <= 40 || ko % 50 == 0)) || (ok + ko) % 200 == 0)
+                    printf("  [a_cd-idle] tick=%u fn_bts=%u p51=%u %s L2=%02x %02x %02x %02x | ok=%lu ko=%lu\n",
+                           fn, fb, fb % 51u, fire ? "FIRE KO" : "ok", d[0], d[1], d[2], d[3], ok, ko);
+            }
+            e_prec = etat;
         }
     }
 
