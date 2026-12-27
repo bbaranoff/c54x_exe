@@ -155,14 +155,14 @@ def _entier(nom, bits):
 
 
 def _mcc(t):
-    if not (t.isascii() and t.isdigit() and len(t) == 3):
-        raise Erreur("a MCC has 3 digits: 208")
+    if not (t.isascii() and t.isdigit() and len(t) <= 3):
+        raise Erreur("a MCC has 3 digits at most: 208, 1 for 001")
     return int(t)
 
 
 def _mnc(t):
-    if not (t.isascii() and t.isdigit() and len(t) in (2, 3)):
-        raise Erreur("a MNC has 2 or 3 digits: 01, 410")
+    if not (t.isascii() and t.isdigit() and len(t) <= 3):
+        raise Erreur("a MNC has 3 digits at most: 410, 01, 1 for 01")
     return int(t) + (1000 if len(t) == 3 else 0)
 
 
@@ -192,14 +192,14 @@ def cell_id(sh, args):
 
 @commande("mcc", CAT, "[mcc] [seconds|keep] | off")
 def mcc(sh, args):
-    """Change the MCC, 3 digits (default 208), as lac does for the LAC. The mobile sees another country: it may
+    """Change the MCC (default 208; 1 is 001), as lac does for the LAC. The mobile sees another country: it may
     have to select this network, and it can lose the service for a while."""
     return _un(sh, args, "mcc", "MCC", "mcc", "208", _mcc)
 
 
 @commande("mnc", CAT, "[mnc] [seconds|keep] | off")
 def mnc(sh, args):
-    """Change the MNC, 2 or 3 digits (default 77), as lac does for the LAC. The mobile sees another operator: it may
+    """Change the MNC (default 77; 1 is 01, 001 has 3 digits), as lac does for the LAC. The mobile sees another operator: it may
     have to select this network, and it can lose the service for a while."""
     return _un(sh, args, "mnc", "MNC", "mnc", "77", _mnc)
 
@@ -207,7 +207,7 @@ def mnc(sh, args):
 @commande("cgi", CAT, "[mcc mnc lac cell_id | mcc-mnc-lac-cell_id] [seconds|keep] | off")
 def cgi(sh, args):
     """Change MCC, MNC, LAC and cell id at once, as lac does for the LAC: cgi 001 01 777 6001, cgi 001-01-777-6001
-    or CGI=001-01-777-6001. off: none of the four is forced any more. Alone: the cell of the mobile, the real one."""
+    or CGI=001-01-777-6001; zeros are added on the left: cgi 1 1 777 6001. off: none of the four is forced any more. Alone: the cell of the mobile, the real one."""
     if not args:
         d, x = sh.dsp, banc.cellule()
         print("  the mobile: %s%s" % ("-".join(x[0].values()) or "no cell", "" if x[1] else "  (not registered, or busy)"))
