@@ -46,6 +46,7 @@
 #include "cellule.h"
 #include "montant.h"
 #include "carte_tx.h"
+#include "lai_dl.h"
 #include "hw/arm/calypso/calypso_debug.h"
 
 extern uint32_t g_c54x_exe_fn;          /* main.c: value returned by calypso_trx_get_fn() */
@@ -164,30 +165,35 @@ static C54xState *dsp_global_tx;   /* the DSP, for the RACH dating outside the f
 static int g_omb = -1, g_omb_att;
 static uint8_t g_omb_l2[23];
 static unsigned long g_omb_blocs, g_omb_parfaits, g_omb_ok[4], g_omb_n[4];
+static int ombre_reglage(const char *nom, int max)
+{
+    const char *e = calypso_getenv(nom);
+    int v = (e && *e) ? atoi(e) : -1;
+    if (v < 0 || v > max) return -1;
+    printf("  [ombre-dl] %s=%d: forced\n", nom, v);
+    return v;
+}
 static void ombre_descendante(uint16_t *api_ram, uint32_t fn)
 {
-    static int lac = -2, sb = -2;
-    if (lac == -2) { const char *e = calypso_getenv("CALYPSO_SHADOW_LAC");
-                     lac = (e && *e) ? atoi(e) : -1;
-                     if (lac >= 0) printf("  [ombre-dl] LAC SI3 forced to %d (0x%04x)\n", lac, lac & 0xffff); }
+    /* -2: not read yet, -1: not forced. harvard finds these by name and writes them while the DSP runs */
+    static volatile int mcc = -2, mnc = -2, lac = -2, ci = -2;
+    static int sb = -2;
+    if (lac == -2) lac = ombre_reglage("CALYPSO_SHADOW_LAC", 0xffff);
+    if (ci == -2)  ci  = ombre_reglage("CALYPSO_SHADOW_CI", 0xffff);
+    if (mcc == -2) mcc = ombre_reglage("CALYPSO_SHADOW_MCC", 999);
+    if (mnc == -2) { const char *e = calypso_getenv("CALYPSO_SHADOW_MNC");       /* 01: 2 digits, 001: 3 digits */
+                     mnc = ombre_reglage("CALYPSO_SHADOW_MNC", 999);
+                     if (mnc >= 0 && strlen(e) > 2) mnc += 1000; }
     if (sb == -2)  { const char *e = calypso_getenv("CALYPSO_SHADOW_SB");
                      sb = (e && *e == '1') ? 1 : 0;
                      if (sb) printf("  [ombre-dl] SB a_sch forced to 40C3 2026 (CCC 2026; DESTRUCTIVE: sync loss)\n"); }
     if (!api_ram) return;
-    if (lac >= 0) {
-        /* LAI in SI3: L2 bytes 8-9 = LAC (big-endian). */
-        uint16_t *w = &api_ram[(API_NDB + NDB_A_CD) / 2];
-        if ((w[4] & 0xff) == 0x1b) {                       /* SI3 (L2 type = low byte of a_cd[4]) */
-            uint16_t cible = (uint16_t)(((lac & 0xff) << 8) | ((lac >> 8) & 0xff));
-            if (w[7] != cible) {
-                int av = ((w[7] & 0xff) << 8) | ((w[7] >> 8) & 0xff);
-                w[7] = cible;
-                static unsigned long n;
-                if (++n <= 5 || n % 200 == 0)
-                    printf("  [ombre-dl] fn=%u SI3 LAC %d -> %d (#%lu)\n", fn, av, lac & 0xffff, n);
-            }
-        }
-    }
+    LaiForce f = { mcc, mnc, lac, ci };
+    const char *nom = lai_dl_poser(&api_ram[(API_NDB + NDB_A_CD) / 2 + 3], &f);   /* SI3, SI4, SI6, LU ACCEPT */
+    static unsigned long n;
+    if (nom && (++n <= 5 || n % 200 == 0))
+        printf("  [ombre-dl] fn=%u %s: mcc %d mnc %d lac %d ci %d forced (-1: no; #%lu)\n",
+               fn, nom, f.mcc, f.mnc >= 1000 ? f.mnc - 1000 : f.mnc, f.lac, f.ci, n);
     if (sb) {
         for (unsigned base = 0x0037; ; base = 0x004b) {    /* a_sch[0] R0=0x0837, R1=0x084b; index = adr - 0x0800 */
             api_ram[base] = 0x40c3; api_ram[base + 1] = 0x2026;   /* CCC 2026, readable marker */

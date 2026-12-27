@@ -95,6 +95,14 @@ def lacs():
     return {int(m, 16) for m in re.findall(r"^\s*\d+[^|]*\|[^|]*\|[^|]*\|\s*0x([0-9a-fA-F]+)", vty("mobile", "show cell 1"), re.M)}
 
 
+def cellule():
+    """What the mobile believes (VTY, show ms): ({mcc, mnc, lac, ci} as text, or {} without a cell; registered and idle?)."""
+    t = vty("mobile", "show ms 1")
+    m = re.search(r"CGI=(\d+)-(\d+)-(\d+)-(\d+)", t)
+    return (dict(zip(("mcc", "mnc", "lac", "ci"), m.groups())) if m else {},
+            re.search(r"mobility management layer state: MM idle, normal service", t, re.I) is not None)
+
+
 def gdb(commande, attente=90):
     """One command in the gdb of the ARM (telnet console of osmo-all), then the ARM runs again."""
     try:

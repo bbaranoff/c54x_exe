@@ -84,6 +84,8 @@ class Dsp:
             cmds += ["-ex", 'printf "C %s %%ld\\n", (long)&((C54xState*)0)->%s' % (c, c)]
         cmds += ["-ex", 'printf "S fn %ld\\n", (long)&g_c54x_exe_fn',
                  "-ex", 'printf "S lac %ld\\n", (long)&\'pont.c\'::ombre_descendante::lac']
+        for c in ("mcc", "mnc", "ci"):                     # after 2026-12-27: absent from an older c54x_exe
+            cmds += ["-ex", 'printf "S %s %%ld\\n", (long)&\'pont.c\'::ombre_descendante::%s' % (c, c)]
         try:
             r = subprocess.run(["gdb", "-nx", "-q", "-batch"] + cmds + ["/proc/%d/exe" % self.pid],
                                capture_output=True, text=True).stdout
@@ -169,12 +171,21 @@ class Dsp:
                 raise Erreur("0000-001f are the registers of the core: not written here")
             self.ecrire(self.base + self.dec["data"] + 2 * a, struct.pack("<%dH" % len(mots), *mots))
 
-    # ---- SI3 LAC of the emulator (src/pont.c, ombre_descendante)
-    def lac(self, valeur=None):
-        adr = self._global("lac")
+    # ---- identity of the cell forced by the emulator (src/pont.c, ombre_descendante): mcc, mnc, lac, ci
+    def force(self, nom, valeur=None):
+        if nom not in self.sym:
+            raise Erreur("this c54x_exe is too old for that: install the new one and restart the bench")
+        adr = self._global(nom)
         if valeur is not None:
             self.ecrire(adr, struct.pack("<i", valeur))
         return struct.unpack("<i", self.lire(adr, 4))[0]
+
+    def coherent(self):
+        """The LAI is written in SI3, SI4, SI6 and LU ACCEPT (an older c54x_exe: in SI3 only, the mobile loops)."""
+        return "ci" in self.sym
+
+    def lac(self, valeur=None):
+        return self.force("lac", valeur)
 
     # ---- pause at a frame boundary (SIGUSR1 / SIGUSR2 of c54x_exe)
     def _attendre(self, etat, t):
