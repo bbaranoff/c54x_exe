@@ -52,24 +52,32 @@ def _attendre(test, secondes):
         time.sleep(0.5)
 
 
-def _identite(sh, args, champ, nom, defaut, lire, texte):
-    """lac, cell_id, mcc, mnc: one field of the identity of the cell. lire: text -> value written in the DSP;
-    texte: this value -> what the mobile displays (show ms)."""
+TEXTE = {"mcc": lambda v: "%03d" % v, "mnc": lambda v: "%03d" % (v - 1000) if v >= 1000 else "%02d" % v, "lac": str, "ci": str}
+
+
+def _dit(vals):
+    """{field: value in the DSP} -> what the mobile displays, joined as in a CGI; -1: off."""
+    if all(v < 0 for v in vals.values()):
+        return "off"
+    return "-".join("off" if v < 0 else TEXTE[k](v) for k, v in vals.items())
+
+
+def _identite(sh, nom, cmd, vals, duree=None):
+    """lac, cell_id, mcc, mnc, cgi: forces fields of the identity of the cell. vals: {field: value written in the DSP},
+    in the order of a CGI; all -1: off. duree: None (until the mobile is registered with them), seconds, or keep."""
     d = sh.dsp
-    dit = lambda v: "off" if v < 0 else texte(v)
+    avant = {k: d.force(k) for k in vals}
 
-    def vu(v):
-        return banc.cellule()[0].get(champ) == texte(v)
+    def ecrire(x):
+        for k, v in x.items():
+            d.force(k, v)
 
-    if args[:1] == ["off"]:
-        avant = d.force(champ)
+    if all(v < 0 for v in vals.values()):
         # not in the middle of a location update: the ACCEPT would no longer be the one of the cell
         _attendre(lambda: banc.cellule()[1], 20)
-        d.force(champ, -1)
-        print("  %s no longer forced (it was %s)" % (nom, dit(avant)))
-        return _retour(champ, texte(avant) if avant >= 0 else None)
-    v = lire(args[0] if args else defaut)
-    duree = args[1] if len(args) > 1 else None
+        ecrire(vals)
+        print("  %s no longer forced (it was %s)" % (nom, _dit(avant)))
+        return _retour(avant)
     if duree not in (None, "keep"):
         try:
             duree = float(duree)
@@ -77,14 +85,17 @@ def _identite(sh, args, champ, nom, defaut, lire, texte):
             raise Erreur("a number of seconds, or keep")
         if not 0 < duree < float("inf"):
             raise Erreur("a number of seconds above 0, or keep")
+
+    def vu(cgi):
+        return all(cgi.get(k) == TEXTE[k](v) for k, v in vals.items())
+
     if not d.coherent():
         print(c.rouge("  this c54x_exe writes SI3 only: the mobile will update its location in a loop.") + " Install the new one, restart the bench")
-    avant = d.force(champ)
-    if duree is None and vu(v):
-        raise Erreur("the mobile already has %s %s: another value" % (nom, texte(v)))
-    d.force(champ, v)
-    print("  %s forced to %s in the DSP (it was %s)" % (nom, c.jaune(texte(v)), dit(avant))
-          + (", until: %s off" % _commande(champ) if duree == "keep" else " for %g s" % duree if duree else ""))
+    if duree is None and vu(banc.cellule()[0]):
+        raise Erreur("the mobile already has %s %s: another value" % (nom, _dit(vals)))
+    ecrire(vals)
+    print("  %s forced to %s in the DSP (it was %s)" % (nom, c.jaune(_dit(vals)), _dit(avant))
+          + (", until: %s off" % cmd if duree == "keep" else " for %g s" % duree if duree else ""))
     if duree == "keep":
         return True
     ok = False
@@ -93,41 +104,39 @@ def _identite(sh, args, champ, nom, defaut, lire, texte):
         while time.time() < fin:
             if not ok:
                 cgi, repos = banc.cellule()
-                if cgi.get(champ) == texte(v) and repos:
+                if vu(cgi) and repos:
                     ok = True
-                    print(c.vert("  the mobile is registered with %s %s" % (nom, texte(v))) + "  (VTY of the mobile, show ms)")
+                    print(c.vert("  the mobile is registered with %s %s" % (nom, _dit(vals))) + "  (VTY of the mobile, show ms)")
             if ok and not duree:
                 break
             time.sleep(0.5)
         if not ok:
-            print(c.rouge("  the mobile did not register with %s %s" % (nom, texte(v))))
-            _attendre(lambda: banc.cellule()[1], 20)
-        elif duree:
+            print(c.rouge("  the mobile did not register with %s %s" % (nom, _dit(vals))))
+        if not ok or duree:
             _attendre(lambda: banc.cellule()[1], 20)
     finally:
-        if d.vivant() and d.force(champ) == v:
-            d.force(champ, avant)
+        if d.vivant() and all(d.force(k) == v for k, v in vals.items()):
+            ecrire(avant)
             print("  setting restored")
-    if avant < 0:
-        _retour(champ, texte(v))
+    _retour({k: v for k, v in vals.items() if avant[k] < 0})
     return ok
 
 
-def _commande(champ):
-    return "cell_id" if champ == "ci" else champ
-
-
-def _retour(champ, ancien):
-    """The mobile reads the BCCH again, sees the real cell and registers once; without it, say how to get out."""
-    if ancien is None:
+def _retour(anciens):
+    """The mobile reads the BCCH again, sees the real cell and registers once; without it, say how to get out.
+    anciens: the fields that are no longer forced, with the value they had."""
+    anciens = {k: v for k, v in anciens.items() if v >= 0}
+    if not anciens:
         return True
+    vue, reel = {}, banc.cellule_reelle()
 
     def revenu():
         cgi, repos = banc.cellule()
-        return repos and champ in cgi and cgi[champ] != ancien
+        vue.update(cgi)
+        return repos and bool(cgi) and all(cgi[k] == reel[k] if reel else cgi[k] != TEXTE[k](v) for k, v in anciens.items())
 
     if _attendre(revenu, 60):
-        print(c.vert("  the mobile is back on the real cell: %s" % "-".join(banc.cellule()[0].values())))
+        print(c.vert("  the mobile is back on the real cell: %s" % "-".join(vue.values())))
         return True
     print(c.rouge("  the mobile is not back after 60 s") + ": in its VTY (telnet 127.0.0.1 4247), enable, configure terminal, ms 1, shutdown, no shutdown")
     return False
@@ -157,32 +166,63 @@ def _mnc(t):
     return int(t) + (1000 if len(t) == 3 else 0)
 
 
+def _un(sh, args, champ, nom, cmd, defaut, lire):
+    if len(args) > 2:
+        raise Erreur("usage: %s [value] [seconds|keep] | off" % cmd)
+    v = -1 if args[:1] == ["off"] else lire(args[0] if args else defaut)
+    return _identite(sh, nom, cmd, {champ: v}, args[1] if len(args) > 1 else None)
+
+
+_lac, _ci = _entier("a LAC", 0xffff), _entier("a cell id", 0xffff)
+
+
 @commande("lac", CAT, "[lac] [seconds|keep] | off")
 def lac(sh, args):
     """Change the LAC of the cell in what the DSP hands to the ARM (SI3, SI4, SI6, LOCATION UPDATING ACCEPT).
     Alone: until the mobile is registered with it, then the real one comes back. seconds: for that long.
     keep: until lac off (or the end of this c54x_exe: nothing is saved). The network does not change."""
-    return _identite(sh, args, "lac", "LAC", "777", _entier("a LAC", 0xffff), str)
+    return _un(sh, args, "lac", "LAC", "lac", "777", _lac)
 
 
 @commande("cell_id", CAT, "[cell_id] [seconds|keep] | off", alias=("ci",))
 def cell_id(sh, args):
     """Change the cell id (SI3, SI6), as lac does for the LAC."""
-    return _identite(sh, args, "ci", "cell id", "777", _entier("a cell id", 0xffff), str)
+    return _un(sh, args, "ci", "cell id", "cell_id", "777", _ci)
 
 
 @commande("mcc", CAT, "[mcc] [seconds|keep] | off")
 def mcc(sh, args):
     """Change the MCC, 3 digits (default 208), as lac does for the LAC. The mobile sees another country: it may
     have to select this network, and it can lose the service for a while."""
-    return _identite(sh, args, "mcc", "MCC", "208", _mcc, lambda v: "%03d" % v)
+    return _un(sh, args, "mcc", "MCC", "mcc", "208", _mcc)
 
 
 @commande("mnc", CAT, "[mnc] [seconds|keep] | off")
 def mnc(sh, args):
     """Change the MNC, 2 or 3 digits (default 77), as lac does for the LAC. The mobile sees another operator: it may
     have to select this network, and it can lose the service for a while."""
-    return _identite(sh, args, "mnc", "MNC", "77", _mnc, lambda v: "%03d" % (v - 1000) if v >= 1000 else "%02d" % v)
+    return _un(sh, args, "mnc", "MNC", "mnc", "77", _mnc)
+
+
+@commande("cgi", CAT, "[mcc mnc lac cell_id | mcc-mnc-lac-cell_id] [seconds|keep] | off")
+def cgi(sh, args):
+    """Change MCC, MNC, LAC and cell id at once, as lac does for the LAC: cgi 001 01 777 6001, cgi 001-01-777-6001
+    or CGI=001-01-777-6001. off: none of the four is forced any more. Alone: the cell of the mobile, the real one."""
+    if not args:
+        d, x = sh.dsp, banc.cellule()
+        print("  the mobile: %s%s" % ("-".join(x[0].values()) or "no cell", "" if x[1] else "  (not registered, or busy)"))
+        print("  the network: %s" % "-".join((banc.cellule_reelle() or {"": "the BSC does not answer"}).values()))
+        print("  forced in the DSP: %s" % _dit({k: d.force(k) for k in TEXTE}))
+        return True
+    if args == ["off"]:
+        return _identite(sh, "CGI", "cgi", dict.fromkeys(TEXTE, -1))
+    m = args[0].split("-") if "-" in args[0] else args[:4]
+    reste = args[1:] if "-" in args[0] else args[4:]
+    if len(m) != 4 or len(reste) > 1:
+        raise Erreur("a CGI is mcc mnc lac cell_id: cgi 001 01 777 6001 [seconds|keep], or cgi off")
+    dec = lambda f, t: f(t.lstrip("0") or "0") if t.isdigit() else f(t)      # 0001: decimal, as displayed
+    return _identite(sh, "CGI", "cgi", {"mcc": _mcc(m[0]), "mnc": _mnc(m[1]), "lac": dec(_lac, m[2]), "ci": dec(_ci, m[3])},
+                     reste[0] if reste else None)
 
 
 @commande("sb", CAT, "[word0] [word1] [seconds]")

@@ -104,6 +104,7 @@ class Shell:
             return True
         if ligne.startswith("!"):
             return subprocess.run(ligne[1:], shell=True).returncode == 0
+        ligne = re.sub(r"(?i)^cgi\s*=\s*", "cgi ", ligne)       # CGI=001-01-1-6001, as the mobile writes it
         nom, _, reste = ligne.partition(" ")
         nom = ALIAS.get(nom, nom)
         if nom not in COMMANDES:

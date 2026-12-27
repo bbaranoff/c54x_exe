@@ -103,6 +103,16 @@ def cellule():
             re.search(r"mobility management layer state: MM idle, normal service", t, re.I) is not None)
 
 
+def cellule_reelle():
+    """The identity the network gives to the cell (VTY of the BSC), as cellule() does; None without an answer."""
+    try:
+        r = re.search(r"MCC-MNC (\d+)-(\d+)", vty("bsc", "show network"))
+        b = re.search(r"has CI (\d+) LAC (\d+)", vty("bsc", "show bts 0"))
+    except Erreur:
+        return None
+    return {"mcc": r.group(1), "mnc": r.group(2), "lac": b.group(2), "ci": b.group(1)} if r and b else None
+
+
 def gdb(commande, attente=90):
     """One command in the gdb of the ARM (telnet console of osmo-all), then the ARM runs again."""
     try:
