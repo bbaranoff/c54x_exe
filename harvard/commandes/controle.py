@@ -42,17 +42,28 @@ def pause(sh, args):
         go(sh, [])
 
 
-@commande("lac", CAT, "[lac] [seconds]")
+@commande("lac", CAT, "[lac] [seconds|keep] | off")
 def lac(sh, args):
     """Change the LAC of the SI3 the DSP hands to the ARM until the mobile decodes it, then put it back.
-    The mobile sees another location area: it may update its location or lose the cell for a while."""
+    The mobile sees another location area: it may update its location or lose the cell for a while.
+    keep: stay forced, without a restart, until lac off (or the end of this c54x_exe: nothing is saved)."""
+    d = sh.dsp
+    if args and args[0] == "off":
+        avant = d.lac()
+        d.lac(-1)
+        print("  SI3 LAC no longer forced" + (" (it was %d)" % avant if avant >= 0 else ": it was already off"))
+        return True
     v = int(args[0], 0) if args else 777
     if not 0 <= v <= 0xffff:
         raise Erreur("a LAC is 16 bits")
+    if args[1:] == ["keep"]:
+        avant = d.lac()
+        d.lac(v)
+        print("  SI3 LAC forced to %s in the DSP (it was %s), kept until: lac off" % (c.jaune(v), "off" if avant < 0 else avant))
+        return True
     fin = time.time() + (float(args[1]) if len(args) > 1 else 20)
     if v in banc.lacs():
         raise Erreur("the mobile already has LAC %d: another value" % v)
-    d = sh.dsp
     avant = d.lac()
     print("  SI3 LAC forced to %s in the DSP (it was %s)" % (c.jaune(v), "off" if avant < 0 else avant))
     d.lac(v)
