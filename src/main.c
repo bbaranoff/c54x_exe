@@ -220,7 +220,7 @@ int main(int argc, char **argv)
 
     if (rejeu) {
         calypso_bsp_init(dsp);
-        if (insns < 32000) insns = 32000;
+        if (insns < 130000) insns = 130000;
         if (!iq_mode || !*iq_mode || !strcmp(iq_mode, "none")) iq_mode = "cell";
         int rc = rejouer(dsp, api_ram, trames, insns, iq_mode, amp, bsic_rej, verbeux);
         verbosite_retirer();
